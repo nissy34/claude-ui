@@ -55,6 +55,13 @@ fi
 # as root. Hand those to you; anything already yours is left alone.
 find "$HOME" -maxdepth 3 -xdev -type d -user 0 -exec chown "$uid:$gid" {} + 2>/dev/null || true
 
+# The updater's folder (its socket and run logs): an updater from before it took its uid from
+# the checkout may have left it owned by another uid, which would stop it starting.
+if [ -n "${CW_UPDATER_SOCKET:-}" ]; then
+  udir=$(dirname "$CW_UPDATER_SOCKET")
+  [ -d "$udir" ] && chown -R "$uid:$gid" "$udir" 2>/dev/null || true
+fi
+
 # Run as you. Keep the env (HOME, CW_*), drop root's groups (keeping the
 # Docker socket's group, if any).
 if [ -n "$groups" ]; then
