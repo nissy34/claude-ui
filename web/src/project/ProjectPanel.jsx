@@ -84,15 +84,20 @@ export const PrIcon = ({ merged }) => (
   </svg>
 );
 
+/** "repo" of a PR URL (…/owner/repo/pull/N). */
+const prRepo = (pr) => String(pr.url || '').split('/').slice(-3, -2)[0] || '';
+
 /** A thread's PRs: the list, or its single PR (older data). */
 export const threadPrs = (t) => (t?.prs?.length ? t.prs : t?.pr?.url ? [t.pr] : []);
 
-export function PrChip({ pr }) {
+export function PrChip({ pr, showRepo }) {
   if (!pr?.url) return null;
   const st = pr.state === 'MERGED' ? 'merged' : pr.state === 'CLOSED' ? 'closed' : pr.state === 'DRAFT' ? 'draft' : 'open';
   return (
     <a className={`pjp-pr ${st}`} href={pr.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} title={`${pr.title || ''} · ${st}${pr.summary?.fail ? ` · ${pr.summary.fail} failing` : ''}`}>
-      <PrIcon merged={st === 'merged'} />#{pr.number}
+      <PrIcon merged={st === 'merged'} />
+      {showRepo ? `${prRepo(pr)}#` : '#'}
+      {pr.number}
       {pr.summary?.fail ? <span className="pjp-fail">{pr.summary.fail}✕</span> : null}
     </a>
   );
@@ -286,8 +291,8 @@ function ThreadRow({ t, project, onOpen }) {
         {extras && (
           <div className="pjp-row-extras">
             {t.sideOf && <span className="pjp-chip">side question</span>}
-            {threadPrs(t).map((pr) => (
-              <PrChip key={pr.url} pr={pr} />
+            {threadPrs(t).map((pr, _, all) => (
+              <PrChip key={pr.url} pr={pr} showRepo={new Set(all.map(prRepo)).size > 1} />
             ))}
           </div>
         )}
@@ -575,7 +580,10 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
       <div className="pjp-dock">
         <PinnedChecklist key={threadId} checklist={t.checklist} status={t.status} />
         {threadPrs(t).length ? (
-          threadPrs(t).map((pr) => <PrBar key={pr.url} pr={pr} sessionId={threadId} fallbackBranch={t.branch} />)
+          threadPrs(t).map((pr, _, all) => (
+            // PRs in more than one repo: each row names its repo.
+            <PrBar key={pr.url} pr={pr} sessionId={threadId} fallbackBranch={t.branch} showRepo={new Set(all.map(prRepo)).size > 1} />
+          ))
         ) : (
           t.branch && (
             <div className="pjp-prbar none">

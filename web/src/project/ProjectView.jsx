@@ -443,8 +443,8 @@ function FeedItem({ e, project, threads, decisions, onSelect, onError }) {
           <StatusIcon status={t.status} />
           <span className="pj-started-what">{b.adopted ? 'Moved in' : e.from?.kind === 'user' ? 'You started' : t.sideOf ? 'Side question' : 'Started'}</span>
           <span className="pj-started-title">{t.title}</span>
-          {threadPrs(t).map((pr) => (
-            <PrChip key={pr.url} pr={pr} />
+          {threadPrs(t).map((pr, _, all) => (
+            <PrChip key={pr.url} pr={pr} showRepo={new Set(all.map((x) => String(x.url).split('/').slice(-3, -2)[0])).size > 1} />
           ))}
         </button>
       );

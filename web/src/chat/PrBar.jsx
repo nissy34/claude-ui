@@ -54,7 +54,7 @@ const dismissed = () => {
  * with a dropdown of the checks (fetched from the Details lookup when opened). × hides it until the PR's
  * state or CI changes.
  */
-export default function PrBar({ pr, sessionId, fallbackBranch }) {
+export default function PrBar({ pr, sessionId, fallbackBranch, showRepo }) {
   const [open, setOpen] = useState(false);
   const [detail, setDetail] = useState(null);
   const [err, setErr] = useState("");
@@ -121,7 +121,10 @@ export default function PrBar({ pr, sessionId, fallbackBranch }) {
         <span className={`prbar-icon ${st}`}>
           <PrGlyph merged={st === "merged"} />
         </span>
-        <span className="prbar-num">#{pr.number}</span>
+        <span className="prbar-num">
+          {showRepo ? `${String(pr.url).split("/").slice(-3, -2)[0]}#` : "#"}
+          {pr.number}
+        </span>
         <span className="prbar-branch">{pr.head || fallbackBranch || ""}</span>
       </a>
       {st !== "open" && (

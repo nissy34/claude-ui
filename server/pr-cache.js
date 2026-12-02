@@ -16,10 +16,14 @@ const inFlight = new Map();
  */
 export function prOpts(s, { linked = false, maxLinked } = {}) {
   let env = {};
+  let extra = [];
   try {
-    env = sessionExtras(s.meta).env;
+    ({ env, addDirs: extra = [] } = sessionExtras(s.meta));
   } catch {}
-  return linked ? { env, refs: prRefs(s.events), ...(maxLinked ? { maxLinked } : {}) } : { env };
+  if (!linked) return { env };
+  // The chat's other folders (a project's other folders, the environment's), for PRs in their repos.
+  const dirs = [...(s.meta.cproject ? s.store?.projectDirs?.(s) || [] : []), ...(s.meta.addDirs || []), ...extra].filter((d) => d && d !== s.meta.cwd);
+  return { env, refs: prRefs(s.events), dirs: [...new Set(dirs)], ...(maxLinked ? { maxLinked } : {}) };
 }
 
 function brief(pr) {
