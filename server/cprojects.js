@@ -2282,7 +2282,7 @@ export class ProjectEngine {
       return;
     }
     // The folder's branch PR, unless the folder moved to some other branch the thread didn't take over (gh pr checkout, push).
-    const own = r.pr && (!r.pr.head || !t.branch || r.pr.head === t.branch || ownsPr(opts.refs, r.pr, s.meta.cwd, opts.dirs)) ? r.pr : null;
+    const own = r.pr && (!r.pr.head || !t.branch || r.pr.head === t.branch || ownsPr(opts.refs, r.pr, s.meta.cwd, r.folders || opts.dirs)) ? r.pr : null;
     const now = [...(own ? [own] : []), ...(r.linked || [])].slice(0, MAX_THREAD_PRS).map((x) => slimPr(x, x !== own));
     const before = threadPrs(t);
     if (!now.length && !before.length) return;

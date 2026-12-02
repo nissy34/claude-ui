@@ -29,8 +29,8 @@ function check(c) {
 }
 
 /** `gh pr view [target]` as JSON, asking again with the basic fields if the server rejects newer ones. */
-async function view(cwd, target, env) {
-  const args = ['pr', 'view', ...(target ? [target] : []), '--json'];
+async function view(cwd, target, env, repo) {
+  const args = ['pr', 'view', ...(target ? [target] : []), ...(repo ? ['-R', repo] : []), '--json'];
   const out = await gh(cwd, [...args, FIELDS], env).catch((e) => {
     if (FIELD_ERROR.test(e.message)) return gh(cwd, [...args, BASIC], env);
     throw e;
@@ -73,8 +73,11 @@ export async function prStatus(cwd, { env, refs, dirs, maxLinked = MAX_LINKED } 
     // Anything else but "no PR for this branch" is shown on the card rather than hidden.
     if (!/no pull requests? found|could not determine|not a git repository|no git remotes/i.test(e.message)) return { available: true, pr: null, error: e.message.split('\n')[0], linked: [] };
   }
-  const linked = refs ? await linkedPrs(cwd, refs, env, pr, maxLinked, dirs) : undefined;
-  return { available: true, pr, ...(linked ? { linked } : {}) };
+  if (!refs) return { available: true, pr };
+  // Repos cloned inside the folders count as folders too (their own remotes, numbers resolved there).
+  const folders = [...(dirs || []), ...(await nestedRepos(refs, cwd, dirs || []))];
+  const linked = await linkedPrs(cwd, refs, env, pr, maxLinked, folders);
+  return { available: true, pr, linked, folders };
 }
 
 const PR_URL = /https?:\/\/([\w.-]+)(?::\d+)?\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/gi;
@@ -92,21 +95,25 @@ export function prTargets(refs, repoDirs, originOf, cwd) {
   const urlOf = (key, n) => `https://${key}/pull/${n}`;
   for (const raw of refs) {
     if (typeof raw !== 'string') continue;
-    const { t, dir } = refPlace(raw, cwd, [...originOf.keys()], repoDirs);
+    const { t, dir, repo } = refPlace(raw, cwd, [...originOf.keys()], repoDirs);
     if (!dir) continue; // ran somewhere outside the chat's folders
     let m;
     if ((m = t.match(/^([\w.-]+)\/([\w.-]+)#(\d+)$/))) {
+      // gh -R owner/repo: a repo of one of the folders, else one on the same host (gh pr create -R from a clone anywhere).
       const key = [...repoDirs.keys()].find((k) => k.endsWith(`/${m[1]}/${m[2]}`.toLowerCase()));
-      if (key) out.push({ key: urlOf(key, m[3]), view: urlOf(key, m[3]), dir: repoDirs.get(key) });
+      const host = (originOf.get(dir) || originOf.get(cwd) || [...repoDirs.keys()][0] || 'github.com').split('/')[0];
+      const k = key || `${host}/${m[1]}/${m[2]}`.toLowerCase();
+      out.push({ key: urlOf(k, m[3]), view: urlOf(key ? key : `${host}/${m[1]}/${m[2]}`, m[3]), dir: key ? repoDirs.get(key) : dir });
     } else if ((m = t.match(/^#(\d+)$/))) {
       const key = originOf.get(dir);
       if (key) out.push({ key: urlOf(key, m[1]), view: urlOf(key, m[1]), dir });
       else out.push({ key: `${dir}#${m[1]}`, view: m[1], dir });
-    } else if (t.startsWith('branch:')) out.push({ key: `branch:${dir}:${t.slice(7)}`, view: t.slice(7), dir });
+    } else if (t.startsWith('branch:')) out.push({ key: `branch:${repo || dir}:${t.slice(7)}`, view: t.slice(7), dir, ...(repo ? { repo } : {}) });
     else
       for (const u of t.matchAll(PR_URL)) {
+        // Refs are PRs the chat owns, so a repo none of its folders has still counts (a clone made in a subfolder).
         const key = `${u[1]}/${u[2]}/${u[3]}`.toLowerCase();
-        if (repoDirs.has(key)) out.push({ key: urlOf(key, u[4]), view: `https://${u[1]}/${u[2]}/${u[3]}/pull/${u[4]}`, dir: repoDirs.get(key) });
+        out.push({ key: urlOf(key, u[4]), view: `https://${u[1]}/${u[2]}/${u[3]}/pull/${u[4]}`, dir: repoDirs.get(key) || dir });
       }
   }
   const seen = new Map();
@@ -125,7 +132,8 @@ export function refPlace(raw, cwd, folders, repoDirs) {
   const m = at > 0 ? raw.slice(at).match(/^ @(dir|cdir|repo):(.*)$/s) : null;
   if (!m) return { t: raw, dir: cwd };
   const t = raw.slice(0, at);
-  if (m[1] === 'repo') return { t, dir: repoDirs.get(m[2].toLowerCase()) || cwd };
+  // A push to a repo no folder has: look its branch up in that repo (gh -R).
+  if (m[1] === 'repo') return repoDirs.get(m[2].toLowerCase()) ? { t, dir: repoDirs.get(m[2].toLowerCase()) } : { t, dir: cwd, repo: m[2] };
   const d = path.resolve(cwd, m[2]);
   const folder = [cwd, ...folders].filter((x) => d === x || d.startsWith(x.endsWith(path.sep) ? x : x + path.sep)).sort((a, b) => b.length - a.length)[0];
   return { t, dir: folder || (m[1] === 'cdir' ? cwd : null) };
@@ -144,6 +152,26 @@ export async function folderRepos(dirs) {
   return { repoDirs, originOf };
 }
 
+/**
+ * Git repos inside the chat's folders that its commands ran in (e.g. a repo cloned into .claude/x):
+ * the top folder of each " @dir:" / " @cdir:" ref, when it isn't one of `folders` already.
+ */
+export async function nestedRepos(refs, cwd, folders = []) {
+  const all = [cwd, ...folders];
+  const seen = new Set();
+  const out = [];
+  for (const raw of refs) {
+    const m = typeof raw === 'string' && raw.match(/ @c?dir:(.*)$/s);
+    if (!m) continue;
+    const d = path.resolve(cwd, m[1]);
+    if (seen.has(d) || !all.some((x) => d === x || d.startsWith(x.endsWith(path.sep) ? x : x + path.sep))) continue;
+    seen.add(d);
+    const top = await git(d, ['rev-parse', '--show-toplevel']);
+    if (top && !all.includes(top) && !out.includes(top)) out.push(top);
+  }
+  return out;
+}
+
 async function linkedPrs(cwd, refs, env, branchPr, max = MAX_LINKED, dirs = []) {
   const { repoDirs, originOf } = await folderRepos([cwd, ...dirs]);
   const same = (pr) => branchPr && String(pr.url).toLowerCase() === String(branchPr.url).toLowerCase();
@@ -151,7 +179,7 @@ async function linkedPrs(cwd, refs, env, branchPr, max = MAX_LINKED, dirs = []) 
   // A pushed branch may have no PR: look a few further than `max`.
   for (const t of prTargets(refs, repoDirs, originOf, cwd).slice(0, max + 3)) {
     if (out.length >= max) break;
-    const pr = await view(t.dir, t.view, env).then(shape, () => null);
+    const pr = await view(t.dir, t.view, env, t.repo).then(shape, () => null);
     if (pr && !same(pr) && !out.some((x) => x.url === pr.url)) out.push(pr);
   }
   return out;
