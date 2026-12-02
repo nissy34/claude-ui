@@ -19,6 +19,7 @@ import { recentLogs } from './server-log.js';
 export const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCE_PARTS = ['server', 'web/src', 'docs', 'scripts', 'docker', 'README.md', 'package.json', 'Dockerfile', 'docker-compose.yml'];
 let sourceDir = null;
+let copyError = null;
 
 /**
  * Where the helper runs and its MCP server starts from. With the session runner, the CLI runs in
@@ -47,7 +48,8 @@ export function helperSourceDir(store) {
     // the folder just replaced: restart them on their next turn, so they get a working folder again.
     for (const h of store?.sessions?.values() || []) if (h.meta.diagnose && h.proc) h.envStale = true;
   } catch (e) {
-    console.warn(`[diagnose] could not copy claude-ui's source to ${dest}: ${e.message}`);
+    copyError = `could not copy claude-ui's source to ${dest}: ${e.message}`;
+    console.warn(`[diagnose] ${copyError}`);
     fs.rmSync(tmp, { recursive: true, force: true });
     sourceDir = APP_DIR;
   }
@@ -110,6 +112,8 @@ export function openDiagnosis(store, target, question) {
     s.meta.parentId = target.id;
     s.meta.project = s.meta.cwd;
   }
+  // Say so in the helper when the copy failed: with a runner its tools can't start from /app.
+  if (copyError && !live) s.record({ k: 'error', text: `This helper may not be able to use its tools: ${copyError}. With the session runner, the runner's /app is an older claude-ui.` });
   const q = String(question || '').trim();
   if (q) s.submit({ text: q });
   store.save();
