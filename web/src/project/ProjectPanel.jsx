@@ -531,7 +531,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
         )}
       </div>
       <div className="pjp-dock">
-        <PinnedChecklist key={threadId} checklist={t.checklist} />
+        <PinnedChecklist key={threadId} checklist={t.checklist} status={t.status} />
         {t.pr?.url ? (
           <PrBar pr={t.pr} sessionId={threadId} fallbackBranch={t.branch} />
         ) : (
@@ -607,23 +607,31 @@ function useBrowserPage(sessionId, poll) {
   return page;
 }
 
-/** The thread's checklist, pinned above the composer; folds to one line, and starts folded once every step is done. */
-function PinnedChecklist({ checklist }) {
+/**
+ * The thread's checklist, pinned above the composer; folds to one line, and starts folded once
+ * every step is done or the thread is resolved. A step spins only while the thread is actually
+ * running: a resolved or idle thread whose list was left mid-way says so instead of looking busy.
+ */
+function PinnedChecklist({ checklist, status }) {
   const steps = checklist?.steps || [];
   const done = steps.filter((x) => x.status === 'completed').length;
   const allDone = steps.length > 0 && done === steps.length;
-  const [open, setOpen] = useState(!allDone);
-  const was = useRef(allDone);
+  const settled = allDone || status === 'resolved';
+  const [open, setOpen] = useState(!settled);
+  const was = useRef(settled);
   useEffect(() => {
-    if (allDone !== was.current) setOpen(!allDone); // fold when it finishes, unfold when new steps arrive
-    was.current = allDone;
-  }, [allDone]);
+    if (settled !== was.current) setOpen(!settled); // fold when it finishes, unfold when new steps arrive
+    was.current = settled;
+  }, [settled]);
   if (!steps.length) return null;
+  const live = status === 'working';
   const current = steps.find((x) => x.status === 'in_progress');
+  const left = steps.length - done;
+  const summary = allDone ? 'All steps done' : status === 'resolved' ? `Resolved with ${left} step${left > 1 ? 's' : ''} not checked off` : !live && current ? `Stopped at: ${current.step}` : current?.step;
   return (
-    <div className={`pjp-cl pinned ${open ? 'open' : 'closed'}`}>
+    <div className={`pjp-cl pinned ${open ? 'open' : 'closed'} ${live ? 'live' : 'still'}`}>
       <button className="pjp-cl-head" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <span className="pjp-cl-title">{open ? checklist.title || 'Checklist' : current?.step || checklist.title || (allDone ? 'All steps done' : 'Checklist')}</span>
+        <span className="pjp-cl-title">{open ? checklist.title || 'Checklist' : summary || checklist.title || 'Checklist'}</span>
         <span className="pjp-cl-count">
           {done}/{steps.length}
         </span>
@@ -640,6 +648,7 @@ function PinnedChecklist({ checklist }) {
               {x.step}
             </div>
           ))}
+          {!live && !allDone && <div className="pjp-cl-note">{status === 'resolved' ? 'The thread was resolved without checking these off.' : 'Not running now: this is where the thread left its list.'}</div>}
         </div>
       )}
     </div>

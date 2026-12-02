@@ -252,6 +252,31 @@ try {
     }
     await ctx.close();
   }
+
+  console.log("A list left mid-way doesn't look busy");
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1400, height: 860 }, deviceScaleFactor: shots ? 2 : 1, colorScheme: "light" });
+    await ctx.addCookies([{ name: cookie.split("=")[0], value: cookie.split("=").slice(1).join("="), url: base }]);
+    const page = await ctx.newPage();
+    await page.goto(`${base}/#p=${project.id}&t=${t.id}`);
+    const cl = page.locator(".pjp-dock .pjp-cl.pinned");
+    await cl.waitFor({ timeout: 15_000 });
+    check(
+      (await page.locator(".pjp-dock .pjp-cl.still").count()) === 1 &&
+        (await page.locator(".pjp-cl-note").innerText()).includes("Not running now"),
+      "idle thread: the in-progress step doesn't spin and the list says it isn't running",
+    );
+    if (shots) await page.screenshot({ path: path.join(shots, "checklist-idle.png") });
+    await api(`/api/cprojects/${project.id}/threads/${t.id}/resolve`, { method: "POST" });
+    await page.locator(".pjp-dock .pjp-cl.closed").waitFor({ timeout: 10_000 });
+    const head = await cl.locator(".pjp-cl-title").innerText();
+    check(head.includes("Resolved with 2 steps not checked off"), "resolved thread: the list folds and says 2 steps were left open", head);
+    if (shots) await page.screenshot({ path: path.join(shots, "checklist-resolved.png") });
+    await cl.locator(".pjp-cl-head").click();
+    check((await page.locator(".pjp-cl-note").innerText()).includes("resolved without checking"), "resolved thread: opened list explains it");
+    if (shots) await page.screenshot({ path: path.join(shots, "checklist-resolved-open.png") });
+    await ctx.close();
+  }
 } catch (e) {
   failures++;
   console.log("  FAIL", e.message);
