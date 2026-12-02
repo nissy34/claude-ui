@@ -28,7 +28,7 @@ export function QuoteMark() {
   );
 }
 
-export default function QuoteReply({ listRef, onSend, onQuote, disabled }) {
+export default function QuoteReply({ listRef, onSend, onQuote, disabled, quotable = QUOTABLE }) {
   const [pop, setPop] = useState(null); // { text, range, touch }
   const [reply, setReply] = useState('');
   const [, setTick] = useState(0);
@@ -50,8 +50,8 @@ export default function QuoteReply({ listRef, onSend, onQuote, disabled }) {
     const list = listRef.current;
     if (!sel || sel.isCollapsed || !sel.rangeCount || !list) return null;
     const range = sel.getRangeAt(0);
-    const a = elOf(range.startContainer)?.closest(QUOTABLE);
-    const b = elOf(range.endContainer)?.closest(QUOTABLE);
+    const a = elOf(range.startContainer)?.closest(quotable);
+    const b = elOf(range.endContainer)?.closest(quotable);
     if (!a || !b || !list.contains(a) || !list.contains(b)) return null;
     const text = sel.toString().replace(/\n{3,}/g, '\n\n').trim();
     return text ? { text, range: range.cloneRange() } : null;
@@ -106,7 +106,7 @@ export default function QuoteReply({ listRef, onSend, onQuote, disabled }) {
       document.removeEventListener('pointerup', onUp, true);
       document.removeEventListener('pointercancel', onUp, true);
     };
-  }, [listRef, close]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [listRef, close, quotable]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Follow the passage as the chat scrolls or the window resizes.
   useEffect(() => {
