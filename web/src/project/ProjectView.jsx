@@ -7,6 +7,7 @@ import { useResizable } from '../ui/resizable.jsx';
 import { ProjectSettingsModal } from './ProjectSettings.jsx';
 import { ProjectUsageRing } from './ProjectUsage.jsx';
 import ProjectPanel, { PrChip, StatusIcon } from './ProjectPanel.jsx';
+import ThreadSide, { useThreadSide } from './ThreadSide.jsx';
 import { STATUS_LABEL, STATUS_ORDER, useProject } from './useProject.js';
 import { useGatewayMode, useOAuthTokenMode } from '../Gateway.jsx';
 import { ImageLightbox } from '../chat/ToolCard.jsx';
@@ -14,13 +15,19 @@ import { sendableImage } from '../chat/Composer.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
 import './project.css';
 
-export default function ProjectView({ projectId, tab: initialTab, thread: initialThread, onSelect, onCreate, onMenu, onError, onDeleted, projects }) {
+export default function ProjectView({ projectId, tab: initialTab, thread: initialThread, onSelect, onCreate, onMenu, onError, onDeleted, projects, sessions }) {
   const [project, reload] = useProject(projectId, onError);
   const narrow = useNarrow();
+  // Room for three columns (project chat, thread, side panel): measured on the page, not the window,
+  // since the sidebar takes its share.
+  const [pjRef, pjWidth] = useWidth();
+  const roomy = pjWidth >= 1800;
   const resize = useResizable('pj-panel', { edge: 'left', min: 320, max: () => window.innerWidth - 420, label: 'Resize threads panel' });
   // Right panel: Threads or Context; a thread opens in place. On a phone the panel is a view of its own.
   const [panel, setPanelState] = useState(['context', 'view'].includes(initialTab) ? initialTab : 'threads');
   const [threadId, setThreadId] = useState(initialThread || null);
+  // The open thread's Changes / Browser / Terminal panel, a third column (full screen on a phone).
+  const side = useThreadSide(threadId);
   const [mobileView, setMobileView] = useState(initialThread ? 'panel' : ['context', 'threads', 'view'].includes(initialTab) ? 'panel' : 'chat');
   const [settings, setSettings] = useState(initialTab === 'settings' ? 'general' : null);
   const [showNew, setShowNew] = useState(false);
@@ -58,10 +65,13 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
       </div>
     );
   const waiting = project.threads.filter((t) => t.status === 'waiting').length;
-  const showChat = !narrow || mobileView === 'chat';
+  const thread = threadId ? project.threads.find((t) => t.id === threadId) : null;
+  const sideOpen = !!(side.side && thread);
+  // Three columns need a wide window; below that the project chat steps aside while the panel is open.
+  const showChat = narrow ? mobileView === 'chat' : !sideOpen || roomy;
   const showPanel = !narrow || mobileView === 'panel';
   return (
-    <div className="pj pj-split">
+    <div className="pj pj-split" ref={pjRef}>
       {showChat && (
         <div className="pj-left">
           <div className="pj-left-head">
@@ -87,7 +97,7 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
         </div>
       )}
       {showPanel && (
-        <div className="pj-right" ref={resize.ref} style={resize.style}>
+        <div className={`pj-right ${showChat ? '' : 'grow'}`} ref={resize.ref} style={resize.style}>
           {resize.handle}
           {narrow && (
             <div className="pj-mobile-back">
@@ -96,24 +106,36 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
               </button>
             </div>
           )}
-          <ProjectPanel project={project} tab={panel} setTab={setPanel} threadId={threadId} openThread={openThread} onSelect={onSelect} onError={onError} onNewThread={() => setShowNew(true)} reload={reload} onFullUsage={() => setSettings('usage')} />
+          <ProjectPanel project={project} tab={panel} setTab={setPanel} threadId={threadId} openThread={openThread} onSelect={onSelect} onError={onError} onNewThread={() => setShowNew(true)} reload={reload} onFullUsage={() => setSettings('usage')} side={side} />
         </div>
       )}
+      {sideOpen && showPanel && <ThreadSide project={project} thread={thread} ctl={side} sessions={sessions} onCreate={onCreate} onError={onError} />}
       {showNew && <NewThreadDialog project={project} onClose={() => setShowNew(false)} onError={onError} onDone={reload} />}
       {settings && <ProjectSettingsModal project={project} section={settings} setSection={setSettings} onClose={() => setSettings(null)} onSelect={onSelect} onError={onError} reload={reload} onDeleted={onDeleted} projects={projects} />}
     </div>
   );
 }
 
-function useNarrow() {
-  const q = '(max-width: 860px)';
+function useWidth() {
+  const [el, setEl] = useState(null);
+  const [w, setW] = useState(0);
+  useEffect(() => {
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => setW(e.contentRect.width));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [el]);
+  return [setEl, w];
+}
+
+function useNarrow(q = '(max-width: 860px)') {
   const [n, setN] = useState(() => matchMedia(q).matches);
   useEffect(() => {
     const m = matchMedia(q);
     const on = () => setN(m.matches);
     m.addEventListener('change', on);
     return () => m.removeEventListener('change', on);
-  }, []);
+  }, [q]);
   return n;
 }
 
