@@ -12,6 +12,7 @@ import { ProjectUsageRing } from './ProjectUsage.jsx';
 import PrBar from '../chat/PrBar.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
 import { BrowserIcon } from '../chat/BrowserView.jsx';
+import { askWhy } from '../chat/askWhy.js';
 
 const short = (ts) => {
   const s = (Date.now() - ts) / 1000;
@@ -394,6 +395,19 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
               <button disabled={!nextId} onClick={() => (setMenu(false), openThread(nextId))}>Next thread</button>
               <MenuSeparator />
               <button onClick={sideQuestion}>Side question…</button>
+              <button
+                onClick={async () => {
+                  setMenu(false);
+                  try {
+                    const s = await askWhy(threadId, '', { title: 'Ask about this thread', what: 'this thread' });
+                    if (s) onSelect(s.id, s);
+                  } catch (e) {
+                    onError(e);
+                  }
+                }}
+              >
+                Ask why something went wrong…
+              </button>
               <button onClick={remind}>{t.reminder ? 'Change reminder…' : 'Remind me…'}</button>
               {t.reminder && <button onClick={() => (setMenu(false), act('remind', {}))}>Clear reminder</button>}
               <button onClick={() => (setMenu(false), act('fork').then((r) => r?.thread && openThread(r.thread.id)))}>Fork</button>

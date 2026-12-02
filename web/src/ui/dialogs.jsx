@@ -7,7 +7,7 @@
  */
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Button, Input, Modal, ModalBody, ModalFoot, ModalHead } from './index.jsx';
+import { Button, Input, Modal, ModalBody, ModalFoot, ModalHead, Textarea } from './index.jsx';
 
 function show(render) {
   return new Promise((resolve) => {
@@ -44,7 +44,7 @@ function ConfirmBox({ message, title, ok, danger, done, notice }) {
   );
 }
 
-function PromptBox({ title, value, ok, placeholder, done }) {
+function PromptBox({ title, value, ok, placeholder, done, hint, multiline }) {
   const [text, setText] = useState(value || '');
   return (
     <Modal onClose={() => done(null)} className="ask-dialog">
@@ -56,7 +56,21 @@ function PromptBox({ title, value, ok, placeholder, done }) {
       >
         <ModalHead title={title} onClose={() => done(null)} />
         <ModalBody>
-          <Input autoFocus value={text} placeholder={placeholder} aria-label={title} onChange={(e) => setText(e.target.value)} onFocus={(e) => e.target.select()} />
+          {hint && <p className="ask-text ask-hint">{hint}</p>}
+          {multiline ? (
+            <Textarea
+              autoFocus
+              rows={4}
+              value={text}
+              placeholder={placeholder}
+              aria-label={title}
+              onChange={(e) => setText(e.target.value)}
+              // Ctrl/⌘ Enter sends; Enter alone is a new line.
+              onKeyDown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && text.trim() && (e.preventDefault(), done(text))}
+            />
+          ) : (
+            <Input autoFocus value={text} placeholder={placeholder} aria-label={title} onChange={(e) => setText(e.target.value)} onFocus={(e) => e.target.select()} />
+          )}
         </ModalBody>
         <ModalFoot>
           <Button type="button" onClick={() => done(null)}>
@@ -82,6 +96,6 @@ export function noticeDialog(message, { title = 'Note', ok = 'OK' } = {}) {
 }
 
 /** Resolves the entered text, or null when cancelled or left empty. */
-export function promptDialog(title, value = '', { ok = 'Save', placeholder } = {}) {
-  return show((done) => <PromptBox title={title} value={value} ok={ok} placeholder={placeholder} done={done} />);
+export function promptDialog(title, value = '', { ok = 'Save', placeholder, hint, multiline = false } = {}) {
+  return show((done) => <PromptBox title={title} value={value} ok={ok} placeholder={placeholder} hint={hint} multiline={multiline} done={done} />);
 }
