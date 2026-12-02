@@ -629,6 +629,28 @@ async function coordination() {
   const gf = await api(`/api/cprojects/${r.id}/memory/gotchas-and-fixes`);
   check(gf.content.includes('NODE_ENV=test'), 'learned items are saved to memory', gf);
 
+  // The pinned checklist stays true: resolving with unfinished steps is refused once, a result post
+  // with unfinished steps is told so, and the CLI's own todo tools are off in threads.
+  const C = await startT('Checklist truth', [
+    call('update_checklist', { title: 'Plan', steps: [{ step: 'look', status: 'completed' }, { step: 'fix', status: 'in_progress' }] }),
+    call('post_message', { kind: 'result', text: 'fixed it' }),
+    call('resolve', { learned: [] }),
+    call('update_checklist', { steps: [{ step: 'look', status: 'completed' }, { step: 'fix', status: 'completed' }] }),
+    call('resolve', { learned: [] }),
+  ].join('\n'));
+  rd = await until(async () => {
+    const d = await detail(r.id);
+    return d.threads.find((t) => t.id === C.id)?.status === 'resolved' && d;
+  }, 8000, 'checklist resolve');
+  const cRes = fakeLog().filter((l) => l.call === 'project__resolve' && l.result?.includes('Not resolved: your checklist'));
+  check(cRes.length === 1 && cRes[0].result.includes('fix'), 'resolve with an unfinished checklist step is refused once, naming the step', cRes);
+  const cPost = fakeLog().find((l) => l.call === 'project__post_message' && l.result?.includes('still shows 1 unfinished step'));
+  check(cPost, 'a result post with unfinished steps is told to update the checklist');
+  const cT = rd.threads.find((t) => t.id === C.id);
+  check(cT.checklist.title === 'Plan' && cT.progress.done === 2 && cT.progress.total === 2, 'the checklist ends complete', cT.checklist);
+  const disLists = fakeLog().filter((l) => l.argv?.includes('--disallowedTools')).map((l) => l.argv[l.argv.indexOf('--disallowedTools') + 1].split(','));
+  check(disLists.some((dis) => ['TodoWrite', 'TaskCreate', 'TaskUpdate'].every((x) => dis.includes(x))), "threads run without the CLI's own todo tools", disLists.slice(0, 3));
+
   // Your decision reaches the other open threads and memory.
   const Q = await startT('Ask a question', [call('request_decision', { question: 'Use tabs or spaces?', options: [{ label: 'Tabs' }, { label: 'Spaces' }], recommended: 1 }), '@@say asked'].join('\n'));
   rd = await until(async () => {

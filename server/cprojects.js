@@ -924,7 +924,7 @@ export class Project {
       .sort((a, b) => a.createdAt - b.createdAt)
       .map((t) => {
         const st = this.statusOf(t.id);
-        const step = t.checklist?.steps?.find((x) => x.status === 'in_progress')?.step;
+        const step = st === 'resolved' ? null : t.checklist?.steps?.find((x) => x.status === 'in_progress')?.step;
         const waits = [...(t.dependsOn || []).filter((d) => !this.state.threads[d]?.resolved).map((d) => `thread "${this.state.threads[d]?.title || d}"`), ...(st === 'waiting' ? ['the user'] : [])];
         return {
           id: t.id,
@@ -1417,6 +1417,11 @@ export class Project {
           const a = ev.block.input || {};
           this.append({ type: 'checklist.updated', from: { kind: 'thread', id: sid }, trust: 'relay', thread: sid, body: { title: a.title, steps: (a.steps || []).map((x) => ({ step: String(x.step ?? x.title ?? ''), status: x.status })) } });
         }
+        // A CLI that still offers TodoWrite (e.g. a session started before it was turned off): mirror it.
+        if (ev.block?.type === 'tool_use' && !ev.parent && ev.block.name === 'TodoWrite' && isThread && Array.isArray(ev.block.input?.todos)) {
+          const steps = parseSteps({ steps: ev.block.input.todos.map((x) => ({ step: x.content, status: x.status })) });
+          if (steps.length) this.append({ type: 'checklist.updated', from: { kind: 'thread', id: sid }, trust: 'relay', thread: sid, body: { steps } });
+        }
         break;
       case 'perm':
         this.engine.changed(this);
@@ -1667,7 +1672,7 @@ export class Project {
           title: t.title,
           status: STATUS_LABEL[st],
           resolved: !!t.resolved,
-          step: steps.find((x) => x.status === 'in_progress')?.step || null,
+          step: (!t.resolved && steps.find((x) => x.status === 'in_progress')?.step) || null,
           progress: steps.length ? { done: steps.filter((x) => x.status === 'completed').length, total: steps.length } : null,
           waitingOn: waits,
           lastPost: t.lastPost ? { kind: t.lastPost.kind, text: clipText(t.lastPost.text, 400), at: t.lastPost.ts } : null,
@@ -1730,7 +1735,10 @@ export class Project {
       cfg.allowed = ['mcp__project', 'mcp__ui__publish_artifact'];
     } else {
       cfg.allowed = ['mcp__project'];
-      cfg.disallowed = ['mcp__sessions'];
+      // update_checklist is a thread's one task list (pinned above the user's composer). The CLI's
+      // own todo tools keep a second, invisible list and nudge the model toward it, so the pinned
+      // one went stale: turn them off. (TaskStop/TaskOutput for background jobs stay.)
+      cfg.disallowed = ['mcp__sessions', ...CLI_TODO_TOOLS];
       const settings = {};
       if (this.settings.policy.askRules.length) settings.permissions = { ask: this.settings.policy.askRules };
       // Notes from other threads reach a thread mid-turn: after each tool call the CLI asks the
@@ -2356,7 +2364,9 @@ export class ProjectEngine {
           throw new Error(`Not posted: ${MAX_PROGRESS_POSTS} progress posts since the user last wrote is the limit. Update your checklist instead (update_checklist), and post when you have a result, a blocker or a question.`);
         }
         const ev = p.append({ type: 'thread.post', from: me, trust: 'relay', thread: s.id, body: { kind, text: clipText(text, 8000), ...seenBody(info) } });
-        return { ok: true, event_id: ev.id, note: kind === 'progress' || info.inThread ? 'Shown in your thread feed.' : 'Shown in your thread feed; the coordinator will see it.' };
+        const note = kind === 'progress' || info.inThread ? 'Shown in your thread feed.' : 'Shown in your thread feed; the coordinator will see it.';
+        const open = kind === 'result' ? openSteps(t.checklist) : [];
+        return { ok: true, event_id: ev.id, note: open.length ? `${note} Your checklist still shows ${open.length} unfinished step${open.length > 1 ? 's' : ''}: bring it to its real state with update_checklist now.` : note };
       }
       case 'update_checklist': {
         if (isCoord) throw new Error('Only threads keep a checklist.');
@@ -2468,8 +2478,13 @@ export class ProjectEngine {
         // A message waiting for this thread (a follow-up the user sent meanwhile) comes first.
         const waiting = this.takeMessages(p, s);
         if (waiting) return { ok: false, resolved: false, note: `Not resolved: ${waiting}` };
-        const summary = String(a.summary || '').trim();
         const t = p.state.threads[s.id];
+        const open = openSteps(t.checklist);
+        if (open.length && !info.checklistWarned) {
+          info.checklistWarned = true;
+          return { ok: false, resolved: false, note: `Not resolved: your checklist, pinned above the user's composer, still shows ${open.length} unfinished step${open.length > 1 ? 's' : ''} (${open.map((x) => `"${clipText(x.step, 60)}"`).join(', ')}). Call update_checklist with every step's real state (completed when done; drop steps you did not do), then resolve again.` };
+        }
+        const summary = String(a.summary || '').trim();
         const postedResult = t.lastPost?.kind === 'result' && t.lastPost.ts >= (p.state.working[s.id] || 0);
         if (summary && !postedResult) p.append({ type: 'thread.post', from: me, trust: 'relay', thread: s.id, body: { kind: 'result', text: clipText(summary, 8000), ...seenBody(info) } });
         const saved = [];
@@ -2541,6 +2556,13 @@ export class ProjectEngine {
         throw new Error(`Unknown tool ${name}`);
     }
   }
+}
+
+export const CLI_TODO_TOOLS = ['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskGet', 'TaskList'];
+
+/** Steps of a checklist that are not completed yet. */
+export function openSteps(checklist) {
+  return (checklist?.steps || []).filter((x) => x.status !== 'completed');
 }
 
 const MUTATING = new Set(['suggest_thread', 'start_thread', 'message_thread', 'message_coordinator', 'post_message', 'request_decision', 'follow_up', 'share']);

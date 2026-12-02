@@ -11,7 +11,7 @@ import { AttachImageButton, ImageThumbs, TextWithImages, usePastedImages } from 
 import { ProjectUsageRing } from './ProjectUsage.jsx';
 import PrBar from '../chat/PrBar.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
-import BrowserView, { BrowserIcon } from '../chat/BrowserView.jsx';
+import { BrowserIcon } from '../chat/BrowserView.jsx';
 
 const short = (ts) => {
   const s = (Date.now() - ts) / 1000;
@@ -103,10 +103,10 @@ export function threadLine(t, decisions) {
 }
 
 // ---------------------------------------------------------------- the panel
-export default function ProjectPanel({ project, tab, setTab, threadId, openThread, onSelect, onError, onNewThread, reload, onFullUsage }) {
+export default function ProjectPanel({ project, tab, setTab, threadId, openThread, onSelect, onError, onNewThread, reload, onFullUsage, side }) {
   const waiting = project.threads.filter((t) => t.status === 'waiting').length;
   if (threadId && project.threads.some((t) => t.id === threadId))
-    return <ThreadPane project={project} threadId={threadId} onBack={() => openThread(null)} onSelect={onSelect} openThread={openThread} onError={onError} onFullUsage={onFullUsage} reload={reload} />;
+    return <ThreadPane project={project} threadId={threadId} onBack={() => openThread(null)} onSelect={onSelect} openThread={openThread} onError={onError} onFullUsage={onFullUsage} reload={reload} side={side} />;
   return (
     <div className="pjp">
       <div className="pjp-head">
@@ -286,17 +286,18 @@ function ThreadRow({ t, project, onOpen }) {
 }
 
 // ---------------------------------------------------------------- one thread, in the panel
-function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, onFullUsage, reload }) {
+function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, onFullUsage, reload, side }) {
   const t = project.threads.find((x) => x.id === threadId);
   const [feed, setFeed] = useState(null);
   const [text, setText] = useState('');
   const [menu, setMenu] = useState(false);
   const [sending, setSending] = useState(false);
-  // The thread's built-in browser tab (the headless Chromium it drives), shown live in place of
-  // the conversation so the user can watch it or finish a sign-in / MFA step themselves.
-  const [showBrowser, setShowBrowser] = useState(false);
+  // Changes, Browser and Terminal open in the side panel next to the thread (the normal chat's
+  // panel). The browser is the headless Chromium the thread drives, so the user can watch it or
+  // finish a sign-in / MFA step themselves.
+  const panelTab = side?.side?.tab || null;
+  const showBrowser = panelTab === 'browser' || side?.side?.split === 'browser';
   const browserPage = useBrowserPage(threadId, !showBrowser);
-  useEffect(() => setShowBrowser(false), [threadId]);
   const ref = useRef(null);
   useEffect(() => {
     api(`/api/cprojects/${project.id}/threads/${threadId}/feed`)
@@ -323,7 +324,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
     }
     setSending(false);
   };
-  const side = async () => {
+  const sideQuestion = async () => {
     setMenu(false);
     const q = await promptDialog('Side question', '', { ok: 'Ask', placeholder: 'What do you want to know?' });
     if (!q?.trim()) return;
@@ -363,17 +364,23 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
             ■
           </IconButton>
         ) : null}
+        <IconButton size="sm" className={`pjp-side-btn ${panelTab === 'changes' ? 'on' : ''}`} title="Changes: review this thread's diff" aria-pressed={panelTab === 'changes'} onClick={() => side.toggle('changes')}>
+          ±
+        </IconButton>
         {browserPage !== false && (
           <IconButton
             size="sm"
-            className={`pjp-browser-btn ${showBrowser ? 'on' : browserPage ? 'pjp-browser-live' : ''}`}
-            title={showBrowser ? 'Back to the conversation' : browserPage ? `Browser: ${browserPage} (watch it, or click and type to finish a sign-in)` : 'Browser: the page this thread opens in its built-in browser'}
-            aria-pressed={showBrowser}
-            onClick={() => setShowBrowser((v) => !v)}
+            className={`pjp-browser-btn ${panelTab === 'browser' ? 'on' : browserPage ? 'pjp-browser-live' : ''}`}
+            title={browserPage ? `Browser: ${browserPage} (watch it, or click and type to finish a sign-in)` : 'Browser: the page this thread opens in its built-in browser'}
+            aria-pressed={panelTab === 'browser'}
+            onClick={() => side.toggle('browser')}
           >
             <BrowserIcon />
           </IconButton>
         )}
+        <IconButton size="sm" className={`pjp-side-btn hide-mobile ${panelTab === 'terminal' ? 'on' : ''}`} title="Terminal in this thread's folder" aria-pressed={panelTab === 'terminal'} onClick={() => side.toggle('terminal')}>
+          ›_
+        </IconButton>
         <IconButton size="sm" title={t.status === 'resolved' ? 'Reopen' : 'Resolve'} className={t.status === 'resolved' ? 'on' : ''} onClick={() => act(t.status === 'resolved' ? 'reopen' : 'resolve')}>
           ✓
         </IconButton>
@@ -386,7 +393,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
               <button disabled={!prevId} onClick={() => (setMenu(false), openThread(prevId))}>Previous thread</button>
               <button disabled={!nextId} onClick={() => (setMenu(false), openThread(nextId))}>Next thread</button>
               <MenuSeparator />
-              <button onClick={side}>Side question…</button>
+              <button onClick={sideQuestion}>Side question…</button>
               <button onClick={remind}>{t.reminder ? 'Change reminder…' : 'Remind me…'}</button>
               {t.reminder && <button onClick={() => (setMenu(false), act('remind', {}))}>Clear reminder</button>}
               <button onClick={() => (setMenu(false), act('fork').then((r) => r?.thread && openThread(r.thread.id)))}>Fork</button>
@@ -395,23 +402,18 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
             </Menu>
           )}
         </div>
-        <IconButton size="sm" title="Open as a full chat (work log, files, terminal)" onClick={() => onSelect(threadId)}>
+        <IconButton size="sm" title="Open as a full chat (work log)" onClick={() => onSelect(threadId)}>
           ⤢
         </IconButton>
       </div>
-      {showBrowser && (
-        <div className="pjp-browser">
-          <BrowserView sessionId={threadId} onError={onError} />
-        </div>
-      )}
       {!showBrowser && browserPage && (
-        <button className="pjp-browser-bar" onClick={() => setShowBrowser(true)} title="Open the thread's browser to watch it, or to finish a sign-in or MFA step yourself">
+        <button className="pjp-browser-bar" onClick={() => side.open('browser')} title="Open the thread's browser to watch it, or to finish a sign-in or MFA step yourself">
           <BrowserIcon /> Browser open: <span className="mono">{browserPage}</span>
           <span className="spacer" />
           <span className="linklike">Show</span>
         </button>
       )}
-      <div className={`pjp-body pjp-thread ${showBrowser ? 'is-hidden' : ''}`} ref={ref}>
+      <div className="pjp-body pjp-thread" ref={ref}>
         {!feed && <Spinner />}
         {feed?.map((e) => {
           const b = e.body || {};
@@ -538,7 +540,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
         )}
       </div>
       <div className="pjp-dock">
-        <PinnedChecklist key={threadId} checklist={t.checklist} />
+        <PinnedChecklist key={threadId} checklist={t.checklist} status={t.status} />
         {t.pr?.url ? (
           <PrBar pr={t.pr} sessionId={threadId} fallbackBranch={t.branch} />
         ) : (
@@ -617,23 +619,31 @@ function useBrowserPage(sessionId, poll) {
   return page;
 }
 
-/** The thread's checklist, pinned above the composer; folds to one line, and starts folded once every step is done. */
-function PinnedChecklist({ checklist }) {
+/**
+ * The thread's checklist, pinned above the composer; folds to one line, and starts folded once
+ * every step is done or the thread is resolved. A step spins only while the thread is actually
+ * running: a resolved or idle thread whose list was left mid-way says so instead of looking busy.
+ */
+function PinnedChecklist({ checklist, status }) {
   const steps = checklist?.steps || [];
   const done = steps.filter((x) => x.status === 'completed').length;
   const allDone = steps.length > 0 && done === steps.length;
-  const [open, setOpen] = useState(!allDone);
-  const was = useRef(allDone);
+  const settled = allDone || status === 'resolved';
+  const [open, setOpen] = useState(!settled);
+  const was = useRef(settled);
   useEffect(() => {
-    if (allDone !== was.current) setOpen(!allDone); // fold when it finishes, unfold when new steps arrive
-    was.current = allDone;
-  }, [allDone]);
+    if (settled !== was.current) setOpen(!settled); // fold when it finishes, unfold when new steps arrive
+    was.current = settled;
+  }, [settled]);
   if (!steps.length) return null;
+  const live = status === 'working';
   const current = steps.find((x) => x.status === 'in_progress');
+  const left = steps.length - done;
+  const summary = allDone ? 'All steps done' : status === 'resolved' ? `Resolved with ${left} step${left > 1 ? 's' : ''} not checked off` : !live && current ? `Stopped at: ${current.step}` : current?.step;
   return (
-    <div className={`pjp-cl pinned ${open ? 'open' : 'closed'}`}>
+    <div className={`pjp-cl pinned ${open ? 'open' : 'closed'} ${live ? 'live' : 'still'}`}>
       <button className="pjp-cl-head" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <span className="pjp-cl-title">{open ? checklist.title || 'Checklist' : current?.step || checklist.title || (allDone ? 'All steps done' : 'Checklist')}</span>
+        <span className="pjp-cl-title">{open ? checklist.title || 'Checklist' : summary || checklist.title || 'Checklist'}</span>
         <span className="pjp-cl-count">
           {done}/{steps.length}
         </span>
@@ -650,6 +660,7 @@ function PinnedChecklist({ checklist }) {
               {x.step}
             </div>
           ))}
+          {!live && !allDone && <div className="pjp-cl-note">{status === 'resolved' ? 'The thread was resolved without checking these off.' : 'Not running now: this is where the thread left its list.'}</div>}
         </div>
       )}
     </div>
