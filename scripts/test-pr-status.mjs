@@ -90,6 +90,25 @@ check(JSON.stringify(owned) === JSON.stringify([1608, 1607, 'branch:fix-pods', 1
 check(!owned.includes(1493) && !owned.includes(97), 'a PR named in a description, an API read or Claude\'s reply is not picked up (#1493), nor one in a coordinator brief');
 check(ownsPr(refs, { number: 9, head: 'fix-pods', url: `${base}9` }) && ownsPr(refs, { number: 1601, head: 'x', url: `${base}1601` }) && !ownsPr(refs, { number: 1493, head: 'hsdev-28307', url: `${base}1493` }), 'ownsPr: by pushed branch or number, not a mentioned PR');
 
+// A thread with several PRs (server/cprojects.js prChanges): wakes for any, resolves when none is open.
+console.log('Several PRs in one thread');
+const { prChanges, primaryPr, threadPrs } = await import('../server/cprojects.js');
+const P = (n, o = {}) => ({ number: n, url: `${base}${n}`, title: `PR ${n}`, state: 'OPEN', review: null, autoMerge: false, head: `b${n}`, additions: 1, deletions: 1, summary: { pass: 1, fail: 0, pending: 0 }, failing: [], ...o });
+let d = prChanges([], [P(1), P(2)]);
+check(d && /#1 is open/.test(d.summary) && /#2 is open/.test(d.summary) && !d.wake, 'two new PRs: both announced, no wake', d);
+check(prChanges([P(1), P(2)], [P(1), P(2)]) === null, 'nothing changed: no event');
+d = prChanges([P(1), P(2)], [P(1), P(2, { additions: 9, head: 'x' })]);
+check(d.quiet && !d.summary, 'a push to the second PR: quiet', d);
+d = prChanges([P(1), P(2)], [P(1), P(2, { summary: { pass: 0, fail: 1, pending: 0 }, failing: ['e2e'] })]);
+check(d.wake && /CI is failing on PR #2: e2e/.test(d.summary), 'CI failing on the second PR wakes the thread', d);
+d = prChanges([P(1), P(2)], [P(1, { state: 'MERGED' }), P(2)]);
+check(!d.allMerged && /#1 was merged/.test(d.summary) && /Still open: #2/.test(d.summary), 'one of two merged: not resolved, says what is still open', d);
+d = prChanges([P(1, { state: 'MERGED' }), P(2)], [P(1, { state: 'MERGED' }), P(2, { state: 'MERGED' })]);
+check(d.allMerged, 'the last one merged: resolve', d);
+d = prChanges([P(1), P(1493, { linked: true })], [P(1)]);
+check(d.quiet && !d.summary, 'a PR picked up the old way drops off quietly', d);
+check(primaryPr([P(1, { state: 'MERGED' }), P(2)]).number === 2 && threadPrs({ pr: P(5) }).length === 1, 'primary PR is the first open one; older threads with only t.pr still work');
+
 fs.rmSync(repo, { recursive: true, force: true });
 console.log(failures ? `\n${failures} failed` : '\nall passed');
 process.exit(failures ? 1 : 0);

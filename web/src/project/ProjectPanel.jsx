@@ -83,6 +83,9 @@ export const PrIcon = ({ merged }) => (
   </svg>
 );
 
+/** A thread's PRs: the list, or its single PR (older data). */
+export const threadPrs = (t) => (t?.prs?.length ? t.prs : t?.pr?.url ? [t.pr] : []);
+
 export function PrChip({ pr }) {
   if (!pr?.url) return null;
   const st = pr.state === 'MERGED' ? 'merged' : pr.state === 'CLOSED' ? 'closed' : pr.state === 'DRAFT' ? 'draft' : 'open';
@@ -282,7 +285,9 @@ function ThreadRow({ t, project, onOpen }) {
         {extras && (
           <div className="pjp-row-extras">
             {t.sideOf && <span className="pjp-chip">side question</span>}
-            <PrChip pr={t.pr} />
+            {threadPrs(t).map((pr) => (
+              <PrChip key={pr.url} pr={pr} />
+            ))}
           </div>
         )}
       </div>
@@ -555,8 +560,8 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
       </div>
       <div className="pjp-dock">
         <PinnedChecklist key={threadId} checklist={t.checklist} status={t.status} />
-        {t.pr?.url ? (
-          <PrBar pr={t.pr} sessionId={threadId} fallbackBranch={t.branch} />
+        {threadPrs(t).length ? (
+          threadPrs(t).map((pr) => <PrBar key={pr.url} pr={pr} sessionId={threadId} fallbackBranch={t.branch} />)
         ) : (
           t.branch && (
             <div className="pjp-prbar none">

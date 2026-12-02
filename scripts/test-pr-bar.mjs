@@ -121,6 +121,7 @@ try {
     // Mentioning or reading another PR doesn't put it on the bar; checking out #1494 does.
     "@@say It isn't related: https://github-chf01.example.com/hyperscale/hyperscale-ui-streamer/pull/1493 was replaced.",
     "@@bash gh pr checkout 1494",
+    "@@bash gh pr edit 1530 --add-label ready",
     call("post_message", {
       kind: "progress",
       text: `Pushed the fix to ${PR}.`,
@@ -138,17 +139,32 @@ try {
   const t = await until(
     async () =>
       (await api(`/api/cprojects/${project.id}`)).project.threads.find(
-        (x) => x.pr?.number === 1494,
+        (x) => x.prs?.some((y) => y.number === 1494),
       ),
     30_000,
     "thread PR",
   );
   check(
-    t.pr.linked && t.pr.head === "multisession",
+    t.prs.find((y) => y.number === 1494).linked &&
+      t.prs.find((y) => y.number === 1494).head === "multisession",
     "the thread shows the PR it linked to (its own branch has none)",
-    t.pr,
+    t.prs,
   );
   check(t.checklist?.steps?.length === 4, "the thread has its checklist");
+  const t2 = await until(
+    async () =>
+      (await api(`/api/cprojects/${project.id}`)).project.threads.find(
+        (x) => x.prs?.length === 2,
+      ),
+    15_000,
+    "both thread PRs",
+  );
+  check(
+    JSON.stringify(t2.prs.map((x) => x.number)) === "[1530,1494]" &&
+      t2.pr.number === 1530,
+    "a thread with two PRs keeps both, newest first",
+    t2.prs,
+  );
 
   console.log("A regular chat that linked a PR");
   const { session } = await api("/api/sessions", {
@@ -187,7 +203,16 @@ try {
     ]);
     const page = await ctx.newPage();
     await page.goto(`${base}/#p=${project.id}&t=${t.id}`);
-    const bar = page.locator(".pjp-dock .prbar");
+    check(
+      (await page.locator(".pjp-dock .prbar").count()) === 2 ||
+        (await page
+          .locator(".pjp-dock .prbar")
+          .nth(1)
+          .waitFor({ timeout: 10_000 })
+          .then(() => true, () => false)),
+      `${label}: one PR bar row per PR`,
+    );
+    const bar = page.locator(".pjp-dock .prbar").filter({ hasText: "#1494" });
     await bar.waitFor({ timeout: 15_000 });
     check(
       (await bar.innerText()).includes("#1494") &&

@@ -381,7 +381,10 @@ export function reduce(st, ev) {
       if (st.threads[ev.body.session] && ev.body.final) st.threads[ev.body.session].error = clipText(ev.body.text, 500);
       break;
     case 'pr.updated':
-      if (t) t.pr = ev.body.pr;
+      if (t) {
+        t.prs = ev.body.prs || (ev.body.pr ? [ev.body.pr] : []);
+        t.pr = ev.body.prs ? primaryPr(t.prs) : ev.body.pr;
+      }
       break;
     case 'project.paused':
       st.paused = { reason: ev.body.reason, at: ev.ts, ...(ev.body.auth ? { auth: true } : {}) };
@@ -444,14 +447,72 @@ export function threadStatus(st, t, live = {}) {
   if (live.busy) return 'working';
   if ((st.queue[t.id] || []).length || st.inflight[t.id]) return 'queued';
   if (st.limit && st.working[t.id]) return 'snoozed';
-  if (t.pr && t.pr.state === 'OPEN' && (t.pr.review === 'APPROVED' || t.pr.autoMerge)) return 'landing';
-  if (t.pr && (t.pr.state === 'OPEN' || t.pr.state === 'DRAFT')) return 'review';
+  const open = threadPrs(t).filter((x) => x.state === 'OPEN' || x.state === 'DRAFT');
+  if (open.length && open.every((x) => x.state === 'OPEN' && (x.review === 'APPROVED' || x.autoMerge))) return 'landing';
+  if (open.length) return 'review';
   return 'idle';
 }
 
 // ---------------------------------------------------------------------------------------------
 // One project
 // ---------------------------------------------------------------------------------------------
+// ------------------------------------------------------------------ thread pull requests
+const MAX_THREAD_PRS = 4;
+const isOpenPr = (x) => x?.state === 'OPEN' || x?.state === 'DRAFT';
+
+/** A thread's PRs (older threads stored only t.pr). */
+export const threadPrs = (t) => (t?.prs?.length ? t.prs : t?.pr?.url ? [t.pr] : []);
+
+/** The PR a thread's single-PR views show: the first open one, else the first. */
+export const primaryPr = (prs) => prs.find(isOpenPr) || prs[0] || null;
+
+/** What a thread keeps of a prStatus() PR. */
+export function slimPr(pr, linked) {
+  return { linked: linked || undefined, number: pr.number, url: pr.url, title: pr.title, state: pr.state, review: pr.review, autoMerge: pr.autoMerge, head: pr.head, additions: pr.additions, deletions: pr.deletions, summary: pr.summary, failing: (pr.checks || []).filter((c) => c.state === 'fail').map((c) => c.name).slice(0, 10) };
+}
+
+/**
+ * How a thread's PRs changed between two polls: null when nothing did; quiet when only sizes or
+ * branches changed (a push) or a PR picked up the old way dropped off; wake on a new CI failure
+ * or a "changes requested" review on any of them; allMerged when one was just merged and none is
+ * still open.
+ */
+export function prChanges(before, now) {
+  if (JSON.stringify(before) === JSON.stringify(now)) return null;
+  const key = (x) => String(x.url).toLowerCase();
+  const prev = new Map(before.map((x) => [key(x), x]));
+  const core = (x) => JSON.stringify({ ...x, head: 0, additions: 0, deletions: 0 });
+  const lines = [];
+  let wake = false;
+  let merged = false;
+  for (const x of now) {
+    const b = prev.get(key(x));
+    if (b && core(b) === core(x)) continue;
+    const newFail = x.summary?.fail > 0 && (!b || x.failing.some((n) => !(b.failing || []).includes(n)));
+    const changesRequested = x.review === 'CHANGES_REQUESTED' && b?.review !== 'CHANGES_REQUESTED';
+    const justMerged = x.state === 'MERGED' && b?.state !== 'MERGED';
+    wake ||= !!(newFail || changesRequested);
+    merged ||= justMerged;
+    lines.push(
+      justMerged
+        ? `PR #${x.number} was merged.`
+        : newFail
+          ? `CI is failing on PR #${x.number}: ${x.failing.join(', ')}. Look at the failures and fix them.`
+          : changesRequested
+            ? `A reviewer requested changes on PR #${x.number}. Read the review comments (gh pr view ${x.number} --comments) and address them.`
+            : !b
+              ? `PR #${x.number} is open.`
+              : `PR #${x.number}: ${x.state.toLowerCase()}, checks ${x.summary.pass} passing, ${x.summary.fail} failing, ${x.summary.pending} pending${x.review ? `, review ${x.review.toLowerCase()}` : ''}.`,
+    );
+  }
+  // Gone: say so only for a PR the thread's own branch had; PRs picked up the old way drop off quietly.
+  const nowKeys = new Set(now.map(key));
+  for (const b of before) if (!nowKeys.has(key(b)) && !b.linked) lines.push(`PR #${b.number} is gone.`);
+  if (!lines.length) return { summary: '', quiet: true, wake: false, allMerged: false };
+  if (now.filter(isOpenPr).length && merged) lines.push(`Still open: ${now.filter(isOpenPr).map((x) => `#${x.number}`).join(', ')}.`);
+  return { summary: lines.join(' '), quiet: false, wake, allMerged: merged && !now.some(isOpenPr) };
+}
+
 export class Project {
   constructor(engine, dir) {
     this.engine = engine;
@@ -928,7 +989,7 @@ export class Project {
         const waits = [...(t.dependsOn || []).filter((d) => !this.state.threads[d]?.resolved).map((d) => `thread "${this.state.threads[d]?.title || d}"`), ...(st === 'waiting' ? ['the user'] : [])];
         return {
           id: t.id,
-          text: `- ${t.id} "${t.title}" · ${STATUS_LABEL[st]}${step ? ` · now: ${clipText(step, 100)}` : ''}${t.checklist?.steps?.length ? ` (${t.checklist.steps.filter((x) => x.status === 'completed').length}/${t.checklist.steps.length})` : ''}\n  brief: ${clipText(String(t.brief || '').replace(/\s+/g, ' '), 140)}${t.lastPost ? `\n  last post (${t.lastPost.kind}): ${clipText(t.lastPost.text.replace(/\s+/g, ' '), 200)}` : ''}${t.changedFiles?.length ? `\n  changed: ${t.changedFiles.slice(0, 8).join(', ')}${t.changedFiles.length > 8 ? ` +${t.changedFiles.length - 8}` : ''}` : ''}${waits.length ? `\n  waits on: ${waits.join(', ')}` : ''}${t.pr?.url ? `\n  PR: ${t.pr.url} (${String(t.pr.state || '').toLowerCase()})` : ''}`,
+          text: `- ${t.id} "${t.title}" · ${STATUS_LABEL[st]}${step ? ` · now: ${clipText(step, 100)}` : ''}${t.checklist?.steps?.length ? ` (${t.checklist.steps.filter((x) => x.status === 'completed').length}/${t.checklist.steps.length})` : ''}\n  brief: ${clipText(String(t.brief || '').replace(/\s+/g, ' '), 140)}${t.lastPost ? `\n  last post (${t.lastPost.kind}): ${clipText(t.lastPost.text.replace(/\s+/g, ' '), 200)}` : ''}${t.changedFiles?.length ? `\n  changed: ${t.changedFiles.slice(0, 8).join(', ')}${t.changedFiles.length > 8 ? ` +${t.changedFiles.length - 8}` : ''}` : ''}${waits.length ? `\n  waits on: ${waits.join(', ')}` : ''}${threadPrs(t).map((x) => `\n  PR: ${x.url} (${String(x.state || '').toLowerCase()})`).join('')}`,
         };
       });
   }
@@ -1375,7 +1436,7 @@ export class Project {
       .map((t) => {
         const st = this.statusOf(t.id);
         const cl = t.checklist?.steps?.length ? ` · ${t.checklist.steps.filter((x) => x.status === 'completed').length}/${t.checklist.steps.length} steps` : '';
-        return `- ${t.id} "${t.title}" · ${STATUS_LABEL[st]}${cl}${t.pr?.url ? ` · PR ${t.pr.url}` : ''}${t.lastPost ? ` · last post (${t.lastPost.kind}): ${clipText(t.lastPost.text, 200)}` : ''}`;
+        return `- ${t.id} "${t.title}" · ${STATUS_LABEL[st]}${cl}${threadPrs(t).map((x) => ` · PR ${x.url}`).join('')}${t.lastPost ? ` · last post (${t.lastPost.kind}): ${clipText(t.lastPost.text, 200)}` : ''}`;
       })
       .join('\n');
   }
@@ -1549,6 +1610,7 @@ export class Project {
       branch: t.branch,
       cwd: t.cwd,
       pr: t.pr,
+      prs: threadPrs(t),
       cost: t.cost,
       tokens: t.tokens || 0,
       context: s ? { used: s.meta.contextTokens || 0, window: s.meta.contextWindow, compactWindow: s.meta.compactWindow, model: s.meta.activeModel || s.meta.model } : null,
@@ -1677,6 +1739,7 @@ export class Project {
           waitingOn: waits,
           lastPost: t.lastPost ? { kind: t.lastPost.kind, text: clipText(t.lastPost.text, 400), at: t.lastPost.ts } : null,
           pr: t.pr?.url ? { number: t.pr.number, url: t.pr.url, state: t.pr.state, checks: t.pr.summary || null, additions: t.pr.additions ?? null, deletions: t.pr.deletions ?? null } : null,
+          ...(threadPrs(t).length > 1 ? { prs: threadPrs(t).map((x) => ({ number: x.number, url: x.url, state: x.state, checks: x.summary || null })) } : {}),
           branch: t.branch || null,
           changedFiles: (t.changedFiles || []).length,
           updatedAt: t.lastActivity || null,
@@ -2098,8 +2161,8 @@ export class ProjectEngine {
     const s = this.store.get(sid);
     if (!t || !s || !fs.existsSync(s.meta.cwd)) return;
     (this.prPolled ||= new Map()).set(sid, Date.now());
-    // Also the newest PR the thread linked to, for threads that work on another branch (e.g. push to a PR's branch).
-    const opts = prOpts(s, { linked: true, maxLinked: 1 });
+    // Also the PRs the thread owns on other branches (it opened several, or pushes to a PR's branch).
+    const opts = prOpts(s, { linked: true, maxLinked: MAX_THREAD_PRS });
     const r = await prStatus(s.meta.cwd, opts);
     if (!r.available) {
       this.ghMissingUntil = Date.now() + 3600_000; // no gh, or not signed in: try again in an hour
@@ -2107,34 +2170,15 @@ export class ProjectEngine {
     }
     // The folder's branch PR, unless the folder moved to some other branch the thread didn't take over (gh pr checkout, push).
     const own = r.pr && (!r.pr.head || !t.branch || r.pr.head === t.branch || ownsPr(opts.refs, r.pr)) ? r.pr : null;
-    const pr = own || r.linked?.[0] || null;
-    if (!pr && !t.pr) return;
-    if (!pr && r.error) return; // gh hiccup: keep the bar
-    const before = t.pr;
-    const slim = pr && { linked: !own || undefined, number: pr.number, url: pr.url, title: pr.title, state: pr.state, review: pr.review, autoMerge: pr.autoMerge, head: pr.head, additions: pr.additions, deletions: pr.deletions, summary: pr.summary, failing: pr.checks.filter((c) => c.state === 'fail').map((c) => c.name).slice(0, 10) };
-    if (JSON.stringify(slim) === JSON.stringify(before)) return;
-    // A PR that was only mentioned (picked up before threads kept to the PRs they own): drop it quietly.
-    if (!slim && before?.linked) return void p.append({ type: 'pr.updated', thread: sid, body: { pr: null, summary: '', quiet: true, wake: false } });
-    // Only the size or branch changed (a new push): update the PR bar without a chat row.
-    const core = (x) => x && JSON.stringify({ ...x, head: 0, additions: 0, deletions: 0 });
-    if (slim && before && core(slim) === core(before)) return void p.append({ type: 'pr.updated', thread: sid, body: { pr: slim, summary: '', quiet: true, wake: false } });
-    const newFail = slim && slim.summary.fail > 0 && (!before || slim.failing.some((n) => !(before.failing || []).includes(n)));
-    const changesRequested = slim && slim.review === 'CHANGES_REQUESTED' && before?.review !== 'CHANGES_REQUESTED';
-    const merged = slim?.state === 'MERGED' && before?.state !== 'MERGED';
-    const summary = !slim
-      ? 'The pull request is gone.'
-      : merged
-        ? `PR #${slim.number} was merged.`
-        : newFail
-          ? `CI is failing on PR #${slim.number}: ${slim.failing.join(', ')}. Look at the failures and fix them.`
-          : changesRequested
-            ? `A reviewer requested changes on PR #${slim.number}. Read the review comments (gh pr view ${slim.number} --comments) and address them.`
-            : !before
-              ? `PR #${slim.number} is open.`
-              : `PR #${slim.number}: ${slim.state.toLowerCase()}, checks ${slim.summary.pass} passing, ${slim.summary.fail} failing, ${slim.summary.pending} pending${slim.review ? `, review ${slim.review.toLowerCase()}` : ''}.`;
-    p.append({ type: 'pr.updated', thread: sid, body: { pr: slim, summary, wake: !!(newFail || changesRequested) && !t.resolved } });
-    if (merged && !t.resolved && !Object.values(p.state.decisions).some((d) => d.thread === sid && !d.answer) && !s.isBusy()) {
-      p.append({ type: 'thread.resolved', thread: sid, body: { auto: 'PR merged' } });
+    const now = [...(own ? [own] : []), ...(r.linked || [])].slice(0, MAX_THREAD_PRS).map((x) => slimPr(x, x !== own));
+    const before = threadPrs(t);
+    if (!now.length && !before.length) return;
+    if (!now.length && r.error) return; // gh hiccup: keep the bar
+    const d = prChanges(before, now);
+    if (!d) return;
+    p.append({ type: 'pr.updated', thread: sid, body: { pr: primaryPr(now), prs: now, summary: d.summary, ...(d.quiet ? { quiet: true } : {}), wake: d.wake && !t.resolved } });
+    if (d.allMerged && !t.resolved && !Object.values(p.state.decisions).some((x) => x.thread === sid && !x.answer) && !s.isBusy()) {
+      p.append({ type: 'thread.resolved', thread: sid, body: { auto: now.length > 1 ? 'PRs merged' : 'PR merged' } });
     }
   }
 
@@ -2143,7 +2187,7 @@ export class ProjectEngine {
     const t = p.state.threads[sid];
     const s = this.store.get(sid);
     if (!t?.resolved || !s?.meta.worktree || s.meta.worktreeRemoved || s.isBusy()) return;
-    if (t.pr?.state !== 'MERGED' && !(await worktreeMerged(s.meta.worktree))) return;
+    if (!(threadPrs(t).length && threadPrs(t).every((x) => x.state === 'MERGED' || x.state === 'CLOSED')) && !(await worktreeMerged(s.meta.worktree))) return;
     await s.stopAndWait?.();
     const r = await removeWorktree(s.meta.worktree).catch((e) => ({ removed: false, kept: e.message }));
     if (r.removed) {
@@ -2192,7 +2236,7 @@ export class ProjectEngine {
     // Pull requests of open threads with a branch, every 3 minutes each.
     for (const p of this.projects.values()) {
       for (const t of Object.values(p.state.threads)) {
-        if (t.resolved && t.pr?.state !== 'OPEN') continue;
+        if (t.resolved && !threadPrs(t).some((x) => x.state === 'OPEN' || x.state === 'DRAFT')) continue;
         if (now - ((this.prPolled || new Map()).get(t.id) || 0) >= 3 * 60_000) this.checkPr(p, t.id, Math.random() * 5000);
       }
     }
@@ -2455,7 +2499,7 @@ export class ProjectEngine {
       case 'list_threads': {
         const all = Object.values(p.state.threads).map((t) => p.threadSummary(t));
         const list = a.include_resolved ? all : all.filter((t) => t.status !== 'resolved');
-        return { threads: list.map((t) => ({ thread_id: t.id, title: t.title, status: t.statusLabel, checklist: t.progress ? `${t.progress.done}/${t.progress.total}` : null, last_post: t.lastPost ? { kind: t.lastPost.kind, text: clipText(t.lastPost.text, 400) } : null, branch: t.branch, pr: t.pr?.url || null, waiting_on_user: t.status === 'waiting' })), running_turns: p.runningThreadTurns() };
+        return { threads: list.map((t) => ({ thread_id: t.id, title: t.title, status: t.statusLabel, checklist: t.progress ? `${t.progress.done}/${t.progress.total}` : null, last_post: t.lastPost ? { kind: t.lastPost.kind, text: clipText(t.lastPost.text, 400) } : null, branch: t.branch, pr: t.pr?.url || null, ...(threadPrs(t).length > 1 ? { prs: threadPrs(t).map((x) => x.url) } : {}), waiting_on_user: t.status === 'waiting' })), running_turns: p.runningThreadTurns() };
       }
       case 'read_thread': {
         const id = threadArg(a.thread_id ?? a.id);

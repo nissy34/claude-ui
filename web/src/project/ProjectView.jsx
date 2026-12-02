@@ -6,7 +6,7 @@ import { confirmDialog, promptDialog } from '../ui/dialogs.jsx';
 import { useResizable } from '../ui/resizable.jsx';
 import { ProjectSettingsModal } from './ProjectSettings.jsx';
 import { ProjectUsageRing } from './ProjectUsage.jsx';
-import ProjectPanel, { PrChip, StatusIcon } from './ProjectPanel.jsx';
+import ProjectPanel, { PrChip, StatusIcon, threadPrs } from './ProjectPanel.jsx';
 import ThreadSide, { useThreadSide } from './ThreadSide.jsx';
 import { STATUS_LABEL, STATUS_ORDER, useProject } from './useProject.js';
 import { useGatewayMode, useOAuthTokenMode } from '../Gateway.jsx';
@@ -426,7 +426,9 @@ function FeedItem({ e, project, threads, decisions, onSelect, onError }) {
           <StatusIcon status={t.status} />
           <span className="pj-started-what">{b.adopted ? 'Moved in' : e.from?.kind === 'user' ? 'You started' : t.sideOf ? 'Side question' : 'Started'}</span>
           <span className="pj-started-title">{t.title}</span>
-          <PrChip pr={t.pr} />
+          {threadPrs(t).map((pr) => (
+            <PrChip key={pr.url} pr={pr} />
+          ))}
         </button>
       );
     }
