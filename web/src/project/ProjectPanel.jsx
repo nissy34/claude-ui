@@ -9,7 +9,7 @@ import { ProjectMemory } from './ProjectFiles.jsx';
 import { projectAction } from './useProject.js';
 import { AttachImageButton, ImageThumbs, TextWithImages, usePastedImages } from './pastedImages.jsx';
 import { ProjectUsageRing } from './ProjectUsage.jsx';
-import PrBar from '../chat/PrBar.jsx';
+import PrBar, { repoLabels } from '../chat/PrBar.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
 import { BrowserIcon } from '../chat/BrowserView.jsx';
 import { askWhy } from '../chat/askWhy.js';
@@ -84,19 +84,16 @@ export const PrIcon = ({ merged }) => (
   </svg>
 );
 
-/** "repo" of a PR URL (…/owner/repo/pull/N). */
-const prRepo = (pr) => String(pr.url || '').split('/').slice(-3, -2)[0] || '';
-
 /** A thread's PRs: the list, or its single PR (older data). */
 export const threadPrs = (t) => (t?.prs?.length ? t.prs : t?.pr?.url ? [t.pr] : []);
 
-export function PrChip({ pr, showRepo }) {
+export function PrChip({ pr, repo }) {
   if (!pr?.url) return null;
   const st = pr.state === 'MERGED' ? 'merged' : pr.state === 'CLOSED' ? 'closed' : pr.state === 'DRAFT' ? 'draft' : 'open';
   return (
     <a className={`pjp-pr ${st}`} href={pr.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} title={`${pr.title || ''} · ${st}${pr.summary?.fail ? ` · ${pr.summary.fail} failing` : ''}`}>
       <PrIcon merged={st === 'merged'} />
-      {showRepo ? `${prRepo(pr)}#` : '#'}
+      {repo ? `${repo}#` : '#'}
       {pr.number}
       {pr.summary?.fail ? <span className="pjp-fail">{pr.summary.fail}✕</span> : null}
     </a>
@@ -292,7 +289,7 @@ function ThreadRow({ t, project, onOpen }) {
           <div className="pjp-row-extras">
             {t.sideOf && <span className="pjp-chip">side question</span>}
             {threadPrs(t).map((pr, _, all) => (
-              <PrChip key={pr.url} pr={pr} showRepo={new Set(all.map(prRepo)).size > 1} />
+              <PrChip key={pr.url} pr={pr} repo={repoLabels(all).get(pr.url)} />
             ))}
           </div>
         )}
@@ -582,7 +579,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
         {threadPrs(t).length ? (
           threadPrs(t).map((pr, _, all) => (
             // PRs in more than one repo: each row names its repo.
-            <PrBar key={pr.url} pr={pr} sessionId={threadId} fallbackBranch={t.branch} showRepo={new Set(all.map(prRepo)).size > 1} />
+            <PrBar key={pr.url} pr={pr} sessionId={threadId} fallbackBranch={t.branch} repo={repoLabels(all).get(pr.url)} />
           ))
         ) : (
           t.branch && (

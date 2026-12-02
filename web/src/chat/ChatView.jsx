@@ -1175,7 +1175,8 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
           <McpSignInBar sessionId={session.id} flows={oauth} onError={onError} />
           {barPr?.url && (
             <div className="chat-prbar">
-              <PrBar pr={barPr} sessionId={session.id} fallbackBranch={meta.worktree?.branch} />
+              {/* A linked PR may be in another of the chat's folders' repos: name it. */}
+              <PrBar pr={barPr} sessionId={session.id} fallbackBranch={meta.worktree?.branch} repo={barPr.linked ? String(barPr.url).split("/pull/")[0].split("/").pop() : undefined} />
             </div>
           )}
           <Composer

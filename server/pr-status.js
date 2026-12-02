@@ -89,16 +89,10 @@ const MAX_LINKED = 3;
  */
 export function prTargets(refs, repoDirs, originOf, cwd) {
   const out = [];
-  const folderOf = (d) => [...originOf.keys()].filter((x) => d === x || d.startsWith(x.endsWith(path.sep) ? x : x + path.sep)).sort((a, b) => b.length - a.length)[0];
   const urlOf = (key, n) => `https://${key}/pull/${n}`;
   for (const raw of refs) {
     if (typeof raw !== 'string') continue;
-    const at = raw.lastIndexOf(' @');
-    const qual = at > 0 && /^ @(dir|repo):/.test(raw.slice(at)) ? raw.slice(at + 2) : '';
-    const t = qual ? raw.slice(0, at) : raw;
-    let dir = cwd;
-    if (qual.startsWith('dir:')) dir = folderOf(path.resolve(cwd, qual.slice(4)));
-    else if (qual.startsWith('repo:')) dir = repoDirs.get(qual.slice(5).toLowerCase());
+    const { t, dir } = refPlace(raw, cwd, [...originOf.keys()], repoDirs);
     if (!dir) continue; // ran somewhere outside the chat's folders
     let m;
     if ((m = t.match(/^([\w.-]+)\/([\w.-]+)#(\d+)$/))) {
@@ -120,13 +114,30 @@ export function prTargets(refs, repoDirs, originOf, cwd) {
   return [...seen.values()];
 }
 
+/**
+ * A ref split into its text and the folder it belongs to (see prRefs for the qualifiers):
+ * " @dir:" is a cd in the same command (outside the folders: no folder); " @cdir:" a cd from an
+ * earlier call (outside the folders the CLI moved the shell back, so the chat's own folder);
+ * " @repo:" where a push went (a repo none of the folders has: the chat's own folder).
+ */
+export function refPlace(raw, cwd, folders, repoDirs) {
+  const at = raw.lastIndexOf(' @');
+  const m = at > 0 ? raw.slice(at).match(/^ @(dir|cdir|repo):(.*)$/s) : null;
+  if (!m) return { t: raw, dir: cwd };
+  const t = raw.slice(0, at);
+  if (m[1] === 'repo') return { t, dir: repoDirs.get(m[2].toLowerCase()) || cwd };
+  const d = path.resolve(cwd, m[2]);
+  const folder = [cwd, ...folders].filter((x) => d === x || d.startsWith(x.endsWith(path.sep) ? x : x + path.sep)).sort((a, b) => b.length - a.length)[0];
+  return { t, dir: folder || (m[1] === 'cdir' ? cwd : null) };
+}
+
 /** Repo key -> folder (the first folder with that remote wins) and folder -> origin repo key, for prTargets. */
 export async function folderRepos(dirs) {
   const repoDirs = new Map();
   const originOf = new Map();
   for (const d of dirs) {
     if (!d || originOf.has(d)) continue;
-    const keys = (await remoteUrls(d)).map(repoKey).filter(Boolean);
+    const keys = (await remoteUrls(d, true)).map(repoKey).filter(Boolean);
     for (const k of keys) if (!repoDirs.has(k)) repoDirs.set(k, d);
     originOf.set(d, repoKey(await git(d, ['remote', 'get-url', 'origin'])) || keys[0] || null);
   }
@@ -185,6 +196,13 @@ function pushedBranches(text) {
   return out;
 }
 
+/** `cmd` without subshells ("(cd x && make)"), whose cd doesn't move the shell. */
+const carried = (cmd) => {
+  let s = cmd;
+  for (let prev; prev !== s; ) s = (prev = s).replace(/\([^()]*\)/g, ' ');
+  return s;
+};
+
 /** The folder after the `cd`s in `cmd`, starting from `from` ('' is the chat's folder). */
 function shellDir(from, cmd) {
   let d = from;
@@ -208,6 +226,7 @@ export function prRefs(events = []) {
   const out = [];
   const uses = new Map();
   let sh = ''; // the Bash tool's folder, relative to the chat's (it carries over between calls)
+  const pending = new Map();
   for (const e of events.slice(-3000)) {
     if (e.k === 'user') {
       // Typed by the user: a chat message, a Teams reply, or the user's own message in a project thread.
@@ -216,9 +235,11 @@ export function prRefs(events = []) {
       const b = e.block;
       uses.set(b.id, b);
       const cmd = typeof b.input?.command === 'string' ? b.input.command : '';
+      // The folder a command at index i ran in: a cd earlier in this command, else the carried one.
       const at = (i) => {
-        const d = shellDir(sh, cmd.slice(0, i));
-        return d ? ` @dir:${d}` : '';
+        const inline = shellDir('', carried(cmd.slice(0, i)));
+        if (inline) return ` @dir:${shellDir(sh, carried(cmd.slice(0, i)))}`;
+        return sh ? ` @cdir:${sh}` : '';
       };
       for (const m of cmd.matchAll(GH_PR)) {
         const target = m[2].trim().split(/\s+/).find((a, i, all) => a && !a.startsWith('-') && !/^(-R|--repo|-t|--title|-b|--body|-B|--base|-H|--head|-F|--body-file|-l|--label|-a|--assignee|-r|--reviewer|-m|--milestone|-p|--project)$/.test(all[i - 1] || ''));
@@ -229,7 +250,8 @@ export function prRefs(events = []) {
           out.push(repo ? `${repo}#${target.replace('#', '')}` : `#${target.replace('#', '')}${at(m.index)}`);
         } else if (m[1] === 'checkout' || m[1] === 'co') out.push(`branch:${target.replace(/^["']|["']$/g, '')}${at(m.index)}`);
       }
-      if (b.name === 'Bash') sh = shellDir(sh, cmd);
+      // The Bash tool keeps its folder for the next call, once the command succeeded (not a background one).
+      if (b.name === 'Bash' && !b.input?.run_in_background) pending.set(b.id, shellDir(sh, carried(cmd)));
       for (const m of cmd.matchAll(GH_API_PR)) {
         const write = /-X\s*(POST|PATCH|PUT)|--method[\s=]+(POST|PATCH|PUT)|\s-[fF]\s|--field|--raw-field|--input/i.test(m[1] + m[6]);
         if (write && m[4]) out.push(`${m[2]}/${m[3]}#${m[4]}`);
@@ -241,6 +263,7 @@ export function prRefs(events = []) {
     } else if (e.k === 'tool_result' && !e.isError) {
       const b = uses.get(e.toolUseId);
       if (!b) continue;
+      if (pending.has(b.id)) sh = pending.get(b.id);
       const cmd = typeof b.input?.command === 'string' ? b.input.command : '';
       if (/\bgh\s+pr\s+create\b/.test(cmd) || /\bgh\s+api\b[^\n]*\/pulls(?=[\s'"?]|$)/.test(cmd) || MCP_PR.test(b.name || '')) out.push(...createdUrls(e.text));
       if (/\bgit\b[^\n]*\bpush\b/.test(cmd)) out.push(...pushedBranches(e.text).map((x) => `branch:${x.branch}${x.repo ? ` @repo:${x.repo}` : ''}`));
@@ -251,9 +274,12 @@ export function prRefs(events = []) {
 
 const git = (cwd, args) => new Promise((r) => execFile('git', args, { cwd, windowsHide: true }, (err, out) => r(err ? '' : out.trim())));
 
-async function remoteUrls(cwd) {
+/** The folder's remote URLs; with `push`, also their push URLs (pushurl, pushInsteadOf), which a push's "To" line shows. */
+async function remoteUrls(cwd, push = false) {
   const names = (await git(cwd, ['remote'])).split('\n').filter(Boolean);
-  return Promise.all(names.map((n) => git(cwd, ['remote', 'get-url', n])));
+  const urls = await Promise.all(names.map((n) => git(cwd, ['remote', 'get-url', n])));
+  if (push) for (const n of names) urls.push(...(await git(cwd, ['remote', 'get-url', '--push', '--all', n])).split('\n').filter(Boolean));
+  return urls;
 }
 
 /** "host/owner/repo" (lower case) of a git remote URL: https, ssh:// or scp-style. */
@@ -272,12 +298,16 @@ export async function mergeWhenReady(cwd, number, opts = {}) {
 }
 
 /** Whether `refs` (prRefs) name `pr`: its URL, number or branch. */
-export function ownsPr(refs, pr) {
+export function ownsPr(refs, pr, cwd = '', folders = []) {
   if (!pr) return false;
   const url = String(pr.url || '').toLowerCase();
   return refs.some((raw) => {
     if (typeof raw !== 'string') return false;
-    const t = raw.replace(/ @(dir|repo):.*$/, '');
+    // A ref is about the folder it ran in, or the repo a push went to: only one for this PR's repo counts.
+    const q = raw.match(/ @repo:(.*)$/s);
+    if (q && !url.startsWith(`https://${q[1].toLowerCase()}/pull/`)) return false;
+    const { t, dir } = q ? { t: raw.slice(0, q.index) } : cwd ? refPlace(raw, cwd, folders, new Map()) : { t: raw.replace(/ @(dir|cdir):.*$/s, ''), dir: cwd };
+    if (!q && dir !== cwd) return false;
     if (t === `branch:${pr.head}` || t === `#${pr.number}`) return true;
     const m = t.match(/^([\w.-]+\/[\w.-]+)#(\d+)$/);
     if (m) return +m[2] === pr.number && url.includes(`/${m[1].toLowerCase()}/pull/`);

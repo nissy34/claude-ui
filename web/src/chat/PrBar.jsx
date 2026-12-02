@@ -40,6 +40,24 @@ export function ciState(pr) {
   return s.fail ? "fail" : s.pending ? "pending" : s.pass ? "pass" : "none";
 }
 
+/**
+ * Repo labels for a list of PRs, by URL: none when they're all in one repo, else the repo's name,
+ * or owner/repo where two repos share a name (a fork and its upstream).
+ */
+export function repoLabels(prs) {
+  const keyOf = (pr) => String(pr?.url || "").split("/pull/")[0].toLowerCase();
+  const keys = [...new Set(prs.map(keyOf))];
+  const out = new Map();
+  if (keys.length < 2) return out;
+  const name = (k) => k.split("/").pop();
+  const clash = new Set(keys.map(name)).size < keys.length;
+  for (const pr of prs) {
+    const parts = String(pr.url).split("/pull/")[0].split("/");
+    out.set(pr.url, clash ? parts.slice(-2).join("/") : parts[parts.length - 1]);
+  }
+  return out;
+}
+
 const DISMISS_KEY = "prbar-dismissed";
 const dismissed = () => {
   try {
@@ -54,7 +72,7 @@ const dismissed = () => {
  * with a dropdown of the checks (fetched from the Details lookup when opened). × hides it until the PR's
  * state or CI changes.
  */
-export default function PrBar({ pr, sessionId, fallbackBranch, showRepo }) {
+export default function PrBar({ pr, sessionId, fallbackBranch, repo }) {
   const [open, setOpen] = useState(false);
   const [detail, setDetail] = useState(null);
   const [err, setErr] = useState("");
@@ -72,7 +90,9 @@ export default function PrBar({ pr, sessionId, fallbackBranch, showRepo }) {
       .then((r) => {
         if (!live) return;
         const all = [r.pr, ...(r.linked || [])].filter(Boolean);
-        const hit = all.find((x) => x.number === pr.number);
+        // By URL: a thread's PRs can come from several repos, with the same number.
+        const same = (x) => String(x.url).toLowerCase() === String(pr.url).toLowerCase();
+        const hit = all.find(same);
         if (hit) setDetail(hit);
         else if (r.error || r.reason) setErr(r.error || r.reason);
       })
@@ -80,7 +100,7 @@ export default function PrBar({ pr, sessionId, fallbackBranch, showRepo }) {
     return () => {
       live = false;
     };
-  }, [open, sessionId, pr?.number]);
+  }, [open, sessionId, pr?.url]);
 
   if (!pr?.url) return null;
   void hiddenTick;
@@ -94,8 +114,9 @@ export default function PrBar({ pr, sessionId, fallbackBranch, showRepo }) {
         : pr.state === "DRAFT"
           ? "draft"
           : "open";
-  const sum = prSummary(detail && detail.number === pr.number ? detail : pr);
-  const checks = detail?.number === pr.number ? detail.checks || [] : null;
+  const mine = detail && detail.url === pr.url;
+  const sum = prSummary(mine ? detail : pr);
+  const checks = mine ? detail.checks || [] : null;
   const ciTitle =
     ci === "none"
       ? "No checks reported"
@@ -122,7 +143,7 @@ export default function PrBar({ pr, sessionId, fallbackBranch, showRepo }) {
           <PrGlyph merged={st === "merged"} />
         </span>
         <span className="prbar-num">
-          {showRepo ? `${String(pr.url).split("/").slice(-3, -2)[0]}#` : "#"}
+          {repo ? `${repo}#` : "#"}
           {pr.number}
         </span>
         <span className="prbar-branch">{pr.head || fallbackBranch || ""}</span>

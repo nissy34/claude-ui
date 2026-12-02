@@ -117,6 +117,26 @@ r = await mode('none', { refs: refs2, dirs: [repo2] });
 check(JSON.stringify(r.linked.map((p) => p.url.replace(/^.*hyperscale\//, ''))) === JSON.stringify(['hyperscale-ui-streamer/pull/1495', 'hyperscale-ui-streamer/pull/1494', 'uiscaler/pull/43']), 'prStatus lists PRs from both repos', r.linked);
 r = await mode('none', { refs: refs2 });
 check(!r.linked.some((p) => p.url.includes('uiscaler')), "without the second folder its repo's PRs are not listed", r.linked);
+check(!ownsPr(refs2, { number: 43, head: 'x', url: `${base}43` }, repo, [repo2]) && ownsPr(refs2, { number: 43, head: 'x', url: `${sbase}43` }, repo2, [repo]), "ownsPr: #43 merged in the second repo doesn't claim the first repo's #43");
+check(!ownsPr(refs2, { number: 9, head: 'fix-hpa', url: `${base}9` }, repo, [repo2]), "ownsPr: a branch pushed to the second repo doesn't claim a same-named branch's PR in the first");
+// Where the Bash tool really is: subshells, failed and background commands don't move it; a cd out of the folders is undone by the CLI.
+n = 200;
+const moves = [
+  use('Bash', { command: '(cd ../elsewhere && make)' }), res('ok'),
+  use('Bash', { command: 'gh pr merge 11' }), res('ok'),
+  use('Bash', { command: 'cd ../nope' }), res('no such dir', true),
+  use('Bash', { command: 'gh pr merge 12' }), res('ok'),
+  use('Bash', { command: `cd ../${path.basename(repo2)} && npm run watch`, run_in_background: true }), res('started'),
+  use('Bash', { command: 'gh pr merge 13' }), res('ok'),
+  use('Bash', { command: 'cd /tmp' }), res('ok'),
+  use('Bash', { command: 'gh pr merge 14' }), res('ok'),
+  use('Bash', { command: 'git push' }), res('To git@alias:hyperscale/uiscaler.git\n   1234567..89abcde  HEAD -> other'),
+];
+const t3 = prTargets(prRefs(moves), fr.repoDirs, fr.originOf, repo).map((x) => `${x.view.split('/').pop()} in ${x.dir === repo2 ? 'scaler' : x.dir === repo ? 'streamer' : x.dir}`);
+check(JSON.stringify(t3) === JSON.stringify(['other in streamer', '14 in streamer', '13 in streamer', '12 in streamer', '11 in streamer']), "subshell, failed, background and out-of-folder cds don't move later refs; an unknown push URL falls back to the chat's folder", t3);
+execFileSync('git', ['remote', 'set-url', '--push', 'origin', 'git@alias:hyperscale/uiscaler.git'], { cwd: repo2 });
+const fr2 = await folderRepos([repo, repo2]);
+check(fr2.repoDirs.get('alias/hyperscale/uiscaler') === repo2, "a remote's separate push URL maps to its folder");
 fs.rmSync(repo2, { recursive: true, force: true });
 
 // A thread with several PRs (server/cprojects.js prChanges): wakes for any, resolves when none is open.
@@ -136,6 +156,8 @@ d = prChanges([P(1, { state: 'MERGED' }), P(2)], [P(1, { state: 'MERGED' }), P(2
 check(d.allMerged, 'the last one merged: resolve', d);
 d = prChanges([P(1), P(1493, { linked: true })], [P(1)]);
 check(d.quiet && !d.summary, 'a PR picked up the old way drops off quietly', d);
+d = prChanges([], [P(12, { url: 'https://github.com/upstream/app/pull/12' }), P(12, { url: 'https://github.com/fork/app/pull/12' })]);
+check(/PR upstream\/app#12 is open/.test(d.summary) && /PR fork\/app#12 is open/.test(d.summary), 'a fork and its upstream are told apart by owner/repo', d);
 check(primaryPr([P(1, { state: 'MERGED' }), P(2)]).number === 2 && threadPrs({ pr: P(5) }).length === 1, 'primary PR is the first open one; older threads with only t.pr still work');
 
 fs.rmSync(repo, { recursive: true, force: true });

@@ -495,10 +495,12 @@ export function prChanges(before, now) {
   const prev = new Map(before.map((x) => [key(x), x]));
   const core = (x) => JSON.stringify({ ...x, head: 0, additions: 0, deletions: 0 });
   const lines = [];
-  // PRs in more than one repo: name the repo ("PR uiscaler#77").
-  const repo = (x) => String(x.url).split('/').slice(-3, -2)[0];
-  const many = new Set([...before, ...now].map(repo)).size > 1;
-  const name = (x) => (many ? `${repo(x)}#${x.number}` : `#${x.number}`);
+  // PRs in more than one repo: name the repo ("PR uiscaler#77"), or owner/repo when names clash (fork + upstream).
+  const repoKey = (x) => String(x.url).split('/pull/')[0].toLowerCase();
+  const keys = new Set([...before, ...now].map(repoKey));
+  const clash = new Set([...keys].map((k) => k.split('/').pop())).size < keys.size;
+  const repo = (x) => String(x.url).split('/pull/')[0].split('/').slice(clash ? -2 : -1).join('/');
+  const name = (x) => (keys.size > 1 ? `${repo(x)}#${x.number}` : `#${x.number}`);
   let wake = false;
   let merged = false;
   for (const x of now) {
@@ -2246,7 +2248,7 @@ export class ProjectEngine {
       return;
     }
     // The folder's branch PR, unless the folder moved to some other branch the thread didn't take over (gh pr checkout, push).
-    const own = r.pr && (!r.pr.head || !t.branch || r.pr.head === t.branch || ownsPr(opts.refs, r.pr)) ? r.pr : null;
+    const own = r.pr && (!r.pr.head || !t.branch || r.pr.head === t.branch || ownsPr(opts.refs, r.pr, s.meta.cwd, opts.dirs)) ? r.pr : null;
     const now = [...(own ? [own] : []), ...(r.linked || [])].slice(0, MAX_THREAD_PRS).map((x) => slimPr(x, x !== own));
     const before = threadPrs(t);
     if (!now.length && !before.length) return;
