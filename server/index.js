@@ -1,3 +1,4 @@
+import './server-log-install.js';
 import { mountToolImages } from './tool-images.js';
 import { startCleanup } from './cleanup.js';
 import http from 'node:http';
@@ -37,6 +38,7 @@ import { gatewayStatus, setGateway, gatewayModels, fixSettingsConflicts, importF
 import { getModels } from './models.js';
 import { applyGitIdentity, gitIdentityStatus, setGitIdentity, onCoauthorChange } from './git-identity.js';
 import { sideChat } from './side-chat.js';
+import { openDiagnosis, diagnoseTool } from './diagnose.js';
 import { prStatus, mergeWhenReady } from './pr-status.js';
 import { rememberPr, startPrSweep, prOpts } from './pr-cache.js';
 import * as schedules from './schedules.js';
@@ -444,6 +446,12 @@ app.post(
   wrap(async (req, res) => res.json(await attention.assistantTool(store.get(req.headers['x-cw-session']), req.params.tool, req.body || {})))
 );
 
+// "Ask about this chat" helpers' read-only tools (server/mcp-diagnose.js).
+app.post(
+  '/internal/diagnose/:tool',
+  wrap(async (req, res) => res.json(diagnoseTool(store, engine, store.get(req.headers['x-cw-session']), req.params.tool, req.body || {})))
+);
+
 // notify_user from the built-in ui MCP: a short non-blocking update for the user's phone (Teams bridge).
 app.post('/internal/notify', (req, res) => {
   const s = store.get(req.headers['x-cw-session']);
@@ -649,6 +657,8 @@ function wrap(fn) {
     try {
       await fn(req, res);
     } catch (e) {
+      // Kept in the server log too, where "Ask about this chat" can find it (server/server-log.js).
+      console.warn(`[api] ${req.method} ${req.originalUrl.split('?')[0]} failed: ${e.message}`);
       res.status(400).json({ error: e.message });
     }
   };
@@ -939,6 +949,21 @@ app.patch(
     store.save();
     store.changed?.();
     res.json({ session: s.toJSON() });
+  })
+);
+
+// "Ask about this chat": open (or reuse) the read-only helper chat for this chat, thread or
+// coordinator, and ask it the question (server/diagnose.js).
+app.post(
+  '/api/sessions/:id/diagnose',
+  wrap(async (req, res) => {
+    const target = getSession(req);
+    if (target.meta.kind !== 'chat') throw new Error('Only chats can be asked about');
+    if (target.meta.diagnose) throw new Error('This is already a helper chat: ask it here.');
+    const question = typeof req.body?.question === 'string' ? req.body.question.slice(0, 20_000) : '';
+    const { session, reused } = openDiagnosis(store, target, question);
+    store.changed?.();
+    res.json({ session: session.toJSON(), reused });
   })
 );
 

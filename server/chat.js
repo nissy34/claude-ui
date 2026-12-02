@@ -41,6 +41,7 @@ import { coauthorAttribution } from './git-identity.js';
 import { globalNotesPrompt } from './notes.js';
 import { firstExchange, generateTitle, queueTitle, transcriptTitle } from './chat-title.js';
 import { bgTaskMethods, isTaskMessage } from './bg-tasks.js';
+import { diagnoseLaunch } from './diagnose.js';
 const MCP_BROWSER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-browser.js');
 const MCP_UI = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-ui.js');
 const MCP_SERVER_ADMIN = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-server-admin.js');
@@ -401,6 +402,9 @@ export class ChatSession {
       // The Assistant: only its own tools, no file or shell access, nothing that asks for permission.
       args.push('--mcp-config', JSON.stringify({ mcpServers: { assistant: { type: 'stdio', command: process.execPath, args: [MCP_ASSISTANT] } } }));
       args.push('--append-system-prompt', ASSISTANT_PROMPT, '--tools', '', '--allowedTools', 'mcp__assistant__*');
+    } else if (m.diagnose) {
+      // "Ask about this chat" helper: claude-ui's source, read-only tools and the diagnose MCP (server/diagnose.js).
+      args.push(...diagnoseLaunch(this));
     } else {
       const builtin = {};
       // A session in a Project gets the project tools, its role prompt and the project's folders.
@@ -550,6 +554,7 @@ export class ChatSession {
       const err = this.stderr.join('').trim().split('\n').slice(-8).join('\n');
       const why = this.stopping ? 'Claude was stopped before it finished.' : `Claude exited (${signal || `code ${code}`}).`;
       this.record({ k: 'error', resumable: true, text: `${why} Press Resume or send a message to pick up where it left off.${err ? `\n\n${err}` : ''}` });
+      console.warn(`[chat ${m.id}] "${m.name}": ${why}${err ? ` stderr: ${err.replace(/\s+/g, ' ').slice(0, 1500)}` : ''}`);
     }
     this.stopping = false;
     this.store.save();

@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, timeAgo } from '../api.js';
+import { askWhy } from '../chat/askWhy.js';
 import { Button, IconButton, Input, Menu, Modal, ModalBody, ModalFoot, ModalHead, Pill, Segmented, Spinner, Textarea, useDismiss } from '../ui/index.jsx';
 import { DecisionCard, Md, MemoryUpdate, StatusPill, SuggestionCard, ThreadCard } from './ProjectCards.jsx';
 import { confirmDialog, promptDialog } from '../ui/dialogs.jsx';
@@ -88,6 +89,22 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
               <button className="pj-mobile-switch" onClick={() => setMobileView('panel')}>
                 Threads {waiting > 0 && <span className="pjp-badge">{waiting}</span>}
               </button>
+            )}
+            {project.coordinatorId && (
+              <IconButton
+                title="Ask why something went wrong in this project (a read-only helper chat reads claude-ui's code, logs and the coordinator's history)"
+                aria-label="Ask why something went wrong"
+                onClick={async () => {
+                  try {
+                    const s = await askWhy(project.coordinatorId, '', { title: 'Ask about this project', what: "the coordinator" });
+                    if (s) onSelect(s.id, s);
+                  } catch (e) {
+                    onError(e);
+                  }
+                }}
+              >
+                ?
+              </IconButton>
             )}
             <IconButton title="Project settings" onClick={() => setSettings('general')}>
               ⚙
