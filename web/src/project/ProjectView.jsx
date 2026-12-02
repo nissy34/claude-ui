@@ -42,6 +42,8 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
   }, [project?.id, project?.unread]);
   useEffect(() => {
     setThreadId(initialThread || null);
+    // A link to a thread (a card, a notification, the address bar) shows it on a phone too.
+    if (initialThread) setMobileView('panel');
     if (initialTab === 'settings') setSettings('general');
   }, [projectId, initialThread, initialTab]);
   const writeHash = (p, t) => history.replaceState(null, '', `#p=${projectId}${p === 'context' || p === 'view' ? `&tab=${p}` : ''}${t ? `&t=${t}` : ''}`);
@@ -131,7 +133,7 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
         </div>
       )}
       {sideOpen && showPanel && <ThreadSide project={project} thread={thread} ctl={side} sessions={sessions} onCreate={onCreate} onError={onError} />}
-      {showNew && <NewThreadDialog project={project} onClose={() => setShowNew(false)} onError={onError} onDone={reload} />}
+      {showNew && <NewThreadDialog project={project} onClose={() => setShowNew(false)} onError={onError} onDone={(tid) => { reload(); if (tid) openThread(tid); }} />}
       {settings && <ProjectSettingsModal project={project} section={settings} setSection={setSettings} onClose={() => setSettings(null)} onSelect={onSelect} onError={onError} reload={reload} onDeleted={onDeleted} projects={projects} />}
     </div>
   );
@@ -287,7 +289,11 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
   // An ack (Claude handing work to the thread) is labeled with the thread too, but relays nothing.
   const relayed = new Map();
   for (const e of project.feed) if (e.type === 'chat.post' && !e.body?.ack) for (const tid of aboutIds(e.body)) relayed.set(tid, e.ts);
-  const items = project.feed.filter((e) => !(e.type === 'decision.answered' || e.type === 'decision.withdrawn') && !(e.type === 'thread.post' && e.body?.kind === 'result' && relayed.get(e.thread) >= e.ts));
+  // A thread answering the user who is talking to it in that thread stays in the thread: the chat
+  // would otherwise mirror the whole side conversation (the coordinator isn't told either).
+  const items = project.feed.filter(
+    (e) => !(e.type === 'decision.answered' || e.type === 'decision.withdrawn') && !(e.type === 'thread.post' && (e.body?.inThread || (e.body?.kind === 'result' && relayed.get(e.thread) >= e.ts)))
+  );
   const cm = project.settings.models.coordinator;
   return (
     <div className="pj-chat">
@@ -630,8 +636,8 @@ function NewThreadDialog({ project, onClose, onError, onDone }) {
     e.preventDefault();
     setBusy(true);
     try {
-      await api(`/api/cprojects/${project.id}/threads`, { method: 'POST', body: { title, brief } });
-      onDone?.();
+      const r = await api(`/api/cprojects/${project.id}/threads`, { method: 'POST', body: { title, brief } });
+      onDone?.(r?.thread?.id);
       onClose();
     } catch (err) {
       onError(err);

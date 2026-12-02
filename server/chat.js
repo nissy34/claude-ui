@@ -1184,7 +1184,14 @@ export class ChatSession {
         this.updateApproval = { input: response.updatedInput, at: Date.now() };
         always = false;
       }
-      if (always && Array.isArray(p.suggestions) && p.suggestions.length) response.updatedPermissions = p.suggestions;
+      if (always && Array.isArray(p.suggestions) && p.suggestions.length) {
+        // A network card in a project thread or an environment chat: the project's (environment's)
+        // domain list keeps the host, so the CLI's own rule only lives for this session. Its default
+        // destination is the user's settings.json, which would allow the host in every chat and
+        // project and outlive removing it from the list.
+        const scoped = (p.tool === 'SandboxNetworkAccess' || p.tool === 'WebFetch') && (this.meta.cproject || this.meta.envId);
+        response.updatedPermissions = scoped ? p.suggestions.map((u) => (u && typeof u === 'object' ? { ...u, destination: 'session' } : u)) : p.suggestions;
+      }
       // A project thread's network card: the project may keep the domain for all its threads.
       if (always) this.store.onAlwaysAllow?.(this, p);
       // The same in a chat whose environment is Limited: the domain joins the environment.
