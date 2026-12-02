@@ -207,6 +207,7 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
     else s.meta.teamsOff = true;
     if (plain) s.meta.teamsThread = !!on;
     store.save();
+    s.broadcastState?.(); // open chat views see the new state in their ⋯ menu
     store.changed?.();
     if (engine?.projectOf(s)) engine.changed(engine.projectOf(s));
     push({ type: 'thread', target, follow: on ? 'on' : 'off', by, ...(plain ? { status: chatStatus(s) } : {}) });
@@ -407,7 +408,8 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
       case 'result':
         // Turn updates only for chats the bridge started, wrote to, or gave a Teams thread; projects
         // report through their coordinator.
-        if ((s.meta.bridge || s.meta.teamsThread) && !s.meta.cproject) {
+        // After /teams off (teamsOff) the bridge still gets it: for the status card, and for an answer you asked for there.
+        if ((s.meta.bridge || s.meta.teamsThread || s.meta.teamsOff) && !s.meta.cproject) {
           // Only this turn's words: a turn started by a background task's notice has no user message
           // before it, so the whole reply since your message would repeat the earlier report.
           const { text, followUp } = turnReply(s);
@@ -438,12 +440,14 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
         const c = store.get(p.coordinatorId);
         push({ type: 'post', project: { id: p.id, name: p.settings.name }, via: projectVia.get(p.id) || null, ...(c?.meta.teamsFollow ? { follow: true } : {}), ...(c?.meta.teamsOff ? { off: true } : {}), text: clip(ev.body.text, 3000) });
       } else if (ev.type === 'thread.post' && ev.thread && ev.body?.kind !== 'progress') {
-        // A project thread you follow in Teams: its replies to you go to its own Teams thread.
+        // A project thread you follow in Teams: its replies to you go to its own Teams thread. Once you
+        // stopped following it (off), only answers to what you wrote there are posted.
         const s = store.get(ev.thread);
-        if (!s?.meta.teamsFollow) return;
+        if (!s?.meta.teamsFollow && !s?.meta.teamsOff) return;
         const text = String(ev.body.text || '').trim();
         if (!text) return;
-        push({ type: 'turn', session: { id: s.id, name: teamsTarget(s).name }, follow: true, isError: false, running: 0, followUp: false, text: clip(text, 3000), status: { state: s.turns > 0 && ev.body.kind !== 'result' ? 'working' : 'done', line: oneLine(text), running: 0 } });
+        // projectThread: every post is a reply meant for you, while the card keeps its working/done state.
+        push({ type: 'turn', session: { id: s.id, name: teamsTarget(s).name }, projectThread: true, ...(s.meta.teamsFollow ? { follow: true } : { off: true }), isError: false, running: 0, followUp: false, text: clip(text, 3000), status: { state: s.turns > 0 && ev.body.kind !== 'result' ? 'working' : 'done', line: oneLine(text), running: 0 } });
       }
     });
   }
@@ -635,6 +639,7 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
         if (s && /^https:\/\//.test(url) && s.meta.teamsUrl !== url) {
           s.meta.teamsUrl = url.slice(0, 2000);
           store.save();
+          s.broadcastState?.();
           store.changed?.();
           if (engine?.projectOf(s)) engine.changed(engine.projectOf(s));
         }
@@ -775,7 +780,9 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
         const on = a.on !== false;
         if (a.project) {
           const p = project(a.project);
-          return follow(store.get(p.coordinatorId), on, 'the Assistant');
+          const r = follow(store.get(p.coordinatorId), on, 'the Assistant');
+          if (on) push({ type: 'thread', target: r.target, via: 'assistant' });
+          return { ...r, note: on ? "Following. The project's thread is linked under your reply; don't paste a link yourself." : "Stopped. The project's thread stays, and replies there still reach the coordinator." };
         }
         const r = follow(chatOf(a.chat), on, 'the Assistant');
         if (on) push({ type: 'thread', target: r.target, via: 'assistant' });

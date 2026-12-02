@@ -208,8 +208,11 @@ try {
   console.log('  FAIL', e.message);
 } finally {
   await browser?.close();
+  // Wait for the server to exit before removing its folder (it writes state on the way out).
+  const exited = server.exitCode === null && server.signalCode === null ? new Promise((r) => server.once('exit', r)) : null;
   server.kill();
+  await Promise.race([exited, sleep(5000)]);
 }
 console.log(failures ? `\n${failures} failed` : '\nall passed');
-if (!failures) fs.rmSync(tmp, { recursive: true, force: true });
+if (!failures) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 process.exit(failures ? 1 : 0);

@@ -483,15 +483,16 @@ async function reportChannelTurn(ev, asked) {
   const text = (ev.text || '').trim();
   st.turns ||= {};
   const last = st.turns[target.id];
-  // Followed: its results come even while you use the web UI. Stopped (/teams off): only answers to what you wrote here.
-  if (ev.off && !asked) return;
-  const shouldPost = (asked || (finished && (away() || ev.follow))) && !(ev.followUp && !text && !finished) && !(last && last.text === text && text && !asked);
+  // Followed: its results come even while you use the web UI (a project thread's every post is one).
+  // Stopped (/teams off): only answers to what you wrote here; the card still follows it.
+  const shouldPost = (asked || (!ev.off && finished && (away() || ev.follow))) && !(ev.followUp && !text && !finished) && !(last && last.text === text && text && !asked);
   if (shouldPost) {
     await post(postHtml(ev), { kind: 'target', target, thread: target }, postCard(ev, cfg));
     st.turns[target.id] = { text };
     save();
   } else if (!st.topics[topicKey(target)]) return;
-  await setRootStatus(target, finished ? { ...status, state: ev.isError ? 'error' : 'done', running: 0 } : status);
+  // A project thread's post can come mid-turn: its own status says whether it is still working.
+  await setRootStatus(target, finished && !ev.projectThread ? { ...status, state: ev.isError ? 'error' : 'done', running: 0 } : status);
 }
 
 /**

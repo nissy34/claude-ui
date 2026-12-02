@@ -423,7 +423,11 @@ function useCoordinatorCommands(projectId, threadCount) {
       stop = true;
     };
   }, [projectId, threadCount]);
-  return useMemo(() => [...COORDINATOR_LOCAL_COMMANDS, ...list.filter((c) => !COORDINATOR_LOCAL_COMMANDS.some((l) => l.name === c.name)).map((c) => ({ ...c, note: HANDED_NOTE }))], [list]);
+  return useMemo(() => {
+    // A /teams skill of the user's own wins; ours is then /claude-ui:teams (as in a chat).
+    const local = list.some((c) => c.name === 'teams') ? COORDINATOR_LOCAL_COMMANDS.map((l) => (l.name === 'teams' ? { ...l, name: 'claude-ui:teams' } : l)) : COORDINATOR_LOCAL_COMMANDS;
+    return [...local, ...list.filter((c) => !local.some((l) => l.name === c.name)).map((c) => ({ ...c, note: HANDED_NOTE }))];
+  }, [list]);
 }
 
 const STARTERS = [

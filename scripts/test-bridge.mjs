@@ -733,6 +733,7 @@ async function main() {
     await idle(fw.id);
     await sleep(1500);
     check(!countIn(/Second note, quietly/), 'after /teams off a finished turn is not posted (even while away)', fthread().replies.map(txt).slice(-3));
+    check(/Second note, quietly/.test(fthread().body.content), 'but the status card at the top still follows it', fthread().body.content);
     // Asking the Assistant about it links the thread but does not turn updates back on.
     const q5 = chanSay(`how are the deploy notes?<br>@@call assistant__open_thread {"chat":"${fw.id}"}<br>@@say It wrote them.`);
     await until(() => chan.find((x) => x.id === q5).replies.some((m) => /It wrote them\./.test(txt(m))), 20_000, 'assistant answer');
@@ -772,6 +773,11 @@ async function main() {
     const droot = await until(() => chan.find((m) => m.bot && m.subject === 'Demo · Docs pass'), 15_000, 'project thread in Teams');
     await until(() => chan.find((x) => x.id === droot.id).replies.some((m) => /Docs pass done: 3 pages fixed\./.test(txt(m))), 25_000, 'thread reply in Teams');
     check(true, "the thread's reply to you is posted in its own Teams thread");
+    await api(`/api/sessions/${dt.id}/teams`, { method: 'POST', body: { on: false } });
+    await until(() => chan.find((x) => x.id === droot.id).replies.some((m) => /🔕 Stopped following/.test(txt(m))), 15_000, 'thread stopped');
+    chanSay(`which pages?<br>@@call project__post_message {"kind":"result","text":"Pages a, b and c."}`, droot.id);
+    await until(() => chan.find((x) => x.id === droot.id).replies.some((m) => /Pages a, b and c\./.test(txt(m))), 25_000, 'answer from a stopped thread');
+    check(true, 'after /teams off, a question written in its Teams thread still gets its answer there');
     const feed = (await api(`/api/cprojects/${proj.id}`)).project.feed;
     check(feed.some((e) => e.type === 'notice' && /Following "Docs pass" in Teams/.test(e.body.text)), 'the project page shows a notice for it', feed.filter((e) => e.type === 'notice'));
     await api(`/api/cprojects/${proj.id}/teams`, { method: 'POST', body: { on: false } });
