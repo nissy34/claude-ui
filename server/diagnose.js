@@ -22,6 +22,20 @@ let sourceDir = null;
 let copyError = null;
 
 /**
+ * Copy files by reading and writing them. Not fs.cp/copyFile: on some home folders (bamba's, an NFS
+ * mount) copyfile fails with EPERM, as it also tries to carry over the file's owner and times.
+ * Skips node_modules, dist and symlinks.
+ */
+function copyTree(from, to) {
+  const st = fs.lstatSync(from);
+  if (st.isDirectory()) {
+    if (/^(node_modules|dist|\.git)$/.test(path.basename(from))) return;
+    fs.mkdirSync(to, { recursive: true });
+    for (const name of fs.readdirSync(from)) copyTree(path.join(from, name), path.join(to, name));
+  } else if (st.isFile()) fs.writeFileSync(to, fs.readFileSync(from));
+}
+
+/**
  * Where the helper runs and its MCP server starts from. With the session runner, the CLI runs in
  * the runner container, whose image is only updated by `deploy.sh --runner`: its /app is an older
  * claude-ui (no mcp-diagnose.js at all after a first deploy of this feature, and old code to read
@@ -38,7 +52,7 @@ export function helperSourceDir(store) {
     fs.rmSync(tmp, { recursive: true, force: true });
     for (const part of SOURCE_PARTS) {
       const from = path.join(APP_DIR, part);
-      if (fs.existsSync(from)) fs.cpSync(from, path.join(tmp, part), { recursive: true, filter: (f) => !/[\\/](node_modules|dist)([\\/]|$)/.test(f.slice(APP_DIR.length)) });
+      if (fs.existsSync(from)) copyTree(from, path.join(tmp, part));
     }
     if (commit) fs.writeFileSync(path.join(tmp, 'COMMIT'), commit + '\n');
     fs.rmSync(dest, { recursive: true, force: true });
