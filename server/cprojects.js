@@ -495,6 +495,12 @@ export function prChanges(before, now) {
   const prev = new Map(before.map((x) => [key(x), x]));
   const core = (x) => JSON.stringify({ ...x, head: 0, additions: 0, deletions: 0 });
   const lines = [];
+  // PRs in more than one repo: name the repo ("PR uiscaler#77"), or owner/repo when names clash (fork + upstream).
+  const repoKey = (x) => String(x.url).split('/pull/')[0].toLowerCase();
+  const keys = new Set([...before, ...now].map(repoKey));
+  const clash = new Set([...keys].map((k) => k.split('/').pop())).size < keys.size;
+  const repo = (x) => String(x.url).split('/pull/')[0].split('/').slice(clash ? -2 : -1).join('/');
+  const name = (x) => (keys.size > 1 ? `${repo(x)}#${x.number}` : `#${x.number}`);
   let wake = false;
   let merged = false;
   for (const x of now) {
@@ -507,21 +513,21 @@ export function prChanges(before, now) {
     merged ||= justMerged;
     lines.push(
       justMerged
-        ? `PR #${x.number} was merged.`
+        ? `PR ${name(x)} was merged.`
         : newFail
-          ? `CI is failing on PR #${x.number}: ${x.failing.join(', ')}. Look at the failures and fix them.`
+          ? `CI is failing on PR ${name(x)}: ${x.failing.join(', ')}. Look at the failures and fix them.`
           : changesRequested
-            ? `A reviewer requested changes on PR #${x.number}. Read the review comments (gh pr view ${x.number} --comments) and address them.`
+            ? `A reviewer requested changes on PR ${name(x)}. Read the review comments (gh pr view ${x.url} --comments) and address them.`
             : !b
-              ? `PR #${x.number} is open.`
-              : `PR #${x.number}: ${x.state.toLowerCase()}, checks ${x.summary.pass} passing, ${x.summary.fail} failing, ${x.summary.pending} pending${x.review ? `, review ${x.review.toLowerCase()}` : ''}.`,
+              ? `PR ${name(x)} is open.`
+              : `PR ${name(x)}: ${x.state.toLowerCase()}, checks ${x.summary.pass} passing, ${x.summary.fail} failing, ${x.summary.pending} pending${x.review ? `, review ${x.review.toLowerCase()}` : ''}.`,
     );
   }
   // Gone: say so only for a PR the thread's own branch had; PRs picked up the old way drop off quietly.
   const nowKeys = new Set(now.map(key));
-  for (const b of before) if (!nowKeys.has(key(b)) && !b.linked) lines.push(`PR #${b.number} is gone.`);
+  for (const b of before) if (!nowKeys.has(key(b)) && !b.linked) lines.push(`PR ${name(b)} is gone.`);
   if (!lines.length) return { summary: '', quiet: true, wake: false, allMerged: false };
-  if (now.filter(isOpenPr).length && merged) lines.push(`Still open: ${now.filter(isOpenPr).map((x) => `#${x.number}`).join(', ')}.`);
+  if (now.filter(isOpenPr).length && merged) lines.push(`Still open: ${now.filter(isOpenPr).map(name).join(', ')}.`);
   return { summary: lines.join(' '), quiet: false, wake, allMerged: merged && !now.some(isOpenPr) };
 }
 
@@ -1888,6 +1894,8 @@ export class ProjectEngine {
     store.onRecord = (s, ev) => this.projectOf(s)?.onRecord(s, ev);
     store.onSignal = (s, kind, info) => this.projectOf(s)?.onSignal(s, kind, info);
     store.projectLaunch = (s) => this.projectOf(s)?.launchConfig(s) || null;
+    // A thread's other folders (it can edit them too): their repos' PRs count as the thread's.
+    store.projectDirs = (s) => (this.projectOf(s)?.settings.folders || []).map((f) => f.path).filter((d) => d && d !== s.meta.cwd && fs.existsSync(d));
     store.onAlwaysAllow = (s, perm) => this.alwaysAllowHost(s, perm);
     // Recover after a restart: confirm or re-queue wakes that were in flight, flag turns cut off.
     // (After the session runner's processes are picked up, so turns still running count as running.)
@@ -2240,7 +2248,7 @@ export class ProjectEngine {
       return;
     }
     // The folder's branch PR, unless the folder moved to some other branch the thread didn't take over (gh pr checkout, push).
-    const own = r.pr && (!r.pr.head || !t.branch || r.pr.head === t.branch || ownsPr(opts.refs, r.pr)) ? r.pr : null;
+    const own = r.pr && (!r.pr.head || !t.branch || r.pr.head === t.branch || ownsPr(opts.refs, r.pr, s.meta.cwd, opts.dirs)) ? r.pr : null;
     const now = [...(own ? [own] : []), ...(r.linked || [])].slice(0, MAX_THREAD_PRS).map((x) => slimPr(x, x !== own));
     const before = threadPrs(t);
     if (!now.length && !before.length) return;

@@ -37,6 +37,15 @@ git(
 );
 const PR =
   "https://github-chf01.example.com/hyperscale/hyperscale-ui-streamer/pull/1494";
+// The project's second folder: another repo the thread changes too.
+const repo2 = path.join(tmp, "projects", "scaler");
+fs.mkdirSync(repo2, { recursive: true });
+execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo2 });
+execFileSync(
+  "git",
+  ["remote", "add", "origin", "https://github-chf01.example.com/hyperscale/uiscaler.git"],
+  { cwd: repo2 },
+);
 
 const env = {
   ...process.env,
@@ -122,6 +131,7 @@ try {
     "@@say It isn't related: https://github-chf01.example.com/hyperscale/hyperscale-ui-streamer/pull/1493 was replaced.",
     "@@bash gh pr checkout 1494",
     "@@bash gh pr edit 1530 --add-label ready",
+    `@@bash cd ${repo2} && gh pr ready 77`,
     call("post_message", {
       kind: "progress",
       text: `Pushed the fix to ${PR}.`,
@@ -132,7 +142,7 @@ try {
     method: "POST",
     body: {
       name: "Streamer",
-      folders: [repo],
+      folders: [repo, repo2],
       prompt: `review it\n${call("start_thread", { title: "Address review comments", brief, new: true })}\n${call("post_message", { text: "on it" })}`,
     },
   });
@@ -154,15 +164,15 @@ try {
   const t2 = await until(
     async () =>
       (await api(`/api/cprojects/${project.id}`)).project.threads.find(
-        (x) => x.prs?.length === 2,
+        (x) => x.prs?.length === 3,
       ),
     15_000,
-    "both thread PRs",
+    "all thread PRs",
   );
   check(
-    JSON.stringify(t2.prs.map((x) => x.number)) === "[1530,1494]" &&
-      t2.pr.number === 1530,
-    "a thread with two PRs keeps both, newest first",
+    JSON.stringify(t2.prs.map((x) => x.number)) === "[77,1530,1494]" &&
+      t2.prs[0].url.includes("/uiscaler/pull/77"),
+    "a thread with PRs in two repos keeps all of them, newest first",
     t2.prs,
   );
 
@@ -204,10 +214,10 @@ try {
     const page = await ctx.newPage();
     await page.goto(`${base}/#p=${project.id}&t=${t.id}`);
     check(
-      (await page.locator(".pjp-dock .prbar").count()) === 2 ||
+      (await page.locator(".pjp-dock .prbar").count()) === 3 ||
         (await page
           .locator(".pjp-dock .prbar")
-          .nth(1)
+          .nth(2)
           .waitFor({ timeout: 10_000 })
           .then(() => true, () => false)),
       `${label}: one PR bar row per PR`,
