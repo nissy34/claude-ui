@@ -1,3 +1,4 @@
+import { BrowserIcon } from './BrowserView.jsx';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { getPrefs, onPrefs } from '../prefs.js';
@@ -603,7 +604,7 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
                   <span className="check">⎙</span> Upload or add files <kbd>Ctrl U</kbd>
                 </button>
                 <button onClick={() => (setMenu(null), onBrowser?.())}>
-                  <span className="check">◎</span> Open the browser
+                  <span className="check"><BrowserIcon /></span> Open the browser
                 </button>
                 <div className="sep" />
                 <button className={sub === 'skills' ? 'on' : ''} onMouseEnter={() => setSub('skills')} onClick={() => setSub(sub === 'skills' ? null : 'skills')}>

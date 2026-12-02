@@ -229,6 +229,12 @@
 .pjp-crumb-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
 .pjp-head .menu-wrap { position: relative; }
 .pjp-thread { display: flex; flex-direction: column; gap: var(--sp-3); }
+.pjp-thread.is-hidden { display: none; }
+.pjp-browser { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pjp-browser-bar { flex: none; display: flex; align-items: center; gap: var(--sp-1); padding: 6px var(--sp-4); border: 0; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--accent) 8%, var(--panel)); color: var(--text); font: inherit; font-size: var(--fs-sm); text-align: left; cursor: pointer; }
+.pjp-browser-bar .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.pjp-browser-bar .spacer { flex: 1; }
+.pjp-head .pjp-browser-live { color: var(--accent); }
 .pjp-msg { max-width: 100%; }
 .pjp-msg.user { align-self: flex-end; max-width: 85%; display: flex; flex-direction: column; align-items: flex-end; }
 .pjp-bubble { background: var(--accent-soft); border-radius: var(--r-xl); padding: var(--sp-2h) var(--sp-3h); white-space: pre-wrap; word-break: break-word; }

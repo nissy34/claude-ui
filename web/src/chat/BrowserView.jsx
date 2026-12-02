@@ -2,6 +2,14 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { Button, IconButton } from '../ui/index.jsx';
 
+/** The browser icon (a globe), used wherever the built-in browser is opened. */
+export const BrowserIcon = ({ size = 14 }) => (
+  <svg className="browser-icon" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true" style={{ verticalAlign: '-2px' }}>
+    <circle cx="8" cy="8" r="6.25" />
+    <path d="M1.75 8h12.5M8 1.75c-1.9 1.8-2.75 3.9-2.75 6.25S6.1 12.45 8 14.25M8 1.75c1.9 1.8 2.75 3.9 2.75 6.25S9.9 12.45 8 14.25" />
+  </svg>
+);
+
 // Live view of the chat's built-in browser tab (the same one Claude drives). Click, type and
 // scroll on the picture to use the page yourself.
 export default function BrowserView({ sessionId, onError }) {
@@ -175,7 +183,7 @@ export default function BrowserView({ sessionId, onError }) {
         </div>
       ) : (
         <div className="panel-empty">
-          <div className="empty-icon">◎</div>
+          <div className="empty-icon"><BrowserIcon size={28} /></div>
           This chat's browser runs on the server, so it can open your dev servers on localhost. Claude can use it too: ask it to open your app and test it, and you'll see it here.
           <div style={{ marginTop: 12 }}>
             <Button variant="primary" size="sm" onClick={() => act('navigate', { url: url.trim() || 'about:blank' })}>

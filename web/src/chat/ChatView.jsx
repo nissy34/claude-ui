@@ -1,3 +1,4 @@
+import { BrowserIcon } from './BrowserView.jsx';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, wsUrl } from '../api.js';
 import ArtifactsGallery from '../ArtifactsGallery.jsx';
@@ -897,7 +898,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
                 ± <span className="lbl hide-mobile">Changes</span>
               </IconButton>
               <IconButton className={`${panel === 'browser' ? 'on' : ''}`} title="Browser" onClick={() => (panel === 'browser' ? setPanel(null) : openPanel('browser'))}>
-                ◎ <span className="lbl hide-mobile">Browser</span>
+                <BrowserIcon /> <span className="lbl hide-mobile">Browser</span>
               </IconButton>
               <IconButton
                 className={`${showRail ? 'on' : ''}`}

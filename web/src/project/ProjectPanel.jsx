@@ -10,6 +10,7 @@ import { projectAction } from './useProject.js';
 import { ProjectUsageRing } from './ProjectUsage.jsx';
 import PrBar from '../chat/PrBar.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
+import BrowserView, { BrowserIcon } from '../chat/BrowserView.jsx';
 
 const short = (ts) => {
   const s = (Date.now() - ts) / 1000;
@@ -290,6 +291,11 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
   const [text, setText] = useState('');
   const [menu, setMenu] = useState(false);
   const [sending, setSending] = useState(false);
+  // The thread's built-in browser tab (the headless Chromium it drives), shown live in place of
+  // the conversation so the user can watch it or finish a sign-in / MFA step themselves.
+  const [showBrowser, setShowBrowser] = useState(false);
+  const browserPage = useBrowserPage(threadId, !showBrowser);
+  useEffect(() => setShowBrowser(false), [threadId]);
   const ref = useRef(null);
   useEffect(() => {
     api(`/api/cprojects/${project.id}/threads/${threadId}/feed`)
@@ -352,6 +358,17 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
             ■
           </IconButton>
         ) : null}
+        {browserPage !== false && (
+          <IconButton
+            size="sm"
+            className={`pjp-browser-btn ${showBrowser ? 'on' : browserPage ? 'pjp-browser-live' : ''}`}
+            title={showBrowser ? 'Back to the conversation' : browserPage ? `Browser: ${browserPage} (watch it, or click and type to finish a sign-in)` : 'Browser: the page this thread opens in its built-in browser'}
+            aria-pressed={showBrowser}
+            onClick={() => setShowBrowser((v) => !v)}
+          >
+            <BrowserIcon />
+          </IconButton>
+        )}
         <IconButton size="sm" title={t.status === 'resolved' ? 'Reopen' : 'Resolve'} className={t.status === 'resolved' ? 'on' : ''} onClick={() => act(t.status === 'resolved' ? 'reopen' : 'resolve')}>
           ✓
         </IconButton>
@@ -377,7 +394,19 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
           ⤢
         </IconButton>
       </div>
-      <div className="pjp-body pjp-thread" ref={ref}>
+      {showBrowser && (
+        <div className="pjp-browser">
+          <BrowserView sessionId={threadId} onError={onError} />
+        </div>
+      )}
+      {!showBrowser && browserPage && (
+        <button className="pjp-browser-bar" onClick={() => setShowBrowser(true)} title="Open the thread's browser to watch it, or to finish a sign-in or MFA step yourself">
+          <BrowserIcon /> Browser open: <span className="mono">{browserPage}</span>
+          <span className="spacer" />
+          <span className="linklike">Show</span>
+        </button>
+      )}
+      <div className={`pjp-body pjp-thread ${showBrowser ? 'is-hidden' : ''}`} ref={ref}>
         {!feed && <Spinner />}
         {feed?.map((e) => {
           const b = e.body || {};
@@ -538,6 +567,44 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
       </div>
     </div>
   );
+}
+
+/**
+ * Whether the thread has a page open in its built-in browser: the page's host (or title), '' when
+ * no page is open, false when the server has no built-in browser. Checked every few seconds while
+ * `poll` is on; reading the state never starts the browser.
+ */
+function useBrowserPage(sessionId, poll) {
+  const [page, setPage] = useState('');
+  useEffect(() => {
+    setPage('');
+    let stop = false;
+    let timer;
+    const check = () =>
+      api(`/api/sessions/${sessionId}/browser`)
+        .then((s) => {
+          if (stop) return;
+          if (s.available === false) return setPage(false);
+          const url = s.open && s.url && s.url !== 'about:blank' ? s.url : '';
+          let host = '';
+          try {
+            host = url ? new URL(url).host || s.title || url : '';
+          } catch {
+            host = s.title || url;
+          }
+          setPage(host);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!stop && poll) timer = setTimeout(check, document.hidden ? 15000 : 5000);
+        });
+    check();
+    return () => {
+      stop = true;
+      clearTimeout(timer);
+    };
+  }, [sessionId, poll]);
+  return page;
 }
 
 /** The thread's checklist, pinned above the composer; folds to one line, and starts folded once every step is done. */
