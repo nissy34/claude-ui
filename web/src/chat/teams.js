@@ -31,17 +31,24 @@ export function teamsUpdateCommand(text, own = false) {
   if (!m) return null;
   const rest = m[1].trim();
   if (/^(off|stop|none|0)$/i.test(rest)) return 0;
-  const n = /(\d+(?:\.\d+)?)\s*(h|hr|hrs|hours?|m|min|mins|minutes?)?/i.exec(rest);
-  if (!n) return rest ? null : 15;
-  return Math.round(Number(n[1]) * (/^h/i.test(n[2] || '') ? 60 : 1));
+  const n = parseMinutes(rest);
+  return n == null ? (rest ? null : 15) : n;
+}
+
+/** "15", "15m", "1h", "1h30m", "every 30 minutes" -> whole minutes; null when there is no number. */
+export function parseMinutes(text) {
+  const parts = [...String(text || '').matchAll(/(\d+(?:\.\d+)?)\s*(h|hr|hrs|hours?|m|min|mins|minutes?)?/gi)];
+  if (!parts.length) return null;
+  return Math.round(parts.reduce((n, p) => n + Number(p[1]) * (/^h/i.test(p[2] || '') ? 60 : 1), 0));
 }
 
 /** Ask how often (the ⋯ menus); null when cancelled. */
 export async function askUpdateEvery(promptDialog) {
   const v = await promptDialog('Teams status update every how many minutes?', '15', { ok: 'Start', hint: "What's running and what isn't, in its Teams thread. 5 minutes or more." });
   if (v == null || !String(v).trim()) return null;
-  const n = Number(String(v).trim());
-  return Number.isFinite(n) && n > 0 ? n : null;
+  const n = parseMinutes(v);
+  if (!n) throw new Error(`"${v}" isn't a number of minutes. Try 15, 30m or 1h.`);
+  return n;
 }
 
 export const updatesSession = (id, every) => api(`/api/sessions/${id}/teams-updates`, { method: 'POST', body: { every } });

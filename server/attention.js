@@ -230,11 +230,13 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
   const lastUpdate = new Map(); // session id -> { at, key } of the last periodic update
   /** Minutes from "15", "15m", "1h", "every 30 minutes"; null when there is no number. */
   function minutesOf(v) {
-    if (typeof v === 'number') return v;
-    const m = /(\d+(?:\.\d+)?)\s*(h|hr|hrs|hours?|m|min|mins|minutes?)?/i.exec(String(v || ''));
-    if (!m) return null;
-    return Math.round(Number(m[1]) * (/^h/i.test(m[2] || '') ? 60 : 1));
+    if (typeof v === 'number') return Math.round(v);
+    // Every number with its unit adds up: "1h30m" is 90.
+    const parts = [...String(v || '').matchAll(/(\d+(?:\.\d+)?)\s*(h|hr|hrs|hours?|m|min|mins|minutes?)?/gi)];
+    if (!parts.length) return null;
+    return Math.round(parts.reduce((n, m) => n + Number(m[1]) * (/^h/i.test(m[2] || '') ? 60 : 1), 0));
   }
+  const firstUpdate = new Map(); // session id -> the timer of the first update after turning them on
   /**
    * Turn a chat's periodic Teams status update on (every N minutes) or off (0). Separate from
    * following: it works with result updates on or off. Each interval its Teams thread (for the
@@ -251,8 +253,10 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
     const target = teamsTarget(s);
     if (n) s.meta.teamsEvery = n;
     else delete s.meta.teamsEvery;
+    delete s.meta.teamsIdleSent;
     lastUpdate.delete(s.id);
     store.save();
+    s.broadcastState?.(); // open chat views see it in their ⋯ menu
     store.changed?.();
     const p = engine?.projectOf(s);
     if (p) engine.changed(p);
@@ -264,7 +268,13 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
       : `Stopped the periodic Teams updates for ${who}.${s.meta.teamsFollow ? ' Results still go to Teams (/teams off stops those).' : ''}`;
     if (p) p.append({ type: 'notice', ...(title ? { thread: s.id } : {}), body: { text } });
     // The first update goes out now, so you see what it looks like.
-    if (n) setTimeout(() => sendUpdate(s, true), 500);
+    clearTimeout(firstUpdate.get(s.id));
+    firstUpdate.delete(s.id);
+    if (n)
+      firstUpdate.set(
+        s.id,
+        setTimeout(() => (firstUpdate.delete(s.id), sendUpdate(s, true)), 500)
+      );
     return { ok: true, every: n, target, text };
   }
 
@@ -291,7 +301,8 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
       const idle = !lines.length;
       const rest = threads.length - by('working').length - by('waiting').length - by('review').length - by('queued').length - by('landing').length - done;
       lines.push(`${idle ? '💤 Nothing running. ' : ''}${threads.length} thread${threads.length === 1 ? '' : 's'}: ${done} resolved${rest > 0 ? `, ${rest} idle or snoozed` : ''}.${p.state.paused ? ' The project is paused.' : ''}`);
-      return { lines, idle: idle && !p.state.paused, key: lines.join('\n') };
+      // A paused project with nothing running counts as idle: said once, like any idle chat.
+      return { lines, idle, key: lines.join('\n'), activity: p.summary().lastActivity };
     }
     const st = chatStatus(s);
     const tasks = (s.tasksSummary?.() || []).filter((t) => t.status === 'running');
@@ -306,7 +317,7 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
       if (steps.length) lines.push(`☑️ ${steps.filter((x) => x.status === 'completed').length}/${steps.length} steps${steps.find((x) => x.status === 'in_progress') ? `, now: ${clip(steps.find((x) => x.status === 'in_progress').step, 100)}` : ''}`);
     }
     const idle = st.state !== 'waiting' && !(s.turns > 0) && !tasks.length;
-    return { lines, idle, key: idle ? 'idle' : lines.join('\n') };
+    return { lines, idle, key: idle ? 'idle' : lines.join('\n'), activity: s.meta.lastActivity || 0 };
   }
 
   /** Post one periodic update, unless it would only repeat "nothing running". */
@@ -315,8 +326,16 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
     const snap = statusSnapshot(s);
     const last = lastUpdate.get(s.id);
     lastUpdate.set(s.id, { at: Date.now(), key: snap.key });
-    if (!force && snap.idle && last?.idleSent) return lastUpdate.set(s.id, { at: Date.now(), key: snap.key, idleSent: true });
-    if (snap.idle) lastUpdate.get(s.id).idleSent = true;
+    // Idle and already said so: quiet, unless it did something since the last update (a run that
+    // started and ended between two updates still gets its "idle, last: …" update).
+    const worked = last && snap.activity > last.at;
+    if (!force && snap.idle && s.meta.teamsIdleSent && !worked) return;
+    // Remembered in the chat, so a server restart doesn't say "idle" again.
+    if (!!s.meta.teamsIdleSent !== snap.idle) {
+      if (snap.idle) s.meta.teamsIdleSent = true;
+      else delete s.meta.teamsIdleSent;
+      store.save();
+    }
     const target = teamsTarget(s);
     const p = engine?.projectOf(s);
     const title = p?.state.threads[s.id]?.title;
@@ -896,7 +915,8 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
       case 'teams_updates': {
         const s = a.project ? store.get(project(a.project).coordinatorId) : chatOf(a.chat);
         const r = updateEvery(s, a.every_minutes ?? 15, 'the Assistant');
-        if (r.every) push({ type: 'thread', target: r.target, via: 'assistant' });
+        // quiet: linking the thread under the reply must not turn on the chat's result reports.
+        if (r.every) push({ type: 'thread', target: r.target, via: 'assistant', quiet: true });
         return { ...r, note: r.every ? "Done. Its thread is linked under your reply; don't paste a link yourself." : 'Stopped.' };
       }
       case 'follow_in_teams': {
@@ -1028,6 +1048,12 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
     /** A chat was archived or deleted: its Teams thread goes away. */
     archived(s) {
       if (s?.meta?.kind !== 'chat') return;
+      // Its Teams thread goes, and so do its periodic updates (unarchiving doesn't restart them).
+      if (s.meta.teamsEvery) {
+        delete s.meta.teamsEvery;
+        delete s.meta.teamsIdleSent;
+        lastUpdate.delete(s.id);
+      }
       return push({ type: 'archived', session: { id: s.id, name: s.meta.name } });
     },
     notify(s, text) {

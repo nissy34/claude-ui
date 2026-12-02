@@ -788,7 +788,7 @@ export function ProjectList({ projects, activeId, onOpen, onNew, onError, onDele
     else if (a === 'teams') api(`/api/cprojects/${p.id}/teams`, { method: 'POST', body: { on: !p.teams } }).catch(onError);
     else if (a === 'teams-updates') {
       if (p.teamsEvery) return updatesProject(p.id, 0).catch(onError);
-      const n = await askUpdateEvery(promptDialog);
+      const n = await askUpdateEvery(promptDialog).catch((e) => (onError(e), null));
       if (n) updatesProject(p.id, n).catch(onError);
     }
     else if (a === 'rename') {

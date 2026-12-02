@@ -982,7 +982,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
                         onClick={async () => {
                           setMenu(false);
                           if (meta.teamsEvery) return teamsUpdates(0);
-                          const n = await askUpdateEvery(promptDialog);
+                          const n = await askUpdateEvery(promptDialog).catch((e) => (onError(e), null));
                           if (n) teamsUpdates(n);
                         }}
                       >

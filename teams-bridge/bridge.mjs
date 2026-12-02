@@ -430,7 +430,7 @@ async function onEvent(ev) {
 async function onThread(ev) {
   if (ev.follow) return onFollow(ev);
   if (!chan) return;
-  const root = await ensureRoot(ev.target, ev.status);
+  const root = await ensureRoot(ev.target, ev.status, !!ev.quiet);
   if (ev.status) await setRootStatus(ev.target, ev.status);
   // Your words were passed on: its answer is for you, so it is posted in its thread even while you use the web UI.
   if (ev.sent) {

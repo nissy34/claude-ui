@@ -806,6 +806,14 @@ async function main() {
     await idle(nb.id);
     await until(() => updates().filter((m) => /💤 Idle since/.test(txt(m))).length === 2, 15_000, 'idle again');
     check(!nthread().some((m) => /Nightly build passed\./.test(txt(m)) && !/⏱/.test(txt(m))), 'when it finishes, the next update says idle; the result itself is not posted (not followed)');
+    // A run that starts and ends between two updates still gets reported at the next one.
+    const idles = () => updates().filter((m) => /💤 Idle since/.test(txt(m))).length;
+    const i0 = idles();
+    await sleep(5500); // just after an update
+    await webSend(nb.id, '@@say Quick fix done.');
+    await idle(nb.id);
+    await until(() => idles() === i0 + 1, 15_000, 'update after a short run');
+    check(/Quick fix done/.test(txt(updates().at(-1))), 'a run between two updates still shows in the next one (idle, last: …)', txt(updates().at(-1)));
     const off5 = await api(`/api/sessions/${nb.id}/teams-updates`, { method: 'POST', body: { every: 0 } });
     const n5 = updates().length;
     await webSend(nb.id, '@@sleep 7000\n@@say again');
