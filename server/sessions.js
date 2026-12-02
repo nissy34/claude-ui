@@ -409,6 +409,7 @@ class Store {
       seen.add(info.id);
       try {
         await s.reattach(client, info);
+        if (info.alive) await s.restartStaleHelper?.();
         console.log(`session runner: picked up ${s.meta.kind} "${s.meta.name}"${info.alive ? '' : ' (it ended while the server was down)'}`);
       } catch (e) {
         console.warn(`session runner: could not pick up ${info.id}: ${e.message}`);
