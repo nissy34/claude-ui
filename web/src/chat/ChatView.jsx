@@ -22,6 +22,7 @@ import PrBar from './PrBar.jsx';
 import TerminalView from '../TerminalView.jsx';
 import { Button, IconButton, Menu, Modal, ModalHead, useDismiss } from '../ui/index.jsx';
 import { promptDialog } from '../ui/dialogs.jsx';
+import { askWhy } from './askWhy.js';
 import { deleteChat } from './deleteChat.js';
 import { copyText } from '../ui/clipboard.js';
 import { useGatewayMode, useOAuthTokenMode } from '../Gateway.jsx';
@@ -663,9 +664,11 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
     const info = meta.commandInfo || [];
     const known = new Set(info.flatMap((c) => [c.name, ...(c.aliases || [])]));
     const list = [...info, ...(meta.commands || []).filter((n) => !known.has(n)).map((name) => ({ name }))].filter((c) => c.name !== 'btw');
-    // Handled here: opens the side chat.
-    return [{ name: 'btw', description: 'Ask a side question without adding it to the conversation (Ctrl/⌘ ;)', argumentHint: '<question>' }, ...list];
-  }, [meta.commandInfo, meta.commands]);
+    // Handled here: /btw opens the side chat, /why the "Ask about this chat" helper.
+    // Namespaced like a plugin command, so it never hides a /why of the user's own.
+    const why = meta.diagnose || meta.assistant ? [] : [{ name: 'claude-ui:why', description: "Ask why something here didn't work as expected, in a read-only helper chat that sees claude-ui's code, logs and this chat", argumentHint: '<what went wrong>' }];
+    return [{ name: 'btw', description: 'Ask a side question without adding it to the conversation (Ctrl/⌘ ;)', argumentHint: '<question>' }, ...why, ...list];
+  }, [meta.commandInfo, meta.commands, meta.diagnose, meta.assistant]);
   const chatList = useMemo(() => sessions.filter((x) => x.kind === 'chat'), [sessions]);
   const mentionable = useMemo(() => sessions.filter((x) => x.kind === 'chat' && x.id !== session.id && !x.archived).sort((a, b) => b.lastActivity - a.lastActivity), [sessions, session.id]);
   const lastError = [...items].reverse().find((i) => i.type === 'error' || i.type === 'result');
@@ -698,6 +701,13 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
     const btw = /^\/btw(?:\s+([\s\S]*))?$/.exec((text || '').trim());
     if (btw && !images?.length) {
       setSide({ q: btw[1] || '', key: Date.now() });
+      return true;
+    }
+    // /claude-ui:why always; plain /why too unless the chat has a /why command of its own.
+    const ownWhy = (meta.commands || []).includes('why') || (meta.commandInfo || []).some((c) => c.name === 'why');
+    const why = !meta.diagnose && !meta.assistant && (ownWhy ? /^\/claude-ui:why(?:\s+([\s\S]*))?$/ : /^\/(?:claude-ui:)?why(?:\s+([\s\S]*))?$/).exec((text || '').trim());
+    if (why && !images?.length) {
+      whyChat(why[1] || '');
       return true;
     }
     // A pasted localhost sign-in address goes to the waiting MCP sign-in, not to Claude.
@@ -791,6 +801,14 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
       .then((done) => done && onDeleted())
       .catch(onError);
   };
+  const whyChat = async (question) => {
+    try {
+      const s = await askWhy(session.id, question);
+      if (s) onSelect(s.id, s);
+    } catch (e) {
+      onError(e);
+    }
+  };
   const fork = async (index) => {
     try {
       const { session: s } = await api(`/api/sessions/${session.id}/fork`, { method: 'POST', body: Number.isInteger(index) ? { index } : {} });
@@ -878,6 +896,11 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
               <span className="muted tcwd">{project}</span>
               {meta.worktree && <span className="pill mono hide-mobile">⎇ {meta.worktree.branch}</span>}
               {meta.envName && <span className="pill hide-mobile" title="Environment">{meta.envName}</span>}
+              {meta.diagnose && (
+                <span className="pill" title={`Looking into "${meta.diagnose.targetName}". It reads claude-ui's code, the server log and that chat's history, and changes nothing.`}>
+                  Read-only
+                </span>
+              )}
               {meta.servedByAnthropic === false && meta.live && (
                 <span className="pill hide-mobile" title="This chat runs through the company AI gateway, not your Claude subscription">
                   Gateway
@@ -927,6 +950,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
                     <button onClick={openTui}>Open in Claude's terminal</button>
                     <button onClick={rename}>Rename</button>
                     <button onClick={() => (setMenu(false), fork())}>Fork chat</button>
+                    {!meta.diagnose && !meta.assistant && <button onClick={() => (setMenu(false), whyChat())}>Ask why something went wrong…</button>}
                     {onMoveToProject && <button onClick={() => (setMenu(false), onMoveToProject())}>Move into a project…</button>}
                     <button onClick={() => (setMenu(false), exportChat())}>Export as Markdown</button>
                     <button onClick={() => (setMenu(false), toggleVerbose())}>

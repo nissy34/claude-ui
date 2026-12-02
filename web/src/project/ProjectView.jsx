@@ -1,12 +1,13 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, timeAgo } from '../api.js';
+import { askWhy } from '../chat/askWhy.js';
 import { Button, IconButton, Input, Menu, Modal, ModalBody, ModalFoot, ModalHead, Pill, Segmented, Spinner, Textarea, useDismiss } from '../ui/index.jsx';
 import { DecisionCard, Md, MemoryUpdate, StatusPill, SuggestionCard, ThreadCard } from './ProjectCards.jsx';
 import { confirmDialog, promptDialog } from '../ui/dialogs.jsx';
 import { useResizable } from '../ui/resizable.jsx';
 import { ProjectSettingsModal } from './ProjectSettings.jsx';
 import { ProjectUsageRing } from './ProjectUsage.jsx';
-import ProjectPanel, { PrChip, StatusIcon } from './ProjectPanel.jsx';
+import ProjectPanel, { PrChip, StatusIcon, threadPrs } from './ProjectPanel.jsx';
 import ThreadSide, { useThreadSide } from './ThreadSide.jsx';
 import { STATUS_LABEL, STATUS_ORDER, useProject } from './useProject.js';
 import { useGatewayMode, useOAuthTokenMode } from '../Gateway.jsx';
@@ -88,6 +89,22 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
               <button className="pj-mobile-switch" onClick={() => setMobileView('panel')}>
                 Threads {waiting > 0 && <span className="pjp-badge">{waiting}</span>}
               </button>
+            )}
+            {project.coordinatorId && (
+              <IconButton
+                title="Ask why something went wrong in this project (a read-only helper chat reads claude-ui's code, logs and the coordinator's history)"
+                aria-label="Ask why something went wrong"
+                onClick={async () => {
+                  try {
+                    const s = await askWhy(project.coordinatorId, '', { title: 'Ask about this project', what: "the coordinator" });
+                    if (s) onSelect(s.id, s);
+                  } catch (e) {
+                    onError(e);
+                  }
+                }}
+              >
+                ?
+              </IconButton>
             )}
             <IconButton title="Project settings" onClick={() => setSettings('general')}>
               ⚙
@@ -426,7 +443,9 @@ function FeedItem({ e, project, threads, decisions, onSelect, onError }) {
           <StatusIcon status={t.status} />
           <span className="pj-started-what">{b.adopted ? 'Moved in' : e.from?.kind === 'user' ? 'You started' : t.sideOf ? 'Side question' : 'Started'}</span>
           <span className="pj-started-title">{t.title}</span>
-          <PrChip pr={t.pr} />
+          {threadPrs(t).map((pr) => (
+            <PrChip key={pr.url} pr={pr} />
+          ))}
         </button>
       );
     }

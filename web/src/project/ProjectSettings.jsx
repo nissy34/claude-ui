@@ -282,9 +282,9 @@ export function ProjectSettingsModal({ project, section, setSection, onClose, on
   };
   const byCost = [...project.threads].sort((a, b) => b.cost - a.cost);
   const done = project.threads.filter((t) => t.status === 'resolved').length;
-  const prs = project.threads.filter((t) => t.pr?.url);
-  const added = prs.reduce((n, t) => n + (t.pr.additions || 0), 0);
-  const removed = prs.reduce((n, t) => n + (t.pr.deletions || 0), 0);
+  const prs = project.threads.flatMap((t) => (t.prs?.length ? t.prs : t.pr?.url ? [t.pr] : []));
+  const added = prs.reduce((n, pr) => n + (pr.additions || 0), 0);
+  const removed = prs.reduce((n, pr) => n + (pr.deletions || 0), 0);
   const total = project.usage.total || 0;
   const share = (c) => (total > 0 ? `${Math.round((c / total) * 100)}%` : '');
   const post = (what) => api(`/api/cprojects/${project.id}/${what}`, { method: 'POST' }).then(reload).catch(onError);

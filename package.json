@@ -29,6 +29,7 @@
     "test:git-identity": "node scripts/test-git-identity.mjs",
     "test:pr": "node scripts/test-pr-status.mjs",
     "test:pr-bar": "node scripts/test-pr-bar.mjs",
+    "test:diagnose": "node scripts/test-diagnose.mjs",
     "test:project-env": "node scripts/test-project-env.mjs",
     "test:worktrees": "node scripts/test-worktrees.mjs"
   },

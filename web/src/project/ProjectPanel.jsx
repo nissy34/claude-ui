@@ -12,6 +12,7 @@ import { ProjectUsageRing } from './ProjectUsage.jsx';
 import PrBar from '../chat/PrBar.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
 import { BrowserIcon } from '../chat/BrowserView.jsx';
+import { askWhy } from '../chat/askWhy.js';
 import QuoteReply, { QuoteMark } from '../chat/QuoteReply.jsx';
 import { withQuote } from '../chat/quote.js';
 
@@ -82,6 +83,9 @@ export const PrIcon = ({ merged }) => (
     )}
   </svg>
 );
+
+/** A thread's PRs: the list, or its single PR (older data). */
+export const threadPrs = (t) => (t?.prs?.length ? t.prs : t?.pr?.url ? [t.pr] : []);
 
 export function PrChip({ pr }) {
   if (!pr?.url) return null;
@@ -282,7 +286,9 @@ function ThreadRow({ t, project, onOpen }) {
         {extras && (
           <div className="pjp-row-extras">
             {t.sideOf && <span className="pjp-chip">side question</span>}
-            <PrChip pr={t.pr} />
+            {threadPrs(t).map((pr) => (
+              <PrChip key={pr.url} pr={pr} />
+            ))}
           </div>
         )}
       </div>
@@ -408,6 +414,19 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
               <button disabled={!nextId} onClick={() => (setMenu(false), openThread(nextId))}>Next thread</button>
               <MenuSeparator />
               <button onClick={sideQuestion}>Side question…</button>
+              <button
+                onClick={async () => {
+                  setMenu(false);
+                  try {
+                    const s = await askWhy(threadId, '', { title: 'Ask about this thread', what: 'this thread' });
+                    if (s) onSelect(s.id, s);
+                  } catch (e) {
+                    onError(e);
+                  }
+                }}
+              >
+                Ask why something went wrong…
+              </button>
               <button onClick={remind}>{t.reminder ? 'Change reminder…' : 'Remind me…'}</button>
               {t.reminder && <button onClick={() => (setMenu(false), act('remind', {}))}>Clear reminder</button>}
               <button onClick={() => (setMenu(false), act('fork').then((r) => r?.thread && openThread(r.thread.id)))}>Fork</button>
@@ -555,8 +574,8 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
       </div>
       <div className="pjp-dock">
         <PinnedChecklist key={threadId} checklist={t.checklist} status={t.status} />
-        {t.pr?.url ? (
-          <PrBar pr={t.pr} sessionId={threadId} fallbackBranch={t.branch} />
+        {threadPrs(t).length ? (
+          threadPrs(t).map((pr) => <PrBar key={pr.url} pr={pr} sessionId={threadId} fallbackBranch={t.branch} />)
         ) : (
           t.branch && (
             <div className="pjp-prbar none">

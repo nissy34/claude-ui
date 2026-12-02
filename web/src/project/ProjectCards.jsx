@@ -3,6 +3,8 @@ import { api, timeAgo } from '../api.js';
 import { renderMarkdown } from '../chat/markdown.js';
 import { Button, Card, Pill, Spinner, Textarea } from '../ui/index.jsx';
 import { promptDialog } from '../ui/dialogs.jsx';
+
+const threadPrs = (t) => (t?.prs?.length ? t.prs : t?.pr?.url ? [t.pr] : []);
 import { STATUS_LABEL, STATUS_TONE, projectAction } from './useProject.js';
 
 export function Md({ text }) {
@@ -67,11 +69,11 @@ export function ThreadCard({ projectId, thread, onOpen, onError, compact, action
       <div className="pj-thread-meta">
         <Progress progress={t.progress} />
         {t.pendingPermissions > 0 && <Pill tone="accent">Permission needed</Pill>}
-        {t.pr?.url && (
-          <a className="pill blue" href={t.pr.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
-            PR #{t.pr.number} {t.pr.state === 'MERGED' ? 'merged' : t.pr.summary?.fail ? `· ${t.pr.summary.fail} failing` : ''}
+        {threadPrs(t).map((pr) => (
+          <a key={pr.url} className="pill blue" href={pr.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
+            PR #{pr.number} {pr.state === 'MERGED' ? 'merged' : pr.summary?.fail ? `· ${pr.summary.fail} failing` : ''}
           </a>
-        )}
+        ))}
         {t.sideOf && <Pill>Side question</Pill>}
         {!compact && t.branch && <span className="pill mono">⎇ {t.branch}</span>}
         {t.reminder && <span className="muted small">⏰ {new Date(t.reminder.at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</span>}
