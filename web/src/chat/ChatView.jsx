@@ -665,8 +665,9 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
     const known = new Set(info.flatMap((c) => [c.name, ...(c.aliases || [])]));
     const list = [...info, ...(meta.commands || []).filter((n) => !known.has(n)).map((name) => ({ name }))].filter((c) => c.name !== 'btw');
     // Handled here: /btw opens the side chat, /why the "Ask about this chat" helper.
-    const why = meta.diagnose || meta.assistant ? [] : [{ name: 'why', description: "Ask why something here didn't work as expected, in a read-only helper chat that sees claude-ui's code, logs and this chat", argumentHint: '<what went wrong>' }];
-    return [{ name: 'btw', description: 'Ask a side question without adding it to the conversation (Ctrl/⌘ ;)', argumentHint: '<question>' }, ...why, ...list.filter((c) => !why.length || c.name !== 'why')];
+    // Namespaced like a plugin command, so it never hides a /why of the user's own.
+    const why = meta.diagnose || meta.assistant ? [] : [{ name: 'claude-ui:why', description: "Ask why something here didn't work as expected, in a read-only helper chat that sees claude-ui's code, logs and this chat", argumentHint: '<what went wrong>' }];
+    return [{ name: 'btw', description: 'Ask a side question without adding it to the conversation (Ctrl/⌘ ;)', argumentHint: '<question>' }, ...why, ...list];
   }, [meta.commandInfo, meta.commands, meta.diagnose, meta.assistant]);
   const chatList = useMemo(() => sessions.filter((x) => x.kind === 'chat'), [sessions]);
   const mentionable = useMemo(() => sessions.filter((x) => x.kind === 'chat' && x.id !== session.id && !x.archived).sort((a, b) => b.lastActivity - a.lastActivity), [sessions, session.id]);
@@ -702,7 +703,9 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
       setSide({ q: btw[1] || '', key: Date.now() });
       return true;
     }
-    const why = !meta.diagnose && !meta.assistant && /^\/why(?:\s+([\s\S]*))?$/.exec((text || '').trim());
+    // /claude-ui:why always; plain /why too unless the chat has a /why command of its own.
+    const ownWhy = (meta.commands || []).includes('why') || (meta.commandInfo || []).some((c) => c.name === 'why');
+    const why = !meta.diagnose && !meta.assistant && (ownWhy ? /^\/claude-ui:why(?:\s+([\s\S]*))?$/ : /^\/(?:claude-ui:)?why(?:\s+([\s\S]*))?$/).exec((text || '').trim());
     if (why && !images?.length) {
       whyChat(why[1] || '');
       return true;

@@ -185,13 +185,15 @@ async function main() {
     } else {
       await box.click();
       await page.keyboard.type('/why');
+      const listed = await page.getByText('claude-ui:why').first().waitFor({ timeout: 3_000 }).then(() => true).catch(() => false);
+      check(listed, 'phone: typing /why suggests /claude-ui:why');
       if (shots) await page.screenshot({ path: path.join(shots, 'phone-slash.png') });
       await page.keyboard.press('Escape');
       await page.locator('button.send').click();
     }
     const dlg = page.getByRole('dialog').or(page.locator('.ask-dialog')).first();
     const opened = await dlg.waitFor({ timeout: 5_000 }).then(() => true).catch(() => false);
-    check(opened, `${vp.name}: ${vp.name === 'desktop' ? 'the ⋯ menu item' : '/why'} asks what went wrong`);
+    check(opened, `${vp.name}: ${vp.name === 'desktop' ? 'the ⋯ menu item' : '/claude-ui:why'} asks what went wrong`);
     const hint = await page.getByText("It can read claude-ui's code").first().isVisible().catch(() => false);
     check(hint, `${vp.name}: the dialog says what the helper can see and that it changes nothing`);
     await page.locator('.ask-dialog textarea').fill('@@say It failed because the CLI timed out talking to the API.');
