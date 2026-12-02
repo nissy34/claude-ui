@@ -194,7 +194,7 @@ function UsageButton({ usage }) {
   return (
     <div className="menu-wrap" ref={ref}>
       <button className="footer-info usage-btn" onClick={() => setOpen(!open)} title="Plan usage limits">
-        {Math.round(main * 100)}% of plan used
+        {Math.round(main * 100)}%<span className="usage-long"> of plan used</span>
       </button>
       {open && (
         <Menu place="up" align="right" className="usage-pop">

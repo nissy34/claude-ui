@@ -2,10 +2,23 @@
 // starting new turns and wait until nothing is working) before a restart that would stop chats,
 // such as a runner or Claude Code upgrade. Used by server/ctl.js, scripts/deploy.sh and
 // Settings > Server.
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { config } from './config.js';
 import { runner } from './proc.js';
 
-export const commit = (process.env.CW_COMMIT || '').trim() || null;
+// The Docker image bakes CW_COMMIT in. Run from a git checkout (npm start), read it from git, so
+// Settings > Server doesn't say "Commit unknown".
+function gitCommit() {
+  try {
+    const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+    return execFileSync('git', ['rev-parse', '--short=7', 'HEAD'], { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).toString().trim() || null;
+  } catch {
+    return null;
+  }
+}
+export const commit = (process.env.CW_COMMIT || '').trim() || gitCommit();
 
 /** What would be cut off by stopping every process now. */
 export function busySummary(store) {

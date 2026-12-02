@@ -16,6 +16,7 @@ import { askWhy } from '../chat/askWhy.js';
 import QuoteReply, { QuoteMark } from '../chat/QuoteReply.jsx';
 import { withQuote } from '../chat/quote.js';
 import { parseSlash, useSlashMenu } from '../chat/SlashMenu.jsx';
+import Permission from '../chat/Permission.jsx';
 
 // Passages in a thread that select-to-reply can quote: Claude's posts and the user's own bubbles.
 const THREAD_QUOTABLE = '.pjp-thread .md, .pjp-thread .pjp-bubble';
@@ -27,13 +28,22 @@ const short = (ts) => {
   if (s < 86400) return `${Math.floor(s / 3600)}h`;
   return `${Math.floor(s / 86400)}d`;
 };
-const plain = (md) =>
-  String(md || '')
+// One-line preview of Markdown. Only markup is dropped: inline code keeps its text as written
+// (a `return a*b` stays a*b), and lone * or _ inside words survive.
+const plain = (md) => {
+  const code = [];
+  return String(md || '')
     .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/[`*_#>]/g, '')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/`([^`\n]+)`/g, (_, c) => `\u0000${code.push(c) - 1}\u0000`)
+    .replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+)/gm, '')
+    .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, '$2')
+    .replace(/(^|[^\w*])\*(?=\S)([^*\n]*?\S)\*(?!\w)/g, '$1$2')
+    .replace(/(^|[^\w])_(?=\S)([^_\n]*?\S)_(?!\w)/g, '$1$2')
+    .replace(/!?\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\u0000(\d+)\u0000/g, (_, i) => code[i])
     .replace(/\s+/g, ' ')
     .trim();
+};
 const kb = (n) => (n < 1024 ? `${n} B` : n < 1 << 20 ? `${(n / 1024).toFixed(1)} KB` : `${(n / (1 << 20)).toFixed(1)} MB`);
 
 // ---------------------------------------------------------------- icons
@@ -303,6 +313,7 @@ function ThreadRow({ t, project, onOpen }) {
 function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, onFullUsage, reload, side }) {
   const t = project.threads.find((x) => x.id === threadId);
   const [feed, setFeed] = useState(null);
+  const [perms, setPerms] = useState([]);
   const [text, setText] = useState('');
   const [menu, setMenu] = useState(false);
   const [sending, setSending] = useState(false);
@@ -315,9 +326,14 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
   const ref = useRef(null);
   useEffect(() => {
     api(`/api/cprojects/${project.id}/threads/${threadId}/feed`)
-      .then((r) => setFeed(r.feed))
+      .then((r) => (setFeed(r.feed), setPerms(r.permissions || [])))
       .catch(onError);
-  }, [project.id, threadId, t?.lastActivity, project.lastActivity]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [project.id, threadId, t?.lastActivity, t?.pendingPermissions, project.lastActivity]); // eslint-disable-line react-hooks/exhaustive-deps
+  const answerPerm = (a) => {
+    setPerms((list) => list.filter((x) => x.reqId !== a.reqId));
+    const { reqId, ...body } = a;
+    api(`/api/cprojects/${project.id}/threads/${threadId}/permissions/${encodeURIComponent(reqId)}`, { method: 'POST', body }).catch(onError);
+  };
   useLayoutEffect(() => {
     if (ref.current) ref.current.scrollTop = ref.current.scrollHeight;
   }, [feed?.length, threadId]);
@@ -600,9 +616,14 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
             <Spinner /> Working…
           </div>
         )}
-        {t.pendingPermissions > 0 && (
+        {perms.map((perm) => (
+          <div key={perm.reqId} className="pjp-perm">
+            <Permission perm={perm} cwd={t.cwd} onAnswer={answerPerm} onMode={() => {}} showBody={false} />
+          </div>
+        ))}
+        {t.pendingPermissions > perms.length && (
           <div className="pjp-note warn">
-            It needs your permission to continue.{' '}
+            {perms.length ? 'It also needs an answer in the work log.' : 'It needs your permission to continue.'}{' '}
             <button className="linklike" onClick={() => onSelect(threadId)}>
               Answer in the work log
             </button>

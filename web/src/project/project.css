@@ -244,6 +244,7 @@
 .pjp-time { font-size: var(--fs-xs); color: var(--muted); margin-top: var(--sp-1); }
 .pjp-note { text-align: center; font-size: var(--fs-xs); color: var(--muted); }
 .pjp-note.warn { color: var(--warn); }
+.pjp-perm { margin: 8px 0; }
 .pjp-typing { display: flex; gap: var(--sp-2); align-items: center; color: var(--muted); font-size: var(--fs-sm); }
 .pjp-cl { border: 1px solid var(--line); border-radius: var(--r-lg); padding: var(--sp-2h) var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-1h); background: var(--panel); }
 .pjp-cl-step { display: flex; gap: var(--sp-2); align-items: center; color: var(--text); }
