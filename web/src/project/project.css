@@ -341,9 +341,9 @@
 .pj-membar { height: 4px; border-radius: 2px; background: var(--surface-2, rgba(0,0,0,.08)); overflow: hidden; }
 .pj-membar > span { display: block; height: 100%; background: var(--accent); }
 .pj-membar > span.warn { background: var(--warn); }
-.pj-pinned { display: flex; flex-direction: column; gap: 2px; padding: var(--sp-2); border: 1px dashed var(--border); border-radius: var(--r-sm, 6px); cursor: pointer; }
+.pj-pinned { display: flex; flex-direction: column; gap: 2px; padding: var(--sp-2); border: 1px dashed var(--line); border-radius: var(--r-sm, 6px); cursor: pointer; }
 .pj-memfield { display: grid; grid-template-columns: 96px 1fr; gap: var(--sp-2); align-items: baseline; }
-.pj-membody { border-top: 1px solid var(--border); padding-top: var(--sp-2); margin-top: var(--sp-1); }
+.pj-membody { border-top: 1px solid var(--line); padding-top: var(--sp-2); margin-top: var(--sp-1); }
 .pj-memask { display: flex; gap: var(--sp-2); align-items: flex-end; margin-top: var(--sp-3); }
 .pj-memask textarea { flex: 1; }
 .pjp-diffstat { font-family: var(--font-mono, monospace); font-size: var(--fs-xs, 12px); }
@@ -351,7 +351,7 @@
 .pjp-diffstat .del { color: var(--red, #d33); }
 .pjp-prbar-branch { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 14em; opacity: .85; }
 .pj-starters { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-3); }
-.pj-starter { border: 1px solid var(--border); background: var(--bg-raised, transparent); color: var(--text); border-radius: var(--r-md, 8px); padding: 6px 10px; font-size: var(--fs-sm); cursor: pointer; }
+.pj-starter { border: 1px solid var(--line); background: var(--bg-raised, transparent); color: var(--text); border-radius: var(--r-md, 8px); padding: 6px 10px; font-size: var(--fs-sm); cursor: pointer; }
 .pj-starter:hover { background: var(--bg-hover, rgba(127,127,127,.12)); }
 .pj-activity-stats { display: flex; gap: var(--sp-6, 24px); margin: var(--sp-2) 0 var(--sp-4); }
 .pj-activity-stats b { display: block; font-size: 22px; font-weight: 600; }
@@ -362,12 +362,12 @@
 .pjp-view-empty { margin: auto; text-align: center; max-width: 320px; display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); padding: var(--sp-6, 24px); }
 .pjp-view-ico { font-size: 26px; opacity: .6; }
 .pjp-view-actions { display: flex; gap: var(--sp-2); }
-.pjp-view-bar { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-4); border-bottom: 1px solid var(--border); }
+.pjp-view-bar { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-4); border-bottom: 1px solid var(--line); }
 .pjp-view-bar .spacer { flex: 1; }
 .pjp-view-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pjp-view-frame { flex: 1; width: 100%; border: 0; background: #fff; min-height: 300px; }
 .pjp-pick-list { display: flex; flex-direction: column; gap: 4px; margin-top: var(--sp-3); max-height: 50vh; overflow: auto; }
-.pjp-pick { display: flex; flex-direction: column; align-items: flex-start; text-align: left; border: 1px solid var(--border); background: none; color: var(--text); border-radius: var(--r-md, 8px); padding: 8px 10px; cursor: pointer; }
+.pjp-pick { display: flex; flex-direction: column; align-items: flex-start; text-align: left; border: 1px solid var(--line); background: none; color: var(--text); border-radius: var(--r-md, 8px); padding: 8px 10px; cursor: pointer; }
 .pjp-pick:hover { background: var(--bg-hover, rgba(127,127,127,.12)); }
 
 /* Project icons: emoji or first letter on the project's color (Desktop-style). */
@@ -449,3 +449,5 @@
 .pjp-cl-bar { flex: none; width: 72px; height: 4px; border-radius: var(--r-full); background: var(--line); overflow: hidden; }
 .pjp-cl-bar > span { display: block; height: 100%; background: var(--accent); transition: width .3s; }
 .pjp-cl-steps { display: flex; flex-direction: column; gap: var(--sp-1h); max-height: 30vh; overflow-y: auto; padding-top: var(--sp-1); }
+
+.pj-warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3); }

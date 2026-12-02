@@ -47,6 +47,8 @@ jobs:
         run: npm run test:sessions
       - name: PR status tests
         run: npm run test:pr
+      - name: Project environment tests
+        run: npm run test:project-env
 
   ui:
     name: UI smoke test (headless Chrome)
