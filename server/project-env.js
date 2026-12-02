@@ -173,3 +173,32 @@ export function setupSummary(r) {
   if (r.code === 0) return `Setup script finished in ${secs}`;
   return r.timedOut ? `Setup script timed out after ${secs}` : `Setup script failed (exit ${r.code ?? r.signal}) after ${secs}`;
 }
+
+let sandboxProbe = null;
+/**
+ * Whether the CLI's sandbox can run on this server, which Limited and None network access need.
+ * Linux needs bubblewrap and socat, and bubblewrap must be allowed to make a network namespace
+ * (Docker's default seccomp profile can forbid it). Checked once, by running bwrap for real.
+ */
+export function sandboxSupport() {
+  if (sandboxProbe) return sandboxProbe;
+  const which = (bin) => {
+    for (const d of String(process.env.PATH || '').split(path.delimiter)) if (d && fs.existsSync(path.join(d, bin))) return true;
+    return false;
+  };
+  if (process.platform === 'darwin') sandboxProbe = { ok: true };
+  else if (process.platform === 'win32') sandboxProbe = { ok: false, why: 'The Claude Code sandbox needs set-up on Windows (claude sandbox install); until then Limited and None stop threads from starting.' };
+  else if (!which('bwrap') || !which('socat')) sandboxProbe = { ok: false, why: 'Limited and None need bubblewrap and socat on the server (apt install bubblewrap socat; the Docker image has them).' };
+  else {
+    sandboxProbe = { ok: true };
+    const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-net', '--unshare-pid', 'true'];
+    const c = spawn('bwrap', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = '';
+    c.stderr.setEncoding('utf8').on('data', (d) => (err += d));
+    c.on('error', (e) => (sandboxProbe = { ok: false, why: `bubblewrap could not start: ${e.message}` }));
+    c.on('close', (code) => {
+      if (code !== 0) sandboxProbe = { ok: false, why: `bubblewrap can't make a sandbox here (${err.trim().slice(0, 200) || `exit ${code}`}). In Docker, run the container with security_opt seccomp=unconfined or apparmor=unconfined.` };
+    });
+  }
+  return sandboxProbe;
+}

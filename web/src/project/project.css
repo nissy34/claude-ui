@@ -462,3 +462,4 @@
 @media (max-width: 640px) {
   .pj-secret-add { grid-template-columns: 1fr; }
 }
+.pj-warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3); }

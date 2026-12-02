@@ -1154,6 +1154,8 @@ export class ChatSession {
         always = false;
       }
       if (always && Array.isArray(p.suggestions) && p.suggestions.length) response.updatedPermissions = p.suggestions;
+      // A project thread's network card: the project may keep the domain for all its threads.
+      if (always) this.store.onAlwaysAllow?.(this, p);
     } else {
       response = { behavior: 'deny', message: message || 'The user denied this action.' };
       if (message === undefined) response.interrupt = false;

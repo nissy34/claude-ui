@@ -8,6 +8,7 @@ function alwaysLabel(suggestions) {
   if (s.type === 'setMode' && s.mode === 'acceptEdits') return 'Allow all edits this session';
   if (s.type === 'addRules') {
     const r = s.rules?.[0];
+    if (r?.toolName === 'WebFetch' && r.ruleContent?.startsWith('domain:')) return `Always allow ${r.ruleContent.slice(7)}`.slice(0, 60);
     const rule = r ? (r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName) : '';
     return `Always allow ${rule}`.slice(0, 60);
   }
@@ -95,7 +96,7 @@ export default function Permission({ perm, cwd, onAnswer, onMode, showBody = tru
     return (
       <div className="perm plan">
         <div className="perm-title">Ready to code?</div>
-        {showBody && <ToolBody name={perm.tool} input={perm.input} cwd={cwd} />}
+        {showBody && perm.tool !== 'SandboxNetworkAccess' && <ToolBody name={perm.tool} input={perm.input} cwd={cwd} />}
         <div className="perm-actions">
           <Button
             variant="primary"
@@ -155,15 +156,21 @@ export default function Permission({ perm, cwd, onAnswer, onMode, showBody = tru
     );
   }
 
-  const always = alwaysLabel(perm.suggestions);
+  const always = perm.tool === 'SandboxNetworkAccess' && perm.input?.host ? `Always allow ${perm.input.host}`.slice(0, 60) : alwaysLabel(perm.suggestions);
   return (
     <div className="perm">
-      <div className="perm-title">
-        Allow <b>{perm.tool}</b>
-        {!showBody && <span className="muted"> · {toolSummary(perm.tool, perm.input, cwd)}</span>}?
-      </div>
+      {perm.tool === 'SandboxNetworkAccess' ? (
+        <div className="perm-title">
+          Allow network access to <b>{perm.input?.host}</b>?
+        </div>
+      ) : (
+        <div className="perm-title">
+          Allow <b>{perm.tool}</b>
+          {!showBody && <span className="muted"> · {toolSummary(perm.tool, perm.input, cwd)}</span>}?
+        </div>
+      )}
       {perm.reason && typeof perm.reason === 'string' && <div className="perm-reason muted">{perm.reason}</div>}
-      {showBody && <ToolBody name={perm.tool} input={perm.input} cwd={cwd} />}
+      {showBody && perm.tool !== 'SandboxNetworkAccess' && <ToolBody name={perm.tool} input={perm.input} cwd={cwd} />}
       <div className="perm-actions">
         <Button variant="primary" onClick={() => answer('allow')}>
           Allow

@@ -29,6 +29,18 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
     res.json(out);
   });
 
+  // PreToolUse hook for WebFetch in Limited projects (cprojects.js networkSettings).
+  app.post('/internal/cproject/webfetch', (req, res) => {
+    const s = store.get(req.headers['x-cw-session']);
+    let out = {};
+    try {
+      out = s ? engine.webfetchHook(s, req.body || {}) : {};
+    } catch (e) {
+      console.warn('webfetch hook:', e.message);
+    }
+    res.json(out);
+  });
+
   const cleanFolders = (folders) => (Array.isArray(folders) ? folders : []).map((f) => ({ path: resolveDir(typeof f === 'string' ? f : f.path) }));
   const project = (req) => engine.get(req.params.id);
   const thread = (p, req) => {

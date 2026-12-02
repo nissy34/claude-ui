@@ -24,7 +24,7 @@ import { changedFiles, createWorktree, isGitRepo, removeWorktree, worktreeMerged
 import { ownsPr, prStatus } from './pr-status.js';
 import { prOpts } from './pr-cache.js';
 import { rawUrl } from './artifacts.js';
-import { cleanEnv, readSecrets, runSetup, secretNames, setupSummary, writeSecrets, SETUP_MAX } from './project-env.js';
+import { cleanEnv, readSecrets, runSetup, sandboxSupport, secretNames, setupSummary, writeSecrets, SETUP_MAX } from './project-env.js';
 import { parseEnv, setProjectEnvProvider } from './environments.js';
 import { coordinatorPrompt, threadPrompt, instructionsBlock, memoryBlock } from './cproject-prompts.js';
 import { ProjectMemory, collapseMemoryEvents } from './cproject-memory.js';
@@ -72,6 +72,10 @@ export const DEFAULT_SETTINGS = {
   folders: [], // [{ path }] the first is where threads work (a worktree per thread when it is a git repo)
   env: {}, // variables for every thread's processes (secrets are kept apart, in secrets.json)
   setupScript: '', // runs in each new thread's folder before Claude starts there
+  // What threads can reach on the network. full: anything, no prompts. limited: only allowedDomains
+  // (others ask the user). none: nothing. limited and none are enforced by the CLI's own sandbox for
+  // commands Claude runs, and by a PreToolUse hook for WebFetch (networkSettings below).
+  network: { access: 'full', allowedDomains: [] },
   models: {
     coordinator: { model: 'sonnet', effort: 'low' },
     thread: { model: 'opus', effort: 'high' },
@@ -136,6 +140,68 @@ export function mergeSettings(base, patch = {}) {
   return out;
 }
 
+export const NETWORK_ACCESS = ['full', 'limited', 'none'];
+const DOMAIN_RE = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d{1,5})?$/;
+
+/** A domain the user typed or a URL/host a tool asked for, as an allowlist entry ('' if it isn't one). */
+export function cleanDomain(d) {
+  let x = String(d || '').trim().toLowerCase();
+  if (/^[a-z]+:\/\//.test(x)) {
+    try {
+      x = new URL(x).host;
+    } catch {
+      return '';
+    }
+  }
+  x = x.replace(/\/.*$/, '').replace(/\.$/, '');
+  return DOMAIN_RE.test(x) ? x : '';
+}
+
+function cleanNetwork(n) {
+  const access = NETWORK_ACCESS.includes(n?.access) ? n.access : 'full';
+  const list = Array.isArray(n?.allowedDomains) ? n.allowedDomains : String(n?.allowedDomains || '').split(/[\r\n,]+/);
+  const allowedDomains = [...new Set(list.map(cleanDomain).filter(Boolean))].slice(0, 300);
+  return { access, allowedDomains };
+}
+
+/** Whether a host is on an allowlist (exact, or *.example.com for its subdomains). */
+export function domainAllowed(host, list) {
+  host = String(host || '').toLowerCase().replace(/:\d+$/, '');
+  return list.some((d) => {
+    const bare = d.replace(/:\d+$/, '');
+    return bare.startsWith('*.') ? host.endsWith(bare.slice(1)) : host === bare;
+  });
+}
+
+/**
+ * The --settings part that enforces a project's network access in a thread. The CLI's sandbox
+ * (bubblewrap on Linux, Seatbelt on macOS) keeps commands Claude runs to the allowed domains; a
+ * host off the list asks the user (a SandboxNetworkAccess permission card). Only the network
+ * layer is used: the filesystem stays as it is today. WebFetch runs in the CLI itself, outside
+ * the sandbox, so a PreToolUse hook checks its URL against the same list.
+ */
+export function networkSettings(net, hookUrl) {
+  if (!net || net.access === 'full') return { permissions: { allow: ['WebFetch'] } };
+  const none = net.access === 'none';
+  const out = {
+    sandbox: {
+      enabled: true,
+      failIfUnavailable: true, // never quietly run unsandboxed when the user asked for a limit
+      allowUnsandboxedCommands: false,
+      ...(fs.existsSync('/.dockerenv') ? { enableWeakerNestedSandbox: true } : {}),
+      filesystem: { disabled: true },
+      network: none ? { allowedDomains: [], deniedDomains: ['*'] } : { allowedDomains: net.allowedDomains },
+    },
+    permissions: none ? { deny: ['WebFetch', 'WebSearch'] } : { allow: net.allowedDomains.map((d) => `WebFetch(domain:${d.replace(/:\d+$/, '')})`) },
+  };
+  if (!none && hookUrl) {
+    out.hooks = {
+      PreToolUse: [{ matcher: 'WebFetch', hooks: [{ type: 'http', url: hookUrl, headers: { 'x-cw-token': '$CW_INTERNAL_TOKEN', 'x-cw-session': '$CW_SESSION_ID' }, allowedEnvVars: ['CW_INTERNAL_TOKEN', 'CW_SESSION_ID'], timeout: 5 }] }],
+    };
+  }
+  return out;
+}
+
 /** Checks and normalises settings from the UI, the MCP or a coordinator tool. */
 export function cleanSettings(s) {
   const out = mergeSettings(DEFAULT_SETTINGS, s);
@@ -143,6 +209,7 @@ export function cleanSettings(s) {
   out.goal = clipText(String(out.goal || '').trim(), 8000);
   out.instructions = String(out.instructions || '').slice(0, 16_000);
   out.env = cleanEnv(out.env);
+  out.network = cleanNetwork(out.network);
   out.setupScript = String(out.setupScript || '').slice(0, SETUP_MAX);
   delete out.secrets; // never part of project.json (project-env.js keeps them encrypted)
   out.folders = (Array.isArray(out.folders) ? out.folders : []).map((f) => (typeof f === 'string' ? { path: f } : { path: String(f.path || '') })).filter((f) => f.path);
@@ -1621,6 +1688,7 @@ export class Project {
       ...this.summary(),
       settings: this.settings,
       secrets: secretNames(this.dir),
+      sandbox: sandboxSupport(),
       coordinatorId: this.state.coordinator,
       coordinator: coord ? { id: coord.id, busy: coord.turns > 0, live: coord.running, contextTokens: coord.meta.contextTokens || 0, context: { used: coord.meta.contextTokens || 0, window: coord.meta.contextWindow, compactWindow: coord.meta.compactWindow, model: coord.meta.activeModel || coord.meta.model }, model: coord.meta.model, effort: coord.meta.effort, queued: (this.state.queue[coord.id] || []).length } : null,
       threads: Object.values(this.state.threads).map((t) => this.threadSummary(t)),
@@ -1749,12 +1817,16 @@ export class Project {
       // own todo tools keep a second, invisible list and nudge the model toward it, so the pinned
       // one went stale: turn them off. (TaskStop/TaskOutput for background jobs stay.)
       cfg.disallowed = ['mcp__sessions', ...CLI_TODO_TOOLS];
-      const settings = {};
-      if (this.settings.policy.askRules.length) settings.permissions = { ask: this.settings.policy.askRules };
+      const net = networkSettings(this.settings.network, config.internalUrl && process.env.CW_PROJECT_HOOKS !== '0' ? `${config.internalUrl}/internal/cproject/webfetch` : null);
+      const settings = { ...(net.sandbox ? { sandbox: net.sandbox } : {}) };
+      const perms = { ...net.permissions };
+      if (this.settings.policy.askRules.length) perms.ask = this.settings.policy.askRules;
+      if (Object.keys(perms).length) settings.permissions = perms;
       // Notes from other threads reach a thread mid-turn: after each tool call the CLI asks the
       // engine (an HTTP hook), which answers with the pending notes as additionalContext.
       if (config.internalUrl && process.env.CW_PROJECT_HOOKS !== '0') {
         settings.hooks = {
+          ...(net.hooks || {}),
           PostToolUse: [
             {
               matcher: '*',
@@ -1816,6 +1888,7 @@ export class ProjectEngine {
     store.onRecord = (s, ev) => this.projectOf(s)?.onRecord(s, ev);
     store.onSignal = (s, kind, info) => this.projectOf(s)?.onSignal(s, kind, info);
     store.projectLaunch = (s) => this.projectOf(s)?.launchConfig(s) || null;
+    store.onAlwaysAllow = (s, perm) => this.alwaysAllowHost(s, perm);
     // Recover after a restart: confirm or re-queue wakes that were in flight, flag turns cut off.
     // (After the session runner's processes are picked up, so turns still running count as running.)
     setTimeout(() => Promise.resolve(store.ready).then(() => this.recover()), 1500).unref?.();
@@ -1898,7 +1971,8 @@ export class ProjectEngine {
     const clash = envNames.find((k) => names.has(k));
     if (clash) throw new Error(`${clash} is both a variable and a secret; keep one`);
     if (secrets) writeSecrets(p.dir, secrets, { envNames });
-    const envChanged = (patch.env !== undefined && JSON.stringify(patch.env) !== JSON.stringify(before.env || {})) || Object.keys(secrets || {}).length > 0;
+    const netChanged = patch.network !== undefined && JSON.stringify(cleanNetwork(patch.network)) !== JSON.stringify(before.network || {});
+    const envChanged = netChanged || (patch.env !== undefined && JSON.stringify(patch.env) !== JSON.stringify(before.env || {})) || Object.keys(secrets || {}).length > 0;
     const next = cleanSettings(mergeSettings(before, patch));
     next.createdAt = before.createdAt;
     next.archived = patch.archived ?? before.archived;
@@ -2338,6 +2412,39 @@ export class ProjectEngine {
   }
 
   /** PostToolUse hook of a thread: hand over pending notes as additionalContext (never starts a turn). */
+  /**
+   * PreToolUse hook for WebFetch in a thread of a Limited project: allowed domains go ahead, others
+   * ask the user (the card's "Always allow" adds the domain to the project, see alwaysAllowHost).
+   */
+  webfetchHook(s, input) {
+    const p = this.projectOf(s);
+    const net = p?.settings.network;
+    if (!p?.state.threads[s.id] || !net || net.access === 'full') return {};
+    let host = '';
+    try {
+      host = new URL(String(input?.tool_input?.url || '')).host;
+    } catch {}
+    const decide = (permissionDecision, permissionDecisionReason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } });
+    if (net.access === 'none') return decide('deny', "This project's network access is None.");
+    if (host && domainAllowed(host, net.allowedDomains)) return decide('allow', `${host} is on this project's allowed domains.`);
+    return decide('ask', `${host || 'This address'} is not on this project's allowed domains.`);
+  }
+
+  /** "Always allow" on a network card in a Limited project's thread: the domain joins the project's list, for every thread. */
+  alwaysAllowHost(s, perm) {
+    const p = this.projectOf(s);
+    const net = p?.settings.network;
+    if (!p?.state.threads[s.id] || net?.access !== 'limited') return;
+    const host = cleanDomain(perm.tool === 'SandboxNetworkAccess' ? perm.input?.host : perm.tool === 'WebFetch' ? perm.input?.url : '');
+    if (!host || net.allowedDomains.includes(host)) return;
+    try {
+      this.update(p, { network: { ...net, allowedDomains: [...net.allowedDomains, host] } });
+      s.record({ k: 'notice', text: `Added ${host} to the project's allowed domains` });
+    } catch (e) {
+      console.warn('always allow host:', e.message);
+    }
+  }
+
   hookNotes(s) {
     const p = this.projectOf(s);
     if (!p || !p.state.threads[s.id]) return {};
