@@ -186,11 +186,17 @@ export default function App() {
   );
 
   // New chat is the home page (composer with the folder/environment picker under it).
-  const newChat = useCallback(() => {
-    setDialog(null);
-    select(null);
-    setNewKey((k) => k + 1);
-  }, [select]);
+  // A folder (the sidebar's + on a folder group) opens the page with that folder picked, like Desktop.
+  const [newPreset, setNewPreset] = useState(null);
+  const newChat = useCallback(
+    (folder) => {
+      setDialog(null);
+      select(null);
+      setNewPreset(typeof folder === 'string' ? { folder, at: Date.now() } : null);
+      setNewKey((k) => k + 1);
+    },
+    [select]
+  );
 
   const setSidebarHidden = (v) => {
     setCollapsed(v);
@@ -300,6 +306,8 @@ export default function App() {
             onMenu={openMenu}
             missing={!!activeId && sessions.length > 0}
             focusKey={newKey}
+            preset={newPreset}
+            onManageEnvs={() => setDialog({ type: 'settings', tab: 'environments' })}
           />
         )}
       </main>

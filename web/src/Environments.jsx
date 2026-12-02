@@ -30,11 +30,19 @@ export function envToText(env) {
     .join('\n');
 }
 
+// Network access for an environment's chats: the same choices as a Project's threads.
+export const NETWORK = [
+  ['full', 'Full', 'Chats can reach any domain, and WebFetch runs with no prompts.'],
+  ['limited', 'Limited', 'Chats reach only the domains you allow. Others ask you in the chat.'],
+  ['none', 'None', "Chats can't reach the internet."],
+];
+
 export function envSummary(e) {
   const f = e.folders.length;
   const v = Object.keys(e.env || {}).length;
   const wt = e.folders.some((x) => x.worktree);
-  const parts = [f === 1 ? base(e.folders[0].path) : f ? `${f} folders` : 'No folder', wt ? 'worktree' : '', v ? `${v} variable${v > 1 ? 's' : ''}` : ''];
+  const net = e.network?.access && e.network.access !== 'full' ? `${e.network.access === 'none' ? 'no' : 'limited'} network` : '';
+  const parts = [f === 1 ? base(e.folders[0].path) : f ? `${f} folders` : 'No folder', wt ? 'worktree' : '', v ? `${v} variable${v > 1 ? 's' : ''}` : '', net, e.setupScript?.trim() ? 'setup script' : ''];
   return parts.filter(Boolean).join(' · ');
 }
 
@@ -48,6 +56,17 @@ export function EnvironmentDialog({ env, initialFolders, initialName, projects, 
   const [folders, setFolders] = useState(() => (env ? env.folderInfo || [] : initialFolders || []).map((f) => ({ path: f.path, git: f.git, exists: f.exists, branch: f.branch || '', worktree: !!f.worktree })));
   const [vars, setVars] = useState(envToText(env?.env));
   const [showVars, setShowVars] = useState(false);
+  const [access, setAccess] = useState(env?.network?.access || 'full');
+  const [domains, setDomains] = useState((env?.network?.allowedDomains || []).join('\n'));
+  const [showNet, setShowNet] = useState(false);
+  const [setup, setSetup] = useState(env?.setupScript || '');
+  const [showSetup, setShowSetup] = useState(false);
+  const [sandbox, setSandbox] = useState(null);
+  useEffect(() => {
+    api('/api/environments')
+      .then((r) => setSandbox(r.sandbox || null))
+      .catch(() => {});
+  }, []);
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -66,7 +85,7 @@ export function EnvironmentDialog({ env, initialFolders, initialName, projects, 
     setBusy(true);
     setErr('');
     try {
-      const body = { name, folders: folders.map((f) => ({ path: f.path, branch: f.branch || undefined, worktree: f.worktree || undefined })), env: vars };
+      const body = { name, folders: folders.map((f) => ({ path: f.path, branch: f.branch || undefined, worktree: f.worktree || undefined })), env: vars, network: { access, allowedDomains: domains }, setupScript: setup };
       const { environment } = env ? await api(`/api/environments/${env.id}`, { method: 'PUT', body }) : await api('/api/environments', { method: 'POST', body });
       onSaved(environment);
     } catch (e2) {
@@ -132,6 +151,39 @@ export function EnvironmentDialog({ env, initialFolders, initialName, projects, 
             </div>
           )}
         </div>
+        <div className="env-box card">
+          <Expander title="Network access" sub={NETWORK.find(([v]) => v === access)?.[1] + (access === 'limited' ? ` · ${domains.split(/[\s,]+/).filter(Boolean).length} domains` : '')} open={showNet} onToggle={() => setShowNet((x) => !x)} />
+          {showNet && (
+            <div className="env-vars-body">
+              <div className="seg-row" role="radiogroup" aria-label="Network access">
+                {NETWORK.map(([v, l]) => (
+                  <label key={v} className={`env-radio ${access === v ? 'on' : ''}`}>
+                    <input type="radio" name="env-net" value={v} checked={access === v} onChange={() => setAccess(v)} />
+                    {l}
+                  </label>
+                ))}
+              </div>
+              <div className="muted small-note">{NETWORK.find(([v]) => v === access)?.[2]}</div>
+              {access !== 'full' && sandbox && !sandbox.ok && <div className="pl-warn">Chats in this environment won't start until this is fixed: {sandbox.why}</div>}
+              {access === 'limited' && (
+                <>
+                  <textarea className="field mono" rows={4} spellCheck={false} placeholder={'github.com\n*.githubusercontent.com\nregistry.npmjs.org'} value={domains} onChange={(e) => setDomains(e.target.value)} aria-label="Allowed domains" />
+                  <div className="muted small-note">One per line; *.example.com covers its subdomains. Applies to commands Claude runs and to WebFetch. Always allow on a chat's network prompt adds the domain here.</div>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="env-box card">
+          <Expander title="Setup script" sub={setup.trim() ? `${setup.trim().split('\n').length} line${setup.trim().split('\n').length > 1 ? 's' : ''}` : 'None'} open={showSetup} onToggle={() => setShowSetup((x) => !x)} />
+          {showSetup && (
+            <div className="env-vars-body">
+              <textarea className="field mono" rows={5} spellCheck={false} placeholder={'#!/bin/bash\nnpm ci'} value={setup} onChange={(e) => setSetup(e.target.value)} aria-label="Setup script" />
+              <div className="muted small-note">Runs with bash in each new chat's folder (its worktree, if it has one) before Claude starts, with the variables above. A failure shows in the chat and Claude is told. Stops after 20 minutes.</div>
+            </div>
+          )}
+        </div>
         {err && <div className="pl-warn err">{err}</div>}
       </div>
       <div className="modal-foot">
@@ -149,6 +201,20 @@ export function EnvironmentDialog({ env, initialFolders, initialName, projects, 
         </Button>
       </div>
     </Modal>
+  );
+}
+
+function Expander({ title, sub, open, onToggle }) {
+  return (
+    <button type="button" className="env-vars-head" onClick={onToggle} aria-expanded={open}>
+      <span>
+        <span className="ev-title">{title}</span>
+        <span className="ev-sub muted">{sub}</span>
+      </span>
+      <svg className={`ev-chev ${open ? 'open' : ''}`} width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+        <path d={open ? 'M3.5 6 8 10.5 12.5 6' : 'M6 3.5 10.5 8 6 12.5'} fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </button>
   );
 }
 
@@ -347,5 +413,61 @@ export function ClonePanel({ root, onDone, onCancel }) {
         </div>
       )}
     </form>
+  );
+}
+
+/** Settings > Environments: every environment, to create, edit or delete. */
+export function EnvironmentsTab({ projects, onError }) {
+  const [envs, setEnvs] = useState(null);
+  const [edit, setEdit] = useState(null); // { env } or {} for a new one
+  const load = () =>
+    api('/api/environments')
+      .then((r) => setEnvs(r.environments))
+      .catch((e) => (setEnvs([]), onError(e)));
+  useEffect(() => {
+    load();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div className="envs-tab">
+      <p className="muted small-note">
+        An environment is a named setup a new chat can start in: its folders (each with a branch and an optional worktree), environment variables, network access and a setup script. Pick one under the New chat composer. Chats outside an environment run on this server with your usual settings.
+      </p>
+      <div className="envs-head">
+        <span className="spacer" />
+        <Button size="sm" onClick={() => setEdit({})}>
+          ＋ New environment
+        </Button>
+      </div>
+      {envs === null ? (
+        <div className="pad muted">Loading…</div>
+      ) : envs.length === 0 ? (
+        <div className="env-box card env-empty muted">No environments yet.</div>
+      ) : (
+        <div className="env-box card envs-list">
+          {envs.map((e) => (
+            <div key={e.id} className="envs-row">
+              <EnvIcon />
+              <span className="envs-main">
+                <span className="envs-name">{e.name}</span>
+                <span className="muted envs-sub">{envSummary(e)}</span>
+              </span>
+              <Button size="sm" onClick={() => setEdit({ env: e })} aria-label={`Edit ${e.name}`}>
+                Edit
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+      {edit && (
+        <EnvironmentDialog
+          env={edit.env || null}
+          projects={projects}
+          onSaved={() => (setEdit(null), load())}
+          onDeleted={() => (setEdit(null), load())}
+          onClose={() => setEdit(null)}
+          onError={onError}
+        />
+      )}
+    </div>
   );
 }
