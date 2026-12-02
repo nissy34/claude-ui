@@ -1084,7 +1084,7 @@ export class Project {
   }
 
   /**
-   * Pictures pasted in the project chat: saved to the library, and the message ends with an
+   * Pictures pasted in the project chat or a thread: saved to the library, and the message ends with an
    * "Attached images:" list of their paths. Claude gets them inline too (the coordinator has no
    * file tools to open them); threads can also open the paths.
    */

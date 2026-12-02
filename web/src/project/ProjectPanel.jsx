@@ -7,6 +7,7 @@ import { confirmDialog, promptDialog } from '../ui/dialogs.jsx';
 import { DecisionCard, Md, MemoryUpdate } from './ProjectCards.jsx';
 import { ProjectMemory } from './ProjectFiles.jsx';
 import { projectAction } from './useProject.js';
+import { AttachImageButton, ImageThumbs, TextWithImages, usePastedImages } from './pastedImages.jsx';
 import { ProjectUsageRing } from './ProjectUsage.jsx';
 import PrBar from '../chat/PrBar.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
@@ -307,13 +308,17 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
     if (ref.current) ref.current.scrollTop = ref.current.scrollHeight;
   }, [feed?.length, threadId]);
   const act = (a, body) => projectAction(project.id, threadId, a, body).catch(onError);
+  // Pictures pasted, dropped or attached: saved to the library, sent as paths the engine turns into images.
+  const images = usePastedImages(project.id, onError);
+  useEffect(() => images.clear(), [threadId]); // eslint-disable-line react-hooks/exhaustive-deps
   const send = async () => {
-    const v = text.trim();
-    if (!v || sending) return;
+    const v = images.attach(text);
+    if (!v || sending || images.uploading) return;
     setSending(true);
     try {
       await api(`/api/cprojects/${project.id}/threads/${threadId}/message`, { method: 'POST', body: { text: v } });
       setText('');
+      images.clear();
     } catch (e) {
       onError(e);
     }
@@ -425,7 +430,9 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
             case 'user.message':
               return (
                 <div key={e.id} className="pjp-msg user">
-                  <div className="pjp-bubble">{b.text}</div>
+                  <div className="pjp-bubble">
+                    <TextWithImages projectId={project.id} text={b.text} />
+                  </div>
                 </div>
               );
             case 'session.message':
@@ -545,11 +552,13 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
         )}
       </div>
       <div className="pjp-composer">
+        <ImageThumbs images={images} />
         <textarea
           rows={1}
           value={text}
           placeholder="Steer this thread…"
           onChange={(e) => setText(e.target.value)}
+          {...images.handlers}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !matchMedia('(pointer: coarse)').matches) {
               e.preventDefault();
@@ -558,11 +567,12 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
           }}
         />
         <div className="pjp-composer-foot">
+          <AttachImageButton images={images} />
           <span className="muted small">{t.status === 'working' ? 'Delivered when its current step ends' : t.status === 'resolved' ? 'Sending reopens it' : ''}</span>
           <span className="spacer" />
           <ThreadModelMenu project={project} t={t} reload={reload} onError={onError} />
           <ProjectUsageRing project={project} context={t.context} currentThread={t.id} onOpenThread={openThread} onFullUsage={onFullUsage} />
-          <button className="pjp-send" disabled={!text.trim() || sending} onClick={send} aria-label="Send">
+          <button className="pjp-send" disabled={(!text.trim() && !images.pasted.length) || sending || images.uploading} onClick={send} aria-label="Send">
             ↵
           </button>
         </div>
