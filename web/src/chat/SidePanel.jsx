@@ -204,7 +204,7 @@ function DiffOptions({ opts, set, anyOpen, onToggleAll }) {
   );
 }
 
-function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide }) {
+function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCard = true }) {
   const [data, setData] = useState(null);
   const [open, setOpen] = useState({});
   const [loading, setLoading] = useState(false);
@@ -302,7 +302,7 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide }) {
           Claude's edits only{nMine ? ` · ${nMine}` : ''}
         </button>
       </div>
-      <PrCard sessionId={sessionId} refreshKey={refreshKey} onPrompt={onPrompt} busy={busy} />
+      {prCard && <PrCard sessionId={sessionId} refreshKey={refreshKey} onPrompt={onPrompt} busy={busy} />}
       {onPrompt && base === 'HEAD' && (
         <div className="git-actions">
           <Button size="sm" disabled={busy || !data.files.length} onClick={() => onPrompt('Commit the current changes with a clear commit message. Stage only the files that belong to this work.')}>
@@ -458,7 +458,7 @@ function readRatio(dir) {
  * stacked when the panel is narrow, side by side when it's wide; drag the divider to resize.
  * `terminal` is the chat's terminal view (or null) so it can live in a pane instead of the drawer.
  */
-export default function SidePanel({ sessionId, tab, files, titles = {}, onTab, onCloseFile, onClose, refreshKey, onOpenFile, onPrompt, busy, onError, wide, onWide, tasks = [], taskFocus, split, onSplit, terminal, onStartTerminal }) {
+export default function SidePanel({ sessionId, tab, files, titles = {}, onTab, onCloseFile, onClose, refreshKey, onOpenFile, onPrompt, busy, onError, wide, onWide, tasks = [], taskFocus, split, onSplit, terminal, onStartTerminal, prCard = true }) {
   const liveTasks = tasks.filter(isLive).length;
   // Normal and wide keep their own dragged widths.
   const resize = useResizable(wide ? 'panel-wide' : 'panel', { edge: 'left', min: 320, max: () => window.innerWidth - 420, label: 'Resize side panel' });
@@ -471,7 +471,7 @@ export default function SidePanel({ sessionId, tab, files, titles = {}, onTab, o
 
   const body = (t) =>
     t === 'changes' ? (
-      <Changes sessionId={sessionId} refreshKey={refreshKey} onOpenFile={onOpenFile} onPrompt={onPrompt} busy={busy} wide={wide && !split} />
+      <Changes sessionId={sessionId} refreshKey={refreshKey} onOpenFile={onOpenFile} onPrompt={onPrompt} busy={busy} wide={wide && !split} prCard={prCard} />
     ) : t === 'tasks' ? (
       <BackgroundTasks sessionId={sessionId} tasks={tasks} onError={onError} focus={taskFocus} />
     ) : t === 'browser' ? (

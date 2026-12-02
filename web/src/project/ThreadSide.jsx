@@ -70,6 +70,8 @@ export default function ThreadSide({ project, thread, ctl, sessions = [], onCrea
       onSplit={(split) => patch({ split })}
       terminal={shell && termShown ? <TerminalView key={shell.id} session={shell} onMenu={() => {}} onError={onError} onDeleted={dropTerminal} /> : null}
       onStartTerminal={cwd ? startTerminal : undefined}
+      // The thread's PR bar above its composer already shows the PR.
+      prCard={false}
     />
   );
 }
