@@ -209,7 +209,10 @@ export async function listBranches(cwd) {
     const short = r.replace(/^[^/]+\//, '');
     if (!heads.has(short)) (heads.add(short), branches.push(short));
   }
-  return { git: true, current, branches: branches.slice(0, 200) };
+  // The remote's default branch (origin/HEAD), which a new worktree starts from unless one is picked.
+  const head = (await git(cwd, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']).catch(() => '')).trim();
+  const defaultBranch = head ? head.replace(/^[^/]+\//, '') : '';
+  return { git: true, current, defaultBranch, branches: branches.slice(0, 200) };
 }
 
 const slugify = (name) => (name || 'chat').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30).replace(/^-+|-+$/g, '') || 'chat';

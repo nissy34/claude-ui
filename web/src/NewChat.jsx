@@ -45,6 +45,14 @@ const GearIcon = () => (
     <circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" strokeWidth="1.6" />
   </svg>
 );
+const BranchIcon = () => (
+  <svg className="pl-ico" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+    <circle cx="4.5" cy="3.5" r="1.5" fill="none" stroke="currentColor" strokeWidth="1.2" />
+    <circle cx="4.5" cy="12.5" r="1.5" fill="none" stroke="currentColor" strokeWidth="1.2" />
+    <circle cx="11.5" cy="5" r="1.5" fill="none" stroke="currentColor" strokeWidth="1.2" />
+    <path d="M4.5 5v6M11.5 6.5c0 2.5-3.5 2.5-6.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.2" />
+  </svg>
+);
 const StarIcon = ({ on }) => (
   <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
     <path d="m8 1.8 1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z" fill={on ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
@@ -69,6 +77,7 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
   const all = projects.projects || [];
   const [envs, setEnvs] = useState(null);
   const [favorites, setFavorites] = useState([]);
+  const [serverName, setServerName] = useState('');
   // Like Desktop: an environment chip (This server, or a named environment that brings its own
   // folders, variables, network access and setup script) and, on this server, a folder chip.
   const [envKey, setEnvKey] = useState(() => {
@@ -93,7 +102,7 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
 
   const loadEnvs = () =>
     api('/api/environments')
-      .then((r) => (setEnvs(r.environments), setFavorites(r.favorites || [])))
+      .then((r) => (setEnvs(r.environments), setFavorites(r.favorites || []), setServerName(r.serverName || '')))
       .catch(() => setEnvs([]));
   useEffect(() => {
     loadEnvs();
@@ -147,6 +156,22 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
   const mainGit = selEnv ? !!selEnv.folderInfo?.[0]?.git : !!selProject?.git;
   const envForcesWt = !!selEnv?.folders?.[0]?.worktree;
   const wtOn = mainGit && (worktree || envForcesWt);
+  // Where the worktree starts: '' is the remote's default branch (fetched first), or any branch.
+  const mainPath = selEnv ? selEnv.folders[0]?.path : selProject?.path;
+  const [branches, setBranches] = useState(null); // { current, defaultBranch, branches }
+  const [baseBranch, setBaseBranch] = useState('');
+  useEffect(() => {
+    setBranches(null);
+    setBaseBranch(selEnv?.folders?.[0]?.branch || '');
+    if (!mainGit || !mainPath) return;
+    let live = true;
+    api(`/api/git/branches?path=${encodeURIComponent(mainPath)}`)
+      .then((r) => live && setBranches(r))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [mainPath, mainGit]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const folderLabel = folder === NO_FOLDER ? 'No folder' : folderProject ? folderProject.name : 'No folder';
 
@@ -155,7 +180,7 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
     if (!prompt || busy || (sel.startsWith(ENV) && !envs)) return;
     setBusy(true);
     const target = sel === NO_FOLDER || (!selEnv && !selProject) ? { noFolder: true } : selEnv ? { envId: selEnv.id } : { cwd: sel };
-    const s = await onCreate({ ...target, kind: 'chat', worktree: mainGit && worktree, prompt });
+    const s = await onCreate({ ...target, kind: 'chat', worktree: mainGit && worktree, ...(wtOn && baseBranch ? { branch: baseBranch } : {}), prompt });
     setBusy(false);
     if (s) setText('');
   };
@@ -228,7 +253,7 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
             </div>
           </div>
           <div className="nc-bar">
-            <EnvChip envs={envs} envKey={envKey} onServer={pickServer} onPick={(id) => pick(ENV + id)} onEdit={(env) => setEditEnv({ env })} onNew={() => setEditEnv({})} onManage={onManageEnvs} />
+            <EnvChip envs={envs} envKey={envKey} serverName={serverName} onServer={pickServer} onPick={(id) => pick(ENV + id)} onEdit={(env) => setEditEnv({ env })} onNew={() => setEditEnv({})} onManage={onManageEnvs} />
             {!envKey && (
               <EnvPicker
                 label={folderLabel}
@@ -257,6 +282,25 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
             >
               Worktree
             </Checkbox>
+            {wtOn && (
+              <label className="np-chip nc-branch" title="The worktree's new branch starts from this branch, fetched from the remote first">
+                <BranchIcon />
+                <span className="ellipsis">from {baseBranch || branches?.defaultBranch || 'main branch'}</span>
+                <Chev dir="down" />
+                <select value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)} aria-label="Branch the worktree starts from">
+                  <option value="">{branches?.defaultBranch ? `${branches.defaultBranch} (default)` : 'Default branch'}</option>
+                  {baseBranch && !(branches?.branches || []).includes(baseBranch) && <option value={baseBranch}>{baseBranch}</option>}
+                  {(branches?.branches || [])
+                    .filter((b) => b !== branches?.defaultBranch)
+                    .map((b) => (
+                      <option key={b} value={b}>
+                        {b}
+                        {b === branches?.current ? ' (checked out)' : ''}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            )}
             <span className="spacer" />
             {historyDir && (
               <button type="button" className="link-btn nc-resume" onClick={() => onHistory(historyDir)}>
@@ -305,7 +349,7 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
 }
 
 /** The environment chip: This server, or one of the named environments, plus New and Manage. */
-function EnvChip({ envs, envKey, onServer, onPick, onEdit, onNew, onManage }) {
+function EnvChip({ envs, envKey, serverName, onServer, onPick, onEdit, onNew, onManage }) {
   const [open, setOpen] = useState(false);
   const root = useRef(null);
   const close = () => setOpen(false);
@@ -316,7 +360,7 @@ function EnvChip({ envs, envKey, onServer, onPick, onEdit, onNew, onManage }) {
     <div className="menu-wrap np" ref={root}>
       <button type="button" className={`np-chip ${open ? 'open' : ''}`} onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open} title="Environment: where and how Claude runs">
         {cur ? <EnvIcon /> : <LaptopIcon />}
-        <span className="ellipsis">{cur ? cur.name : envKey ? 'Environment' : 'This server'}</span>
+        <span className="ellipsis">{cur ? cur.name : envKey ? 'Environment' : serverName || 'This server'}</span>
         <Chev dir="down" />
       </button>
       {open && (
@@ -326,8 +370,8 @@ function EnvChip({ envs, envKey, onServer, onPick, onEdit, onNew, onManage }) {
               <button type="button" role="menuitemradio" aria-checked={!envKey} className="np-main" onClick={() => choose(onServer)} title="Any folder on this server, with your usual settings">
                 <LaptopIcon />
                 <span className="menu-label ellipsis">
-                  This server
-                  <span className="desc">Pick a folder next to it</span>
+                  {serverName || 'This server'}
+                  <span className="desc">{serverName ? 'This server: any folder on it, your usual settings' : 'Any folder on it, your usual settings'}</span>
                 </span>
                 {!envKey && <span className="check">✓</span>}
               </button>

@@ -776,7 +776,7 @@ app.post('/api/projects/clone', (req, res) => {
 });
 
 // ---------- environments ----------
-app.get('/api/environments', (req, res) => res.json({ environments: listEnvironments(), favorites: listFavorites(), sandbox: sandboxSupport() }));
+app.get('/api/environments', (req, res) => res.json({ environments: listEnvironments(), favorites: listFavorites(), sandbox: sandboxSupport(), serverName: config.serverName }));
 app.put(
   '/api/environments-favorites',
   wrap(async (req, res) => res.json({ favorites: setFavorite(req.body?.key, !!req.body?.on) }))
@@ -877,7 +877,9 @@ app.post(
     if (envId && !environment) throw new Error('That environment no longer exists');
     let folders;
     if (environment) {
-      folders = environment.folders.map((f, i) => ({ ...f, worktree: f.worktree || (i === 0 && !!worktree) }));
+      // The branch picked next to the Worktree checkbox is where the main folder's worktree starts.
+      const pickedBranch = worktree && typeof req.body?.branch === 'string' && req.body.branch ? req.body.branch : undefined;
+      folders = environment.folders.map((f, i) => ({ ...f, worktree: f.worktree || (i === 0 && !!worktree), ...(i === 0 && pickedBranch ? { branch: pickedBranch } : {}) }));
       noFolder = !folders.length;
     } else if (!noFolder) {
       folders = [{ path: resolveDir(cwd), worktree: !!worktree, branch: typeof req.body?.branch === 'string' && req.body.branch ? req.body.branch : undefined }];

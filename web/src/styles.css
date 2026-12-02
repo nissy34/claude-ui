@@ -1077,3 +1077,7 @@ body.pane-dragging iframe { pointer-events: none; }
 .envs-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .envs-name { font-size: var(--fs-base); }
 .envs-sub { font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* New chat: the branch a worktree starts from (a native select over the chip) */
+.nc-branch { position: relative; }
+.nc-branch select { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
