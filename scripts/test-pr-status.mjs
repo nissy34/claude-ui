@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 process.env.CW_GH_BIN = path.join(here, 'fake-gh.mjs');
 fs.chmodSync(process.env.CW_GH_BIN, 0o755);
-const { prStatus, prLinks, repoKey } = await import('../server/pr-status.js');
+const { prStatus, prTargets, prRefs, ownsPr, repoKey } = await import('../server/pr-status.js');
 
 let failures = 0;
 const check = (cond, msg, extra) => {
@@ -46,14 +46,49 @@ delete process.env.FAKE_GH_ENV_CHECK;
 // Chats that push to another branch (e.g. an existing PR's): the repository's PRs the chat linked to.
 check(repoKey('git@github-chf01.example.com:hyperscale/hyperscale-ui-streamer.git') === 'github-chf01.example.com/hyperscale/hyperscale-ui-streamer', 'scp-style Enterprise remote is parsed');
 const base = 'https://github-chf01.example.com/hyperscale/hyperscale-ui-streamer/pull/';
+const KEY = 'github-chf01.example.com/hyperscale/hyperscale-ui-streamer';
 const said = [`Watching ${base}1494`, `Merged ${base}1521, back on ${base}1494`, 'Unrelated https://github.com/other/repo/pull/9', `Opened ${base}1520`, `Old ${base}404`];
-check(JSON.stringify(prLinks(said, new Set(['github-chf01.example.com/hyperscale/hyperscale-ui-streamer'])).map((u) => +u.split('/').pop())) === '[404,1520,1494,1521]', 'links: this repository only, newest first, once each', prLinks(said, new Set(['github-chf01.example.com/hyperscale/hyperscale-ui-streamer'])));
-r = await mode('none', { texts: said });
-check(r.pr === null && JSON.stringify(r.linked.map((p) => p.number)) === '[1520,1494]' && r.linked[1].head === 'multisession', 'no PR on the branch: linked PRs are listed (a link gh cannot open is skipped, three at most)', r);
-r = await mode('branch', { texts: said });
+check(JSON.stringify(prTargets(said, new Set([KEY]), KEY).map((u) => +u.split('/').pop())) === '[404,1520,1494,1521]', 'links: this repository only, newest first, once each', prTargets(said, new Set([KEY]), KEY));
+check(JSON.stringify(prTargets(['#7', 'hyperscale/hyperscale-ui-streamer#8', 'other/repo#9', 'branch:feat'], new Set([KEY]), KEY)) === JSON.stringify(['branch:feat', `${base}8`, `${base}7`]), 'numbers become URLs on the matching remote; other repos are skipped');
+r = await mode('none', { refs: said });
+check(r.pr === null && JSON.stringify(r.linked.map((p) => p.number)) === '[1520,1494,1521]' && r.linked[1].head === 'multisession', 'no PR on the branch: owned PRs are listed (a link gh cannot open is skipped, three at most)', r);
+r = await mode('branch', { refs: said });
 check(r.pr?.number === 1520 && JSON.stringify(r.linked.map((p) => p.number)) === '[1494,1521]', "the branch's own PR is not listed twice", r);
 r = await mode('none');
-check(r.linked === undefined, 'no chat text: no linked lookup (sidebar sweep stays at one gh call)', r);
+check(r.linked === undefined, 'no refs: no linked lookup (sidebar sweep stays at one gh call)', r);
+r = await mode('none', { refs: ['branch:nope', 'branch:multisession', '#1494'] });
+check(JSON.stringify(r.linked.map((p) => p.number)) === '[1494]', 'a pushed branch resolves to its PR; one with no PR is skipped; each PR once', r);
+
+// Which PRs a chat owns: not every PR it read or mentioned (a PR body naming another PR, Claude explaining an old one).
+console.log('Owned PRs');
+let n = 0;
+const use = (name, input) => ({ k: 'block', block: { type: 'tool_use', id: `u${++n}`, name, input } });
+const res = (text, isError = false) => ({ k: 'tool_result', toolUseId: `u${n}`, text, isError });
+const said2 = (text) => ({ k: 'block', block: { type: 'text', text } });
+const events = [
+  { k: 'user', text: 'do the CRs', from: { role: 'project', name: 'Coordinator', kind: 'project' } },
+  { k: 'user', text: `Brief from the coordinator: see ${base}97`, from: { role: 'project', name: 'Project', kind: 'project' } },
+  use('Bash', { command: 'gh pr view 42 --repo hyperscale/uiscaler' }), res(`Closes ${base}1493\nSee also #1490`),
+  use('Bash', { command: `gh api repos/hyperscale/hyperscale-ui-streamer/pulls/1493` }), res(JSON.stringify({ html_url: `${base}1493` })),
+  use('mcp__github__get_pull_request', { owner: 'hyperscale', repo: 'hyperscale-ui-streamer', pull_number: 1492 }), res(`${base}1492`),
+  said2(`It isn't related. ${base}1493 was closed and replaced by ${base}1494.`),
+  use('mcp__hearthbot__post_message', { text: `FYI ${base}1491` }), res('ok'),
+  use('Bash', { command: 'gh pr create --title "Fix" --body "Replaces #1490"' }), res(`Creating pull request\n\n${base}1600\n`),
+  use('Bash', { command: 'gh pr checkout 1601' }), res('Switched to branch x'),
+  use('Bash', { command: 'gh pr merge 1602 --squash -R hyperscale/hyperscale-ui-streamer' }), res('Merged'),
+  use('Bash', { command: 'gh api repos/hyperscale/hyperscale-ui-streamer/pulls -f title=t -f head=h -f base=main' }), res(JSON.stringify({ number: 1603, body: `See ${base}1493`, html_url: `${base}1603` })),
+  use('Bash', { command: 'gh api -X PUT repos/hyperscale/hyperscale-ui-streamer/pulls/1604/merge' }), res('{}'),
+  use('mcp__github__create_pull_request', { owner: 'hyperscale', repo: 'hyperscale-ui-streamer', title: 't', body: `see ${base}1493` }), res(JSON.stringify({ title: 't', body: `see ${base}1493`, html_url: `${base}1605` })),
+  use('Bash', { command: 'git push origin HEAD:fix-pods' }), res('To github-chf01.example.com:hyperscale/hyperscale-ui-streamer.git\n   1234567..89abcde  HEAD -> fix-pods'),
+  use('Bash', { command: 'gh pr create --fill' }), res(`${base}1606`, true),
+  { k: 'user', text: `please look at ${base}1607` },
+  { k: 'user', text: `and ${base}1608`, from: { role: 'project', name: 'You (project)', kind: 'project' } },
+];
+const refs = prRefs(events);
+const owned = prTargets(refs, new Set([KEY]), KEY).map((u) => (u.startsWith('branch:') ? u : +u.split('/').pop()));
+check(JSON.stringify(owned) === JSON.stringify([1608, 1607, 'branch:fix-pods', 1605, 1604, 1603, 1602, 1601, 1600]), 'owned: created, checked out, merged, pushed, typed by the user; not read, mentioned or failed', owned);
+check(!owned.includes(1493) && !owned.includes(97), 'a PR named in a description, an API read or Claude\'s reply is not picked up (#1493), nor one in a coordinator brief');
+check(ownsPr(refs, { number: 9, head: 'fix-pods', url: `${base}9` }) && ownsPr(refs, { number: 1601, head: 'x', url: `${base}1601` }) && !ownsPr(refs, { number: 1493, head: 'hsdev-28307', url: `${base}1493` }), 'ownsPr: by pushed branch or number, not a mentioned PR');
 
 fs.rmSync(repo, { recursive: true, force: true });
 console.log(failures ? `\n${failures} failed` : '\nall passed');

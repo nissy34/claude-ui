@@ -21,7 +21,7 @@ import crypto from 'node:crypto';
 import { config } from './config.js';
 import { gatewayMode, failoverEngaged, oauthTokenMode } from './gateway.js';
 import { changedFiles, createWorktree, isGitRepo, removeWorktree, worktreeMerged } from './git.js';
-import { prStatus } from './pr-status.js';
+import { ownsPr, prStatus } from './pr-status.js';
 import { prOpts } from './pr-cache.js';
 import { rawUrl } from './artifacts.js';
 import { coordinatorPrompt, threadPrompt, instructionsBlock, memoryBlock } from './cproject-prompts.js';
@@ -2091,18 +2091,22 @@ export class ProjectEngine {
     if (!t || !s || !fs.existsSync(s.meta.cwd)) return;
     (this.prPolled ||= new Map()).set(sid, Date.now());
     // Also the newest PR the thread linked to, for threads that work on another branch (e.g. push to a PR's branch).
-    const r = await prStatus(s.meta.cwd, prOpts(s, { linked: true, maxLinked: 1 }));
+    const opts = prOpts(s, { linked: true, maxLinked: 1 });
+    const r = await prStatus(s.meta.cwd, opts);
     if (!r.available) {
       this.ghMissingUntil = Date.now() + 3600_000; // no gh, or not signed in: try again in an hour
       return;
     }
-    const own = r.pr && !(r.pr.head && t.branch && r.pr.head !== t.branch) ? r.pr : null; // not a PR for some other branch
+    // The folder's branch PR, unless the folder moved to some other branch the thread didn't take over (gh pr checkout, push).
+    const own = r.pr && (!r.pr.head || !t.branch || r.pr.head === t.branch || ownsPr(opts.refs, r.pr)) ? r.pr : null;
     const pr = own || r.linked?.[0] || null;
     if (!pr && !t.pr) return;
     if (!pr && r.error) return; // gh hiccup: keep the bar
     const before = t.pr;
     const slim = pr && { linked: !own || undefined, number: pr.number, url: pr.url, title: pr.title, state: pr.state, review: pr.review, autoMerge: pr.autoMerge, head: pr.head, additions: pr.additions, deletions: pr.deletions, summary: pr.summary, failing: pr.checks.filter((c) => c.state === 'fail').map((c) => c.name).slice(0, 10) };
     if (JSON.stringify(slim) === JSON.stringify(before)) return;
+    // A PR that was only mentioned (picked up before threads kept to the PRs they own): drop it quietly.
+    if (!slim && before?.linked) return void p.append({ type: 'pr.updated', thread: sid, body: { pr: null, summary: '', quiet: true, wake: false } });
     // Only the size or branch changed (a new push): update the PR bar without a chat row.
     const core = (x) => x && JSON.stringify({ ...x, head: 0, additions: 0, deletions: 0 });
     if (slim && before && core(slim) === core(before)) return void p.append({ type: 'pr.updated', thread: sid, body: { pr: slim, summary: '', quiet: true, wake: false } });

@@ -58,11 +58,11 @@ function shape(j) {
 }
 
 /**
- * The PR for the chat's branch. With `texts` (what the chat showed), also `linked`: this repository's
- * PRs the chat linked to, newest first, for chats that work on other branches (e.g. push to a PR's branch).
+ * The PR for the chat's branch. With `refs` (prRefs: the PRs the chat owns), also `linked`: those PRs,
+ * newest first, for chats that work on other branches (e.g. push to a PR's branch).
  * `env` is the chat environment's variables.
  */
-export async function prStatus(cwd, { env, texts, maxLinked = MAX_LINKED } = {}) {
+export async function prStatus(cwd, { env, refs, maxLinked = MAX_LINKED } = {}) {
   let pr = null;
   try {
     pr = shape(await view(cwd, null, env));
@@ -72,44 +72,118 @@ export async function prStatus(cwd, { env, texts, maxLinked = MAX_LINKED } = {})
     // Anything else but "no PR for this branch" is shown on the card rather than hidden.
     if (!/no pull requests? found|could not determine|not a git repository|no git remotes/i.test(e.message)) return { available: true, pr: null, error: e.message.split('\n')[0], linked: [] };
   }
-  const linked = texts ? await linkedPrs(cwd, texts, env, pr, maxLinked) : undefined;
+  const linked = refs ? await linkedPrs(cwd, refs, env, pr, maxLinked) : undefined;
   return { available: true, pr, ...(linked ? { linked } : {}) };
 }
 
 const PR_URL = /https?:\/\/([\w.-]+)(?::\d+)?\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/gi;
 const MAX_LINKED = 3;
 
-/** PR links in `texts` that point at one of this folder's remotes, newest first, each once. */
-export function prLinks(texts, repos) {
+/**
+ * The PRs a chat owns, from its refs (see prRefs), newest first, each once: PR links that point at
+ * one of this folder's remotes, `owner/repo#N` for one of them, and `#N` / `branch:<name>` (gh
+ * resolves those in the folder). `origin` is the folder's origin remote ("host/owner/repo").
+ */
+export function prTargets(refs, repos, origin) {
   const out = [];
-  for (const t of texts) {
-    if (typeof t !== 'string' || !t.includes('/pull/')) continue;
-    for (const m of t.matchAll(PR_URL)) {
-      if (repos.has(`${m[1]}/${m[2]}/${m[3]}`.toLowerCase())) out.push(`https://${m[1]}/${m[2]}/${m[3]}/pull/${m[4]}`);
-    }
+  for (const t of refs) {
+    if (typeof t !== 'string') continue;
+    let m;
+    if ((m = t.match(/^([\w.-]+)\/([\w.-]+)#(\d+)$/))) {
+      const key = [...repos].find((k) => k.endsWith(`/${m[1]}/${m[2]}`.toLowerCase()));
+      if (key) out.push(`https://${key.split('/')[0]}/${m[1]}/${m[2]}/pull/${m[3]}`);
+    } else if ((m = t.match(/^#(\d+)$/))) out.push(origin ? `https://${origin.split('/')[0]}/${origin.split('/').slice(1).join('/')}/pull/${m[1]}` : m[1]);
+    else if (t.startsWith('branch:')) out.push(t);
+    else for (const u of t.matchAll(PR_URL)) if (repos.has(`${u[1]}/${u[2]}/${u[3]}`.toLowerCase())) out.push(`https://${u[1]}/${u[2]}/${u[3]}/pull/${u[4]}`);
   }
   const seen = new Map();
   for (const u of out.reverse()) if (!seen.has(u.toLowerCase())) seen.set(u.toLowerCase(), u);
   return [...seen.values()];
 }
 
-async function linkedPrs(cwd, texts, env, branchPr, max = MAX_LINKED) {
-  const repos = new Set((await remoteUrls(cwd)).map(repoKey).filter(Boolean));
-  const urls = prLinks(texts, repos)
-    .filter((u) => !branchPr || u.toLowerCase() !== String(branchPr.url).toLowerCase())
-    .slice(0, max);
-  const prs = await Promise.all(urls.map((u) => view(cwd, u, env).then(shape, () => null)));
-  return prs.filter(Boolean);
+async function linkedPrs(cwd, refs, env, branchPr, max = MAX_LINKED) {
+  const keys = (await remoteUrls(cwd)).map(repoKey);
+  const repos = new Set(keys.filter(Boolean));
+  const origin = repoKey(await git(cwd, ['remote', 'get-url', 'origin'])) || keys.find(Boolean);
+  const same = (pr) => branchPr && String(pr.url).toLowerCase() === String(branchPr.url).toLowerCase();
+  const out = [];
+  // A pushed branch may have no PR: look a few further than `max`.
+  for (const t of prTargets(refs, repos, origin).slice(0, max + 3)) {
+    if (out.length >= max) break;
+    const pr = await view(cwd, t.startsWith('branch:') ? t.slice(7) : t, env).then(shape, () => null);
+    if (pr && !same(pr) && !out.some((x) => x.url === pr.url)) out.push(pr);
+  }
+  return out;
 }
 
-/** Text a chat showed (Claude's replies and tool output), newest last, for prLinks. */
-export function chatTexts(events = []) {
+// gh commands that make or take over a PR: its number, URL or branch is the chat's.
+const GH_PR = /\bgh\s+pr\s+(create|checkout|co|edit|ready|merge|reopen)\b([^\n;&|]*)/g;
+// gh api calls that open, update or merge a PR (not reads, not comments).
+const GH_API_PR = /\bgh\s+api\b([^\n;&|]*?)\b(?:repos\/)?([\w.-]+)\/([\w.-]+)\/pulls(?:\/(\d+)(\/merge|\/ccr\/(?:ready_for_review|auto_merge))?)?(?=[\s'"?]|$)([^\n;&|]*)/g;
+const MCP_PR = /(create|update|merge)_pull_request|create_pr\b/i;
+
+/** The PR URL a "create" result names: html_url in JSON, else a line that is only a PR URL (gh pr create). */
+function createdUrls(text) {
+  if (typeof text !== 'string') return [];
+  try {
+    const j = JSON.parse(text);
+    const u = j?.html_url || j?.url;
+    if (typeof u === 'string' && /\/pull\/\d+/.test(u)) return [u];
+  } catch {}
+  return text.split('\n').map((l) => l.trim()).filter((l) => /^https?:\/\/\S+\/pull\/\d+\/?$/.test(l));
+}
+
+/** Branches a `git push` result says it updated ("abc..def  HEAD -> name", "* [new branch]  a -> name"). */
+function pushedBranches(text) {
+  if (typeof text !== 'string' || !/^To /m.test(text)) return [];
+  return [...text.matchAll(/^\s*[ +*=!-]?\s*(?:\[new branch\]|[0-9a-f]{6,}(?:\.\.\.?)[0-9a-f]{6,}|\S+)\s+\S+\s+->\s+(\S+)/gm)]
+    .map((m) => m[1].replace(/^refs\/heads\//, ''))
+    .filter((b) => !b.startsWith('refs/') && !b.includes('*'));
+}
+
+/** `-R owner/repo` / `--repo owner/repo` in gh args. */
+const repoFlag = (args) => args.match(/(?:-R|--repo)[\s=]+(?:[\w.-]+\/)?([\w.-]+\/[\w.-]+)/)?.[1];
+
+/**
+ * The PRs a chat owns, newest last, for prTargets: ones it opened, checked out, pushed to, edited
+ * or merged, and links the user typed. Not every PR number or link it happened to read or mention
+ * (a PR description that names another PR, a search result, Claude explaining an old PR).
+ */
+export function prRefs(events = []) {
   const out = [];
+  const uses = new Map();
   for (const e of events.slice(-3000)) {
-    if (e.k === 'block' && e.block?.type === 'text') out.push(e.block.text);
-    else if (e.k === 'tool_result' && !e.isError) out.push(e.text);
-    // What Claude sent through tools, e.g. a thread's post or a PR it opened with an MCP tool.
-    else if (e.k === 'block' && e.block?.type === 'tool_use' && e.block.input) out.push(JSON.stringify(e.block.input));
+    if (e.k === 'user') {
+      // Typed by the user: a chat message, a Teams reply, or the user's own message in a project thread.
+      if (!e.from || e.from.kind === 'reply' || e.from.name === 'You (project)') out.push(e.text);
+    } else if (e.k === 'block' && e.block?.type === 'tool_use') {
+      const b = e.block;
+      uses.set(b.id, b);
+      const cmd = typeof b.input?.command === 'string' ? b.input.command : '';
+      for (const m of cmd.matchAll(GH_PR)) {
+        const target = m[2].trim().split(/\s+/).find((a, i, all) => a && !a.startsWith('-') && !/^(-R|--repo|-t|--title|-b|--body|-B|--base|-H|--head|-F|--body-file|-l|--label|-a|--assignee|-r|--reviewer|-m|--milestone|-p|--project)$/.test(all[i - 1] || ''));
+        if (!target) continue;
+        if (/^https?:\/\//.test(target)) out.push(target);
+        else if (/^#?\d+$/.test(target)) {
+          const repo = repoFlag(m[2]);
+          out.push(repo ? `${repo}#${target.replace('#', '')}` : `#${target.replace('#', '')}`);
+        } else if (m[1] === 'checkout' || m[1] === 'co') out.push(`branch:${target.replace(/^["']|["']$/g, '')}`);
+      }
+      for (const m of cmd.matchAll(GH_API_PR)) {
+        const write = /-X\s*(POST|PATCH|PUT)|--method[\s=]+(POST|PATCH|PUT)|\s-[fF]\s|--field|--raw-field|--input/i.test(m[1] + m[6]);
+        if (write && m[4]) out.push(`${m[2]}/${m[3]}#${m[4]}`);
+      }
+      if (MCP_PR.test(b.name || '')) {
+        const n = b.input?.pull_number ?? b.input?.pullNumber ?? b.input?.number;
+        if (n && b.input?.owner && b.input?.repo) out.push(`${b.input.owner}/${b.input.repo}#${n}`);
+      }
+    } else if (e.k === 'tool_result' && !e.isError) {
+      const b = uses.get(e.toolUseId);
+      if (!b) continue;
+      const cmd = typeof b.input?.command === 'string' ? b.input.command : '';
+      if (/\bgh\s+pr\s+create\b/.test(cmd) || /\bgh\s+api\b[^\n]*\/pulls(?=[\s'"?]|$)/.test(cmd) || MCP_PR.test(b.name || '')) out.push(...createdUrls(e.text));
+      if (/\bgit\b[^\n]*\bpush\b/.test(cmd)) out.push(...pushedBranches(e.text).map((x) => `branch:${x}`));
+    }
   }
   return out;
 }
@@ -134,4 +208,17 @@ const hostFlag = (host) => (host && host !== 'github.com' ? ` --hostname ${host}
 export async function mergeWhenReady(cwd, number, opts = {}) {
   await gh(cwd, ['pr', 'merge', String(number), '--auto', '--squash'], opts.env);
   return prStatus(cwd, opts);
+}
+
+/** Whether `refs` (prRefs) name `pr`: its URL, number or branch. */
+export function ownsPr(refs, pr) {
+  if (!pr) return false;
+  const url = String(pr.url || '').toLowerCase();
+  return refs.some((t) => {
+    if (typeof t !== 'string') return false;
+    if (t === `branch:${pr.head}` || t === `#${pr.number}`) return true;
+    const m = t.match(/^([\w.-]+\/[\w.-]+)#(\d+)$/);
+    if (m) return +m[2] === pr.number && url.includes(`/${m[1].toLowerCase()}/pull/`);
+    return [...t.matchAll(PR_URL)].some((u) => u[0].toLowerCase() === url);
+  });
 }
