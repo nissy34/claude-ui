@@ -62,11 +62,22 @@ const TOOLS = [
       required: ['text'],
     },
   },
+  {
+    name: 'follow_in_teams',
+    description:
+      "Follow this chat in Microsoft Teams (through the user's Teams bridge), or stop. While followed, your results (in a project thread: your replies to the user; in a project chat: the coordinator's posts) are also posted to this chat's own thread in the user's Teams channel, even while they use the web UI, and their replies there come back here. " +
+      'Use it only when the user asks, in any words: "keep me posted in Teams", "update me on my phone", "follow this in Teams" (on), or "stop updating me in Teams" (on: false). It is the same as the user typing /teams or /teams off. You need no Teams MCP for this.',
+    inputSchema: {
+      type: 'object',
+      properties: { on: { type: 'boolean', description: 'true (default) to follow, false to stop.' } },
+    },
+  },
 ];
 
 serve('ui', TOOLS, (name, a = {}) => {
   if (name === 'publish_artifact') return call('POST', '/internal/artifacts/publish', a);
   if (name === 'notify_user') return call('POST', '/internal/notify', a);
+  if (name === 'follow_in_teams') return call('POST', '/internal/teams-follow', a);
   if (name !== 'update_plan') throw new Error(`Unknown tool ${name}`);
   const steps = Array.isArray(a.steps) ? a.steps : [];
   if (!steps.length) throw new Error('steps is required: a list of {step, status}.');

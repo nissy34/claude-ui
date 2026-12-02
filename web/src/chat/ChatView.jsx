@@ -24,6 +24,7 @@ import { Button, IconButton, Menu, Modal, ModalHead, useDismiss } from '../ui/in
 import { promptDialog } from '../ui/dialogs.jsx';
 import { askWhy } from './askWhy.js';
 import { deleteChat } from './deleteChat.js';
+import { TEAMS_COMMAND, teamsCommand, followSession, ownCommand } from './teams.js';
 import { copyText } from '../ui/clipboard.js';
 import { useGatewayMode, useOAuthTokenMode } from '../Gateway.jsx';
 
@@ -664,10 +665,11 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
     const info = meta.commandInfo || [];
     const known = new Set(info.flatMap((c) => [c.name, ...(c.aliases || [])]));
     const list = [...info, ...(meta.commands || []).filter((n) => !known.has(n)).map((name) => ({ name }))].filter((c) => c.name !== 'btw');
-    // Handled here: /btw opens the side chat, /why the "Ask about this chat" helper.
-    // Namespaced like a plugin command, so it never hides a /why of the user's own.
+    // Handled here: /btw opens the side chat, /why the "Ask about this chat" helper, /teams follows
+    // this chat in Teams. Namespaced like a plugin command, so it never hides a /why of the user's own.
     const why = meta.diagnose || meta.assistant ? [] : [{ name: 'claude-ui:why', description: "Ask why something here didn't work as expected, in a read-only helper chat that sees claude-ui's code, logs and this chat", argumentHint: '<what went wrong>' }];
-    return [{ name: 'btw', description: 'Ask a side question without adding it to the conversation (Ctrl/⌘ ;)', argumentHint: '<question>' }, ...why, ...list];
+    const teams = meta.diagnose || meta.assistant ? [] : [{ ...TEAMS_COMMAND, name: ownCommand(meta, 'teams') ? 'claude-ui:teams' : 'teams' }];
+    return [{ name: 'btw', description: 'Ask a side question without adding it to the conversation (Ctrl/⌘ ;)', argumentHint: '<question>' }, ...why, ...teams, ...list];
   }, [meta.commandInfo, meta.commands, meta.diagnose, meta.assistant]);
   const chatList = useMemo(() => sessions.filter((x) => x.kind === 'chat'), [sessions]);
   const mentionable = useMemo(() => sessions.filter((x) => x.kind === 'chat' && x.id !== session.id && !x.archived).sort((a, b) => b.lastActivity - a.lastActivity), [sessions, session.id]);
@@ -704,10 +706,15 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
       return true;
     }
     // /claude-ui:why always; plain /why too unless the chat has a /why command of its own.
-    const ownWhy = (meta.commands || []).includes('why') || (meta.commandInfo || []).some((c) => c.name === 'why');
+    const ownWhy = ownCommand(meta, 'why');
     const why = !meta.diagnose && !meta.assistant && (ownWhy ? /^\/claude-ui:why(?:\s+([\s\S]*))?$/ : /^\/(?:claude-ui:)?why(?:\s+([\s\S]*))?$/).exec((text || '').trim());
     if (why && !images?.length) {
       whyChat(why[1] || '');
+      return true;
+    }
+    const teams = !meta.diagnose && !meta.assistant ? teamsCommand(text, ownCommand(meta, 'teams')) : null;
+    if (teams !== null && !images?.length) {
+      followInTeams(teams);
       return true;
     }
     // A pasted localhost sign-in address goes to the waiting MCP sign-in, not to Claude.
@@ -719,6 +726,12 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
     setStick(true);
     return send({ t: 'send', text, images, refs });
   };
+
+  // /teams, /teams off and the ⋯ menu: the server says so in the chat (a notice row).
+  const followInTeams = (on) =>
+    followSession(session.id, on)
+      .then((r) => setMeta((m) => ({ ...m, teamsFollow: r.following, teamsOff: !r.following, teamsUrl: r.url || m.teamsUrl })))
+      .catch(onError);
 
   const signIn = (name) => startSignIn(session.id, name, onError);
   const refreshMcp = () => api(`/api/sessions/${session.id}/mcp/status`, { method: 'POST', body: { start: !(meta.mcpServers || []).length } }).catch(() => {});
@@ -952,6 +965,10 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
                     <button onClick={() => (setMenu(false), fork())}>Fork chat</button>
                     {!meta.diagnose && !meta.assistant && <button onClick={() => (setMenu(false), whyChat())}>Ask why something went wrong…</button>}
                     {onMoveToProject && <button onClick={() => (setMenu(false), onMoveToProject())}>Move into a project…</button>}
+                    {!meta.assistant && <button onClick={() => (setMenu(false), followInTeams(!meta.teamsFollow))}>{meta.teamsFollow ? 'Stop following in Teams' : 'Follow in Teams'}</button>}
+                    {meta.teamsFollow && meta.teamsUrl && (
+                      <button onClick={() => (setMenu(false), window.open(meta.teamsUrl, '_blank', 'noopener'))}>Open its Teams thread ↗</button>
+                    )}
                     <button onClick={() => (setMenu(false), exportChat())}>Export as Markdown</button>
                     <button onClick={() => (setMenu(false), toggleVerbose())}>
                       {verbose ? 'Normal view' : 'Verbose view'} <kbd>Ctrl O</kbd>

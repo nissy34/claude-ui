@@ -17,6 +17,7 @@ import ModelMenu from '../chat/ModelMenu.jsx';
 import QuoteReply, { QuoteMark } from '../chat/QuoteReply.jsx';
 import { withQuote } from '../chat/quote.js';
 import { parseSlash, useSlashMenu } from '../chat/SlashMenu.jsx';
+import { TEAMS_COMMAND, teamsCommand } from '../chat/teams.js';
 import './project.css';
 
 export default function ProjectView({ projectId, tab: initialTab, thread: initialThread, onSelect, onCreate, onMenu, onError, onDeleted, projects, sessions }) {
@@ -244,6 +245,12 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
       if (s) onSelect(s.id, s);
       return true;
     }
+    const teams = teamsCommand(v, commands.some((x) => x.name === 'teams' && !x.local));
+    if (teams !== null) {
+      await api(`/api/cprojects/${project.id}/teams`, { method: 'POST', body: { on: teams } });
+      reload();
+      return true;
+    }
     if (c.name === 'model' && c.args && !/\s/.test(c.args)) {
       await api(`/api/cprojects/${project.id}`, { method: 'PATCH', body: { models: { coordinator: { model: c.args === 'default' ? '' : c.args } } } });
       reload();
@@ -407,6 +414,7 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
 const COORDINATOR_LOCAL_COMMANDS = [
   { name: 'claude-ui:why', description: "Ask why something in this project didn't work as expected, in a read-only helper chat that sees claude-ui's code, logs and the coordinator's history", argumentHint: '<what went wrong>', local: true },
   { name: 'model', description: "Switch the coordinator's model (threads keep theirs)", argumentHint: '<model>', local: true },
+  { ...TEAMS_COMMAND, description: "Follow the project chat in Teams: the coordinator's posts go to the project's Teams thread (/teams off stops)", local: true },
 ];
 const HANDED_NOTE = 'Claude hands this to a thread, which runs it.';
 
@@ -421,7 +429,11 @@ function useCoordinatorCommands(projectId, threadCount) {
       stop = true;
     };
   }, [projectId, threadCount]);
-  return useMemo(() => [...COORDINATOR_LOCAL_COMMANDS, ...list.filter((c) => !COORDINATOR_LOCAL_COMMANDS.some((l) => l.name === c.name)).map((c) => ({ ...c, note: HANDED_NOTE }))], [list]);
+  return useMemo(() => {
+    // A /teams skill of the user's own wins; ours is then /claude-ui:teams (as in a chat).
+    const local = list.some((c) => c.name === 'teams') ? COORDINATOR_LOCAL_COMMANDS.map((l) => (l.name === 'teams' ? { ...l, name: 'claude-ui:teams' } : l)) : COORDINATOR_LOCAL_COMMANDS;
+    return [...local, ...list.filter((c) => !local.some((l) => l.name === c.name)).map((c) => ({ ...c, note: HANDED_NOTE }))];
+  }, [list]);
 }
 
 const STARTERS = [
@@ -766,6 +778,7 @@ export function ProjectList({ projects, activeId, onOpen, onNew, onError, onDele
     if (a === 'window') window.open(`${location.pathname}#p=${p.id}`, '_blank', 'noopener');
     else if (a === 'pin') patch(p, { pinned: !p.pinned });
     else if (a === 'unread') patch(p, { unread: true });
+    else if (a === 'teams') api(`/api/cprojects/${p.id}/teams`, { method: 'POST', body: { on: !p.teams } }).catch(onError);
     else if (a === 'rename') {
       const name = await promptDialog('Rename project', p.name);
       if (name?.trim()) patch(p, { name: name.trim() });
@@ -831,6 +844,7 @@ export function ProjectList({ projects, activeId, onOpen, onNew, onError, onDele
                 <button onClick={() => act(p, 'rename')}>
                   Rename <kbd>R</kbd>
                 </button>
+                <button onClick={() => act(p, 'teams')}>{p.teams ? 'Stop following in Teams' : 'Follow in Teams'}</button>
                 <div className="sep" />
                 <button onClick={() => act(p, 'settings')}>
                   Settings <kbd>S</kbd>

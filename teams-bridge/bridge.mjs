@@ -332,6 +332,9 @@ async function done(key) {
 
 /** The project or chat a request or update is about. */
 function targetOf(x) {
+  // A project thread you follow in Teams has a thread of its own.
+  const own = x.session?.teams || x.teams;
+  if (own?.id) return { type: 'chat', id: own.id, name: own.name };
   const p = x.session?.project || x.project;
   if (p?.id) return { type: 'project', id: p.id, name: p.name };
   if (x.session?.id) return { type: 'chat', id: x.session.id, name: x.session.name };
@@ -409,7 +412,7 @@ async function onEvent(ev) {
   if (ev.type === 'assistant' || ev.type === 'post' || ev.type === 'turn') await done(key);
   if (ev.type === 'assistant') return post(`${TAG} ${md(ev.text)}${takeLinks()}`, { kind: 'assistant' });
   if (chan && ev.type === 'turn') return reportChannelTurn(ev, asked);
-  if (ev.type === 'notify' || ((ev.type === 'post' || ev.type === 'turn') && (away() || (chan && asked)))) {
+  if (ev.type === 'notify' || ((ev.type === 'post' || ev.type === 'turn') && ((chan && asked) || (!ev.off && (away() || ev.follow))))) {
     const target = ev.type === 'post' ? { type: 'project', id: ev.project.id, name: ev.project.name } : { type: 'chat', id: ev.session.id, name: ev.session.name };
     const meta = { kind: 'target', target, thread: chan ? targetOf(ev) || target : undefined };
     if (ev.type === 'turn') return reportTurn(ev, meta);
@@ -423,6 +426,7 @@ async function onEvent(ev) {
  * opens if needed, and its link goes under the Assistant's reply.
  */
 async function onThread(ev) {
+  if (ev.follow) return onFollow(ev);
   if (!chan) return;
   const root = await ensureRoot(ev.target, ev.status);
   if (ev.status) await setRootStatus(ev.target, ev.status);
@@ -435,6 +439,27 @@ async function onThread(ev) {
     st.links.push({ root, name: ev.target.name, type: ev.target.type });
     save();
   }
+}
+
+/**
+ * You followed a chat in Teams (/teams in Claude UI, or asked the Assistant or the chat to keep you
+ * posted), or stopped. Following opens its thread with a note that says so; its results then go
+ * there even while you use the web UI. Stopping says so in the thread, which stays.
+ */
+async function onFollow(ev) {
+  const t = ev.target;
+  if (ev.follow === 'off') {
+    if (chan && !st.topics[topicKey(t)]) return;
+    return post(`${TAG} 🔕 Stopped following <b>${esc(t.name)}</b>${ev.by === 'the Assistant' ? ' (through the Assistant)' : ''}. Replies here still reach it, and requests that need you still come here while you're away.`, { kind: 'note', thread: chan ? t : undefined });
+  }
+  if (chan) {
+    await ensureRoot(t, ev.status);
+    if (ev.status) await setRootStatus(t, ev.status);
+  }
+  const what = t.type === 'project' ? "The coordinator's posts" : 'Its results';
+  const id = await post(`${TAG} 🔔 Following <b>${esc(t.name)}</b>${ev.by === 'the Assistant' ? ' (through the Assistant)' : ''}. ${what} come here, even while you use the web UI. Reply here to write to it. Say "stop updating me" here, or /teams off in Claude UI, to stop.`, { kind: 'target', target: t, thread: chan ? t : undefined });
+  const url = chan ? threadUrl(st.topics[topicKey(t)]) : st.sent[id]?.url;
+  if (url) await ui('POST', '/api/bridge/act', { action: 'teams_url', ...(t.type === 'project' ? { project: t.id } : { chat: t.id }), url }).catch(() => {});
 }
 
 /** The thread links waiting to go under the Assistant's next reply. */
@@ -458,13 +483,16 @@ async function reportChannelTurn(ev, asked) {
   const text = (ev.text || '').trim();
   st.turns ||= {};
   const last = st.turns[target.id];
-  const shouldPost = (asked || (finished && away())) && !(ev.followUp && !text && !finished) && !(last && last.text === text && text && !asked);
+  // Followed: its results come even while you use the web UI (a project thread's every post is one).
+  // Stopped (/teams off): only answers to what you wrote here; the card still follows it.
+  const shouldPost = (asked || (!ev.off && finished && (away() || ev.follow))) && !(ev.followUp && !text && !finished) && !(last && last.text === text && text && !asked);
   if (shouldPost) {
     await post(postHtml(ev), { kind: 'target', target, thread: target }, postCard(ev, cfg));
     st.turns[target.id] = { text };
     save();
   } else if (!st.topics[topicKey(target)]) return;
-  await setRootStatus(target, finished ? { ...status, state: ev.isError ? 'error' : 'done', running: 0 } : status);
+  // A project thread's post can come mid-turn: its own status says whether it is still working.
+  await setRootStatus(target, finished && !ev.projectThread ? { ...status, state: ev.isError ? 'error' : 'done', running: 0 } : status);
 }
 
 /**

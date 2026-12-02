@@ -163,9 +163,13 @@ async function main() {
   const s4 = settingsOf(l4.argv);
   check(s4.sandbox.network.deniedDomains[0] === '*' && s4.permissions.deny.includes('WebFetch') && s4.permissions.deny.includes('WebSearch'), 'None: sandbox denies every domain, WebFetch and WebSearch denied', s4);
 
+  // Wait for the server to exit before removing its folder: it writes state on the way out, and
+  // removing the folder under it fails with ENOTEMPTY.
+  const exited = server.exitCode === null && server.signalCode === null ? new Promise((r) => server.once('exit', r)) : null;
   server.kill('SIGTERM');
+  await Promise.race([exited, new Promise((r) => setTimeout(r, 5000))]);
   console.log(`\n${passes} passed, ${failures} failed`);
-  if (!failures) fs.rmSync(tmp, { recursive: true, force: true });
+  if (!failures) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   else console.log(`kept ${tmp}`);
   process.exit(failures ? 1 : 0);
 }

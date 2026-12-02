@@ -172,8 +172,57 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
       id: s.id,
       name: s.meta.name,
       ...(p ? { project: { id: p.id, name: p.settings.name }, thread: t ? t.title : p.coordinatorId === s.id ? 'coordinator' : null } : {}),
+      // A project thread you follow in Teams has a Teams thread of its own: its requests go there.
+      ...(t && s.meta.teamsFollow ? { teams: { id: s.id, name: teamsTarget(s).name } } : {}),
     };
   };
+
+  // ---------- following a chat in Teams (/teams, the ⋯ menu, follow_in_teams) ----------
+  /**
+   * Where a chat's updates go in Teams: the project's thread for a coordinator (the project chat),
+   * else a thread of the chat's own (a plain chat, or a project thread named "Project · title").
+   */
+  function teamsTarget(s) {
+    const p = engine?.projectOf(s);
+    if (p && p.coordinatorId === s.id) return { type: 'project', id: p.id, name: p.settings.name };
+    const t = p?.state.threads[s.id];
+    return { type: 'chat', id: s.id, name: t ? `${p.settings.name} · ${t.title}` : s.meta.name };
+  }
+
+  let lastPoll = 0; // the bridge last asked for events
+  /**
+   * Follow a chat in Teams, or stop. Following posts its results (a project chat: the coordinator's
+   * posts; a project thread: its replies to you) to its Teams thread even while you use the web UI.
+   * Stopping sticks: nothing turns it back on (asking the Assistant about the chat, a request that
+   * needs you) until you follow it again. Requests that need you still go to Teams while you are away.
+   */
+  function follow(s, on, by = 'you') {
+    if (!config.bridgeApi) throw new Error('The Teams bridge is turned off on this server (CW_BRIDGE_API=0).');
+    if (!s || s.meta.kind !== 'chat') throw new Error('Only chats can be followed in Teams.');
+    if (s.meta.assistant) throw new Error('The Assistant already answers you at the top of the Teams channel.');
+    const target = teamsTarget(s);
+    const plain = !s.meta.cproject;
+    s.meta.teamsFollow = !!on;
+    if (on) delete s.meta.teamsOff;
+    else s.meta.teamsOff = true;
+    if (plain) s.meta.teamsThread = !!on;
+    store.save();
+    s.broadcastState?.(); // open chat views see the new state in their ⋯ menu
+    store.changed?.();
+    if (engine?.projectOf(s)) engine.changed(engine.projectOf(s));
+    push({ type: 'thread', target, follow: on ? 'on' : 'off', by, ...(plain ? { status: chatStatus(s) } : {}) });
+    const connected = Date.now() - lastPoll < 120_000;
+    const p = engine?.projectOf(s);
+    const title = p?.state.threads[s.id]?.title;
+    const who = target.type === 'project' ? 'the project chat' : title ? `"${title}"` : 'this chat';
+    const what = target.type === 'project' ? "The coordinator's posts" : title ? 'Its replies to you' : 'Its results';
+    const text = on
+      ? `Following ${who} in Teams${by === 'the Assistant' ? ' (through the Assistant)' : ''}. ${what} now go to ${target.type === 'project' ? "the project's" : 'its own'} thread in Teams, even while you use the web UI, and you can reply there. /teams off stops it.${connected ? '' : " The Teams bridge isn't connected right now: updates start once it is."}`
+      : `Stopped following ${who} in Teams. Requests that need you still reach Teams while you are away. /teams turns it back on.`;
+    // In a project the page shows project events, not the chat's own transcript.
+    if (p) p.append({ type: 'notice', ...(title ? { thread: s.id } : {}), body: { text } });
+    return { ok: true, following: !!on, target, connected, text, url: s.meta.teamsUrl || null };
+  }
 
   function permItem(s, p) {
     const base = { id: `perm:${s.id}:${p.reqId}`, session: sessionInfo(s), ts: p.ts };
@@ -288,6 +337,7 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
       kind: 'decision',
       project: { id: p.id, name: p.settings.name },
       thread: d.thread ? p.state.threads[d.thread]?.title || null : 'coordinator',
+      ...(d.thread && store.get(d.thread)?.meta.teamsFollow ? { teams: { id: d.thread, name: teamsTarget(store.get(d.thread)).name } } : {}),
       ts: d.ts,
       question: d.question,
       options: d.options.map((o) => ({ label: o.label, consequence: o.consequence || '' })),
@@ -358,13 +408,14 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
       case 'result':
         // Turn updates only for chats the bridge started, wrote to, or gave a Teams thread; projects
         // report through their coordinator.
-        if ((s.meta.bridge || s.meta.teamsThread) && !s.meta.cproject) {
+        // After /teams off (teamsOff) the bridge still gets it: for the status card, and for an answer you asked for there.
+        if ((s.meta.bridge || s.meta.teamsThread || s.meta.teamsOff) && !s.meta.cproject) {
           // Only this turn's words: a turn started by a background task's notice has no user message
           // before it, so the whole reply since your message would repeat the earlier report.
           const { text, followUp } = turnReply(s);
           const running = (s.tasksSummary?.() || []).filter((t) => t.status === 'running').length;
           // followUp with no text: nothing new to say, but the bridge can still mark the last report finished.
-          push({ type: 'turn', session: sessionInfo(s), via: s.meta.bridgeVia || null, isError: !!ev.isError, running, followUp, text: clip(ev.isError ? ev.text || 'The turn failed.' : text.trim(), 3000), status: { ...chatStatus(s), ...(ev.isError ? { state: 'error', line: oneLine(ev.text || 'Stopped with an error') } : {}) } });
+          push({ type: 'turn', session: sessionInfo(s), via: s.meta.bridgeVia || null, ...(s.meta.teamsFollow ? { follow: true } : {}), ...(s.meta.teamsOff ? { off: true } : {}), isError: !!ev.isError, running, followUp, text: clip(ev.isError ? ev.text || 'The turn failed.' : text.trim(), 3000), status: { ...chatStatus(s), ...(ev.isError ? { state: 'error', line: oneLine(ev.text || 'Stopped with an error') } : {}) } });
         }
         // The Assistant answers in Teams when the message came from Teams.
         if (s.meta.assistant && s.meta.teamsReply) {
@@ -386,7 +437,17 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
       } else if (ev.type === 'decision.answered' || ev.type === 'decision.withdrawn') {
         push({ type: 'resolved', id: `decision:${p.id}:${ev.body.id}`, answer: ev.body.label || (ev.type === 'decision.withdrawn' ? 'withdrawn' : ''), by: ev.from?.via === 'bridge' || p.lastAnswerBy === 'bridge' ? 'bridge' : 'ui' });
       } else if (ev.type === 'chat.post') {
-        push({ type: 'post', project: { id: p.id, name: p.settings.name }, via: projectVia.get(p.id) || null, text: clip(ev.body.text, 3000) });
+        const c = store.get(p.coordinatorId);
+        push({ type: 'post', project: { id: p.id, name: p.settings.name }, via: projectVia.get(p.id) || null, ...(c?.meta.teamsFollow ? { follow: true } : {}), ...(c?.meta.teamsOff ? { off: true } : {}), text: clip(ev.body.text, 3000) });
+      } else if (ev.type === 'thread.post' && ev.thread && ev.body?.kind !== 'progress') {
+        // A project thread you follow in Teams: its replies to you go to its own Teams thread. Once you
+        // stopped following it (off), only answers to what you wrote there are posted.
+        const s = store.get(ev.thread);
+        if (!s?.meta.teamsFollow && !s?.meta.teamsOff) return;
+        const text = String(ev.body.text || '').trim();
+        if (!text) return;
+        // projectThread: every post is a reply meant for you, while the card keeps its working/done state.
+        push({ type: 'turn', session: { id: s.id, name: teamsTarget(s).name }, projectThread: true, ...(s.meta.teamsFollow ? { follow: true } : { off: true }), isError: false, running: 0, followUp: false, text: clip(text, 3000), status: { state: s.turns > 0 && ev.body.kind !== 'result' ? 'working' : 'done', line: oneLine(text), running: 0 } });
       }
     });
   }
@@ -555,7 +616,7 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
         const before = chatStatus(s);
         const busy = s.isBusy?.() || false;
         if (a.via === 'assistant') {
-          s.meta.teamsThread = true;
+          if (!s.meta.teamsOff) s.meta.teamsThread = true;
           push({ type: 'thread', target: { type: 'chat', id: s.id, name: s.meta.name }, status: before, via: 'assistant', sent: true });
         }
         const r = s.deliver({ text: String(a.text || '') });
@@ -564,11 +625,25 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
       case 'link': {
         // The bridge opened a Teams thread for this chat: from now on its turns are reported there.
         const s = chatOf(a.chat);
-        if (!s.meta.cproject && !s.meta.teamsThread) {
+        // Not when you turned following off: then only what you ask there, and what needs you, goes to it.
+        if (!s.meta.cproject && !s.meta.teamsThread && !s.meta.teamsOff) {
           s.meta.teamsThread = true;
           store.save();
         }
-        return { ok: true, target: { type: 'chat', id: s.id, name: s.meta.name }, status: chatStatus(s) };
+        return { ok: true, target: { type: 'chat', id: s.id, name: teamsTarget(s).name }, status: chatStatus(s) };
+      }
+      case 'teams_url': {
+        // The bridge opened a followed chat's Teams thread: the web UI's ⋯ menu links to it.
+        const s = a.project ? store.get(project(a.project).coordinatorId) : chatOf(a.chat);
+        const url = String(a.url || '');
+        if (s && /^https:\/\//.test(url) && s.meta.teamsUrl !== url) {
+          s.meta.teamsUrl = url.slice(0, 2000);
+          store.save();
+          s.broadcastState?.();
+          store.changed?.();
+          if (engine?.projectOf(s)) engine.changed(engine.projectOf(s));
+        }
+        return { ok: true };
       }
       case 'stop': {
         const s = chatOf(a.chat);
@@ -681,15 +756,37 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
           return { ok: true, note: `The thread for project ${p.settings.name} is linked under your reply in Teams. Don't paste a link yourself.` };
         }
         const c = chatOf(a.chat);
+        if (c.meta.teamsFollow) {
+          push({ type: 'thread', target: teamsTarget(c), status: chatStatus(c), via: 'assistant' });
+          return { ok: true, status: chatStatus(c), note: "The chat's thread is linked under your reply in Teams. Don't paste a link yourself." };
+        }
         if (c.meta.cproject) {
           const p = engine.projectOf(c);
           push({ type: 'thread', target: { type: 'project', id: p.id, name: p.settings.name }, via: 'assistant' });
           return { ok: true, note: `That chat belongs to project ${p.settings.name}; its project thread is linked under your reply.` };
         }
-        c.meta.teamsThread = true;
+        if (!c.meta.teamsOff) c.meta.teamsThread = true;
         store.save();
         push({ type: 'thread', target: { type: 'chat', id: c.id, name: c.meta.name }, status: chatStatus(c), via: 'assistant' });
-        return { ok: true, status: chatStatus(c), note: "The chat's thread is linked under your reply in Teams. Don't paste a link yourself." };
+        return {
+          ok: true,
+          status: chatStatus(c),
+          note: c.meta.teamsOff
+            ? "The chat's thread is linked under your reply in Teams. The user turned off updates for this chat, so it won't post there on its own; if they ask to be kept posted, call follow_in_teams. Don't paste a link yourself."
+            : "The chat's thread is linked under your reply in Teams. Don't paste a link yourself.",
+        };
+      }
+      case 'follow_in_teams': {
+        const on = a.on !== false;
+        if (a.project) {
+          const p = project(a.project);
+          const r = follow(store.get(p.coordinatorId), on, 'the Assistant');
+          if (on) push({ type: 'thread', target: r.target, via: 'assistant' });
+          return { ...r, note: on ? "Following. The project's thread is linked under your reply; don't paste a link yourself." : "Stopped. The project's thread stays, and replies there still reach the coordinator." };
+        }
+        const r = follow(chatOf(a.chat), on, 'the Assistant');
+        if (on) push({ type: 'thread', target: r.target, via: 'assistant' });
+        return { ...r, note: on ? "Following. Its thread is linked under your reply; don't paste a link yourself." : 'Stopped. Its thread stays, and replies there still reach it.' };
       }
       default:
         throw new Error(`Unknown tool ${name}`);
@@ -709,9 +806,11 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
     });
     app.get('/api/bridge/attention', (req, res) => res.json({ seq, items: list(), lastSeen }));
     app.get('/api/bridge/events', (req, res) => {
+      lastPoll = Date.now();
       const after = Number(req.query.after) || 0;
       const wait = Math.min(Math.max(Number(req.query.wait) || 0, 0), 50) * 1000;
       const send = () => {
+        lastPoll = Date.now();
         // A restart resets seq: a bridge asking for events after a higher seq gets everything.
         const from = after > seq ? 0 : after;
         res.json({ seq, lastSeen, events: ring.filter((e) => e.seq > from) });
@@ -801,6 +900,7 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
     },
     assistant,
     assistantTool,
+    follow,
     /** A chat was archived or deleted: its Teams thread goes away. */
     archived(s) {
       if (s?.meta?.kind !== 'chat') return;
