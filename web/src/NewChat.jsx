@@ -125,7 +125,7 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
   useEffect(() => {
     if (!envs || !projects.root) return;
     if (envKey && !envs.some((e) => e.id === envKey)) setEnvKey('');
-    if (folder !== NO_FOLDER && !folderProject) setFolder(NO_FOLDER);
+    if (folder !== NO_FOLDER && !folderProject && folder !== preset?.folder) setFolder(NO_FOLDER);
   }, [envs, projects.root]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // key: "env:<id>" picks an environment; a folder path or NO_FOLDER picks a folder on this server.
@@ -173,13 +173,14 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
     };
   }, [mainPath, mainGit]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const folderLabel = folder === NO_FOLDER ? 'No folder' : folderProject ? folderProject.name : 'No folder';
+  const folderLabel = folder === NO_FOLDER ? 'No folder' : folderProject ? folderProject.name : folder.split(/[\\/]/).filter(Boolean).pop() || folder;
 
   const send = async () => {
     const prompt = text.trim();
     if (!prompt || busy || (sel.startsWith(ENV) && !envs)) return;
     setBusy(true);
-    const target = sel === NO_FOLDER || (!selEnv && !selProject) ? { noFolder: true } : selEnv ? { envId: selEnv.id } : { cwd: sel };
+    // A folder from the sidebar's + can be outside the projects list; it still starts there.
+    const target = selEnv ? { envId: selEnv.id } : sel === NO_FOLDER || sel.startsWith(ENV) ? { noFolder: true } : { cwd: sel };
     const s = await onCreate({ ...target, kind: 'chat', worktree: mainGit && worktree, ...(wtOn && baseBranch ? { branch: baseBranch } : {}), prompt });
     setBusy(false);
     if (s) setText('');

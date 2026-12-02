@@ -19,7 +19,7 @@ export async function prepareWorkspace(folders, name) {
       }
       const git = (f.worktree || f.branch) && (await isGitRepo(f.path));
       if (f.worktree && git) {
-        const wt = await createWorktree(f.path, name, { base: f.branch || undefined });
+        const wt = await createWorktree(f.path, name, { base: f.branch || undefined, fresh: true });
         made.push(wt);
         dirs.push(wt.path);
       } else {

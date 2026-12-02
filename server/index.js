@@ -888,8 +888,11 @@ app.post(
     let folders;
     if (environment) {
       // The branch picked next to the Worktree checkbox is where the main folder's worktree starts.
-      const pickedBranch = worktree && typeof req.body?.branch === 'string' && req.body.branch ? req.body.branch : undefined;
-      folders = environment.folders.map((f, i) => ({ ...f, worktree: f.worktree || (i === 0 && !!worktree), ...(i === 0 && pickedBranch ? { branch: pickedBranch } : {}) }));
+      const pickedBranch = typeof req.body?.branch === 'string' && req.body.branch ? req.body.branch : undefined;
+      folders = environment.folders.map((f, i) => {
+        const wt = f.worktree || (i === 0 && !!worktree);
+        return { ...f, worktree: wt, ...(i === 0 && wt && pickedBranch ? { branch: pickedBranch } : {}) };
+      });
       noFolder = !folders.length;
     } else if (!noFolder) {
       folders = [{ path: resolveDir(cwd), worktree: !!worktree, branch: typeof req.body?.branch === 'string' && req.body.branch ? req.body.branch : undefined }];
@@ -909,7 +912,7 @@ app.post(
     if (wt) s.meta.worktree = wt;
     if (ws?.worktrees.length) s.meta.worktrees = ws.worktrees;
     // Say where each new worktree started, and if the fetch before it failed (offline, signed out).
-    if (s.meta.kind === 'chat') for (const w of ws?.worktrees || []) s.record({ k: w.fetchError ? 'error' : 'notice', text: worktreeNote(w) });
+    if (s.meta.kind === 'chat') for (const w of ws?.worktrees || []) s.record({ k: w.fetchError || w.unpushed ? 'error' : 'notice', text: worktreeNote(w) });
     if (environment) {
       s.meta.envId = environment.id;
       s.meta.envName = environment.name;
@@ -917,7 +920,7 @@ app.post(
     }
     if (parentId && store.get(parentId)) s.meta.parentId = parentId;
     // An environment's setup script runs in the chat's folder first; messages wait in the queue.
-    if (environment?.setupScript?.trim() && s.meta.kind === 'chat' && !resume) runEnvSetup(s, environment);
+    if (environment?.setupScript?.trim() && s.meta.kind === 'chat' && !resume && !noFolder) runEnvSetup(s, environment);
     // The first message, typed in the New chat composer.
     if (typeof prompt === 'string' && prompt.trim() && s.meta.kind === 'chat') {
       s.submit({ text: prompt });
@@ -930,22 +933,30 @@ app.post(
 function worktreeNote(w) {
   const where = `Worktree ${w.branch} in ${path.basename(w.repo)}, from ${w.from || 'the current commit'}`;
   if (w.fetchError) return `${where}. Couldn't fetch the latest from the remote first, so it may be behind: ${w.fetchError}`;
-  return w.fetched ? `${where} (fetched just now)` : where;
+  const note = w.fetched ? `${where} (fetched just now)` : where;
+  return w.unpushed ? `${note}. Your local ${w.unpushed.branch} has ${w.unpushed.count} commit${w.unpushed.count > 1 ? 's' : ''} that aren't on the remote, so they aren't in this worktree.` : note;
 }
 
 /** Runs an environment's setup script for a new chat; the chat holds its messages until it ends. */
 function runEnvSetup(s, environment) {
   s.settingUp = true;
+  s.meta.setupPending = true; // a restart mid-script tells the chat (sessions.js)
   s.record({ k: 'notice', text: `Running the setup script of ${environment.name}…` });
   const logFile = path.join(config.dataDir, 'setup-logs', `${s.id}.log`);
-  runSetup({ script: environment.setupScript, cwd: s.meta.cwd, env: { ...environment.env }, logFile })
+  Promise.resolve()
+    .then(() => runSetup({ script: environment.setupScript, cwd: s.meta.cwd, env: { ...environment.env }, logFile }))
     .then((r) => {
       s.meta.setup = { code: r.code, ms: r.ms, tail: r.tail, log: r.log, timedOut: r.timedOut, at: Date.now() };
       if (r.code === 0) s.record({ k: 'notice', text: setupSummary(r) });
       else s.record({ k: 'error', text: `${setupSummary(r)}. Claude starts anyway and is told. Last lines:\n${r.tail}` });
     })
+    .catch((e) => {
+      s.meta.setup = { code: -1, ms: 0, tail: e.message, log: logFile, at: Date.now() };
+      s.record({ k: 'error', text: `The setup script could not start: ${e.message}` });
+    })
     .finally(() => {
       s.settingUp = false;
+      delete s.meta.setupPending;
       store.save();
       s.flushInbox();
       s.broadcastState();

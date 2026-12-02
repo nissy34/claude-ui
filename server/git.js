@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process';
 function git(cwd, args, { maxBuffer = 20 << 20, env, timeout } = {}) {
   return new Promise((resolve, reject) => {
     execFile('git', args, { cwd, maxBuffer, windowsHide: true, ...(env ? { env } : {}), ...(timeout ? { timeout, killSignal: 'SIGKILL' } : {}) }, (err, stdout, stderr) => {
-      if (err?.killed) return reject(new Error(`git ${args[0]} took longer than ${Math.round(timeout / 1000)}s`));
+      if (timeout && err?.killed) return reject(new Error(`git ${args[0]} took longer than ${Math.round(timeout / 1000)}s`));
       if (err) return reject(new Error((stderr || err.message).trim()));
       resolve(stdout);
     });
@@ -222,6 +222,15 @@ const slugify = (name) => (name || 'chat').toLowerCase().replace(/[^a-z0-9]+/g, 
  * base: branch to start from (a local branch, or one only on a remote); default is the checked-out commit.
  * Returns { path, branch, repo, base (commit it started at), from (base branch name) }.
  */
+/** Where a worktree starts without fetching: `base` (local, else a remote copy) or HEAD. */
+async function plainStart(top, base) {
+  if (!base) return { start: 'HEAD' };
+  if (await revParse(top, `refs/heads/${base}`)) return { start: base, from: base };
+  const remoteRef = (await git(top, ['for-each-ref', '--format=%(refname:short)', `refs/remotes/*/${base}`]).catch(() => '')).split('\n').filter(Boolean)[0];
+  if (!remoteRef) throw new Error(`No branch called ${base} in ${path.basename(top)}`);
+  return { start: remoteRef, from: remoteRef };
+}
+
 const FETCH_TIMEOUT_MS = Number(process.env.CW_FETCH_TIMEOUT_MS) || 30_000;
 // Never wait for a password or a host-key question: a fetch either works with the saved login or fails.
 const quietGitEnv = () => ({ ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || 'ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new' });
@@ -233,10 +242,10 @@ async function mainRemote(top) {
 }
 
 /** The remote's default branch as a ref ("origin/main"), from origin/HEAD, else asking the remote. */
-async function remoteDefault(top, remote) {
+async function remoteDefault(top, remote, online) {
   const head = async () => (await git(top, ['symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`]).catch(() => '')).trim();
   let ref = await head();
-  if (!ref) {
+  if (!ref && online) {
     await git(top, ['remote', 'set-head', remote, '--auto'], { env: quietGitEnv(), timeout: FETCH_TIMEOUT_MS }).catch(() => {});
     ref = await head();
   }
@@ -264,7 +273,7 @@ async function freshStart(top, base) {
   }
   let remoteRef = '';
   if (remote) {
-    if (!base) remoteRef = await remoteDefault(top, remote);
+    if (!base) remoteRef = await remoteDefault(top, remote, fetched);
     else if (await revParse(top, `refs/remotes/${remote}/${base}`)) remoteRef = `${remote}/${base}`;
   }
   const localName = base || (remoteRef ? remoteRef.slice(remote.length + 1) : '');
@@ -272,25 +281,32 @@ async function freshStart(top, base) {
   if (base && !local && !remoteRef) {
     const other = (await git(top, ['for-each-ref', '--format=%(refname:short)', `refs/remotes/*/${base}`]).catch(() => '')).split('\n').filter(Boolean)[0];
     if (!other) throw new Error(`No branch called ${base} in ${path.basename(top)}`);
-    return { start: other, from: other, fetched, fetchError };
+    return { start: other, from: other, fetched, fetchError, remote };
   }
   let start = remoteRef || local || 'HEAD';
+  let unpushed = 0;
   if (remoteRef && local) {
     const ahead = await git(top, ['merge-base', '--is-ancestor', remoteRef, local]).then(() => true, () => false);
     if (ahead) start = local;
+    // Diverged: start from the remote (the latest), but say the local branch has commits it lacks.
+    else unpushed = Number((await git(top, ['rev-list', '--count', `${remoteRef}..${local}`]).catch(() => '0')).trim()) || 0;
   }
-  return { start, from: start === 'HEAD' ? undefined : start, fetched, fetchError, remote };
+  return { start, from: start === 'HEAD' ? undefined : start, fetched, fetchError, remote, ...(unpushed ? { unpushed: { branch: local, count: unpushed } } : {}) };
 }
 
-export async function createWorktree(cwd, name, { base, at } = {}) {
+/**
+ * A git worktree on a new claude/<name> branch. Without `fresh` it starts from `base` or the
+ * checked-out commit (a child chat continues its parent's work); with `fresh` (New chat, project
+ * threads) it fetches first and starts from the latest remote copy of `base` or the default branch.
+ */
+export async function createWorktree(cwd, name, { base, at, fresh: wantFresh } = {}) {
   if (!(await isGitRepo(cwd))) throw new Error('Worktrees need a git repository');
   const top = (await git(cwd, ['rev-parse', '--show-toplevel'])).trim();
   const id = `${slugify(name)}-${Date.now().toString(36)}`;
   const dir = at && !fs.existsSync(at) ? at : path.join(top, '.claude', 'worktrees', id); // at: reuse a removed worktree's folder
   const branch = `claude/${id}`;
   if (base?.startsWith('-')) throw new Error('Bad branch name');
-  // A recreated worktree (at) keeps its old start; a new one starts from the latest remote branch.
-  const fresh = at ? { start: base || 'HEAD' } : await freshStart(top, base);
+  const fresh = wantFresh && !at ? await freshStart(top, base) : await plainStart(top, base);
   const start = fresh.start;
   const baseSha = await revParse(top, `${start}^{commit}`);
   fs.mkdirSync(path.dirname(dir), { recursive: true });
@@ -310,7 +326,7 @@ export async function createWorktree(cwd, name, { base, at } = {}) {
   } catch {}
   const from = fresh.from || base || (await git(top, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => '')).trim() || undefined;
   const out = { path: fs.realpathSync(dir), branch, repo: top, base: baseSha, from };
-  if (fresh.remote) Object.assign(out, { fetched: !!fresh.fetched, ...(fresh.fetchError ? { fetchError: fresh.fetchError.slice(0, 300) } : {}) });
+  if (fresh.remote) Object.assign(out, { fetched: !!fresh.fetched, ...(fresh.fetchError ? { fetchError: fresh.fetchError.slice(0, 300) } : {}), ...(fresh.unpushed ? { unpushed: fresh.unpushed } : {}) });
   return out;
 }
 

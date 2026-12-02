@@ -2105,7 +2105,7 @@ export class ProjectEngine {
     const parent = sideOf ? this.store.get(sideOf) : null;
     if (parent && fs.existsSync(parent.meta.cwd)) cwd = parent.meta.cwd; // a side question looks at the parent's own worktree
     else if (cwd && p.settings.policy.worktrees && (await isGitRepo(cwd))) {
-      wt = await createWorktree(cwd, title);
+      wt = await createWorktree(cwd, title, { fresh: true });
       cwd = wt.path;
     }
     if (!cwd) {

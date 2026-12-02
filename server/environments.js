@@ -163,7 +163,9 @@ export function sessionExtras(meta) {
 /** The --settings part for a chat in an environment: its network access (see networkSettings). */
 export function envNetworkSettings(meta, hookUrl) {
   const e = getEnvironment(meta?.envId);
-  return e ? networkSettings(cleanNetwork(e.network), hookUrl) : null;
+  const net = e && cleanNetwork(e.network);
+  // Full leaves the chat as it was before environments had network access: WebFetch asks as usual.
+  return net && net.access !== 'full' ? networkSettings(net, hookUrl) : null;
 }
 
 /** PreToolUse hook for WebFetch in a chat whose environment is Limited or None. */

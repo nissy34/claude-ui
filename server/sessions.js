@@ -290,6 +290,13 @@ class Store {
           delete s.meta.resumeOnStart;
           if (!s.running) s.resume().catch(() => {});
         }
+        // An environment's setup script cut off by the restart: the chat starts and is told.
+        for (const s of this.sessions.values()) {
+          if (s.meta.kind !== 'chat' || !s.meta.setupPending) continue;
+          delete s.meta.setupPending;
+          s.meta.setup = { code: -1, ms: 0, tail: 'The server restarted while the setup script was running, so it did not finish.', log: '', at: Date.now() };
+          s.record({ k: 'error', text: 'The server restarted while the setup script was running, so it did not finish. Claude starts anyway and is told.' });
+        }
         for (const s of this.sessions.values()) if (s.meta.kind === 'chat' && s.inbox.length) s.flushInbox();
         this.save();
       });
