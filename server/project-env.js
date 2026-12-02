@@ -1,105 +1,15 @@
-// A project's environment for its threads: plain variables (in project.json), secrets (encrypted
-// in secrets.json next to it, never sent back to the browser) and a setup script that runs in each
-// new thread's folder before Claude starts there.
-//
-// Secrets are encrypted with AES-256-GCM under a key derived from the server's secret
-// (CW_SECRET or ~/.claude-web/secret). That keeps them out of project.json, backups of the
-// project folder, the API and the UI. It is not a vault: the key lives on the same machine, and a
-// thread's processes see the values as ordinary environment variables.
+// A project's environment for its threads: variables (in project.json), a setup script that runs
+// in each new thread's folder before Claude starts there, and whether the CLI sandbox (which
+// enforces Limited and None network access) can run on this server.
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { config } from './config.js';
 import { parseEnv } from './environments.js';
 import { claudeEnv } from './gateway.js';
 
-const SECRETS_FILE = 'secrets.json';
 export const SETUP_MAX = 16_000;
 const SETUP_TIMEOUT_MS = Number(process.env.CW_SETUP_TIMEOUT_MS) || 20 * 60_000;
 const LOG_KEEP = 256 * 1024;
-
-let keyCache = null;
-function key() {
-  if (!keyCache) keyCache = Buffer.from(crypto.hkdfSync('sha256', Buffer.from(config.secret), Buffer.from('cw-project-secrets'), Buffer.from('v1'), 32));
-  return keyCache;
-}
-
-export function seal(plain, name) {
-  const iv = crypto.randomBytes(12);
-  const c = crypto.createCipheriv('aes-256-gcm', key(), iv);
-  c.setAAD(Buffer.from(name));
-  const ct = Buffer.concat([c.update(String(plain), 'utf8'), c.final()]);
-  return `v1:${iv.toString('base64url')}:${c.getAuthTag().toString('base64url')}:${ct.toString('base64url')}`;
-}
-
-export function unseal(box, name) {
-  const [v, iv, tag, ct] = String(box).split(':');
-  if (v !== 'v1') throw new Error('unknown format');
-  const d = crypto.createDecipheriv('aes-256-gcm', key(), Buffer.from(iv, 'base64url'));
-  d.setAAD(Buffer.from(name));
-  d.setAuthTag(Buffer.from(tag, 'base64url'));
-  return Buffer.concat([d.update(Buffer.from(ct, 'base64url')), d.final()]).toString('utf8');
-}
-
-function readBoxes(dir) {
-  try {
-    const j = JSON.parse(fs.readFileSync(path.join(dir, SECRETS_FILE), 'utf8'));
-    return j && typeof j === 'object' ? j : {};
-  } catch {
-    return {};
-  }
-}
-
-/** Names of the project's secrets, and whether each can still be decrypted (it can't after CW_SECRET changes). */
-export function secretNames(dir) {
-  return Object.entries(readBoxes(dir))
-    .map(([name, box]) => {
-      let readable = true;
-      try {
-        unseal(box, name);
-      } catch {
-        readable = false;
-      }
-      return { name, readable };
-    })
-    .sort((a, b) => a.name.localeCompare(b.name));
-}
-
-/** The secrets' values, for a thread's process. Ones that can't be decrypted are left out. */
-export function readSecrets(dir) {
-  const out = {};
-  for (const [name, box] of Object.entries(readBoxes(dir))) {
-    try {
-      out[name] = unseal(box, name);
-    } catch {}
-  }
-  return out;
-}
-
-/**
- * Apply a change from the UI: { NAME: 'value' } sets, { NAME: null } removes, names not listed
- * stay as they are (the browser never has the old values to send back).
- */
-export function writeSecrets(dir, patch, { envNames = [] } = {}) {
-  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('secrets must be an object');
-  const boxes = readBoxes(dir);
-  const set = {};
-  for (const [name, value] of Object.entries(patch)) {
-    if (value === null) delete boxes[name.trim()];
-    else set[name.trim()] = String(value);
-  }
-  for (const [name, value] of Object.entries(parseEnv(set))) {
-    if (envNames.includes(name)) throw new Error(`${name} is already an environment variable; remove it there first`);
-    if (!value) throw new Error(`Give ${name} a value`);
-    boxes[name] = seal(value, name);
-  }
-  if (Object.keys(boxes).length > 100) throw new Error('Up to 100 secrets');
-  const f = path.join(dir, SECRETS_FILE);
-  const tmp = `${f}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(boxes, null, 1), { mode: 0o600 });
-  fs.renameSync(tmp, f);
-}
 
 /** Variables from project.json, checked without throwing (a bad one is dropped on load). */
 export function cleanEnv(env) {
@@ -114,7 +24,7 @@ export function cleanEnv(env) {
 }
 
 /**
- * Runs the setup script in a thread's folder with the project's variables and secrets.
+ * Runs the setup script in a thread's folder with the project's variables.
  * Resolves (never rejects) with { code, signal, ms, tail, log, timedOut }.
  */
 export function runSetup({ script, cwd, env, logFile }) {

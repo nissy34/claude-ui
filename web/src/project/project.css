@@ -450,16 +450,4 @@
 .pjp-cl-bar > span { display: block; height: 100%; background: var(--accent); transition: width .3s; }
 .pjp-cl-steps { display: flex; flex-direction: column; gap: var(--sp-1h); max-height: 30vh; overflow-y: auto; padding-top: var(--sp-1); }
 
-/* Project settings > Environment: secrets (names only; values never come back). */
-.pj-secrets { display: flex; flex-direction: column; gap: var(--sp-1h); }
-.pj-secret-row { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-1) var(--sp-2); border: 1px solid var(--line); border-radius: var(--r-md, 8px); min-height: 36px; }
-.pj-secret-row .spacer { flex: 1; }
-.pj-secret-row.removed .pj-secret-name { text-decoration: line-through; opacity: 0.6; }
-.pj-secret-name { font-family: var(--mono); font-size: var(--fs-sm, 13px); }
-.pj-secret-dots { font-size: var(--fs-sm, 13px); }
-.pj-secret-row .field, .pj-secret-row input { flex: 1; min-width: 0; }
-.pj-secret-add { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: var(--sp-2); }
-@media (max-width: 640px) {
-  .pj-secret-add { grid-template-columns: 1fr; }
-}
 .pj-warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3); }

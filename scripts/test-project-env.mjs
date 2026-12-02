@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Project settings > Environment, end to end with the fake CLI (scripts/fake-claude.mjs):
-// variables, secrets (encrypted, never sent back), the setup script in a new thread's worktree,
+// variables, the setup script in a new thread's worktree,
 // and network access (sandbox settings, the WebFetch hook, Always allow adding a domain).
 // Run: node scripts/test-project-env.mjs
 import { spawn, execFileSync } from 'node:child_process';
@@ -92,36 +92,31 @@ async function main() {
   const pdir = path.join(dataDir, 'cprojects', id);
   check(project.settings.network.access === 'full' && Object.keys(project.settings.env).length === 0 && project.settings.setupScript === '', 'new project: full network, no variables, no setup script', project.settings);
 
-  console.log('Variables, secrets, setup script');
+  console.log('Variables, setup script');
   const bad = await api(`/api/cprojects/${id}`, { method: 'PATCH', body: { env: 'not a pair' }, allowError: true });
   check(bad.status >= 400 && /KEY=value/.test(bad.error), 'a line that is not KEY=value is refused', bad);
   const reserved = await api(`/api/cprojects/${id}`, { method: 'PATCH', body: { env: 'CW_INTERNAL_TOKEN=x' }, allowError: true });
   check(reserved.status >= 400, 'a variable Claude UI sets itself is refused', reserved);
-  const script = 'echo "setup saw $PROJ_VAR and ${#PROJ_TOKEN} secret chars" > setup-out.txt\necho done-setup';
-  project = (await api(`/api/cprojects/${id}`, { method: 'PATCH', body: { env: 'PROJ_VAR=hello world', secrets: { PROJ_TOKEN: 's3cret-value' }, setupScript: script } })).project;
+  const script = 'echo "setup saw $PROJ_VAR and token $PROJ_TOKEN" > setup-out.txt\necho done-setup';
+  project = (await api(`/api/cprojects/${id}`, { method: 'PATCH', body: { env: 'PROJ_VAR=hello world\nPROJ_TOKEN=abc123', setupScript: script } })).project;
   check(project.settings.env.PROJ_VAR === 'hello world', 'variable saved');
-  check(project.secrets.length === 1 && project.secrets[0].name === 'PROJ_TOKEN' && project.secrets[0].readable, 'secret listed by name', project.secrets);
-  const raw = JSON.stringify(project) + fs.readFileSync(path.join(pdir, 'project.json'), 'utf8') + fs.readFileSync(path.join(pdir, 'secrets.json'), 'utf8');
-  check(!raw.includes('s3cret-value'), 'secret value is not in the API, project.json or secrets.json in clear');
-  check((fs.statSync(path.join(pdir, 'secrets.json')).mode & 0o077) === 0, 'secrets.json is private to the owner');
-  const clash = await api(`/api/cprojects/${id}`, { method: 'PATCH', body: { env: 'PROJ_VAR=x\nPROJ_TOKEN=y' }, allowError: true });
-  check(clash.status >= 400 && /both a variable and a secret/.test(clash.error), 'same name as variable and secret is refused', clash);
+  check(project.secrets === undefined && !fs.existsSync(path.join(pdir, 'secrets.json')), 'no secrets store');
 
   console.log('A thread: setup runs in its worktree, then Claude starts with the variables');
   const t = (await api(`/api/cprojects/${id}/threads`, { method: 'POST', body: { title: 'Env thread', brief: 'Check the env' } })).thread;
   const sess = await until(async () => (await api('/api/sessions')).sessions.find((s) => s.id === t.id), 5000, 'thread session');
   const out = path.join(sess.cwd, 'setup-out.txt');
   await until(() => fs.existsSync(out), 10_000, 'setup output');
-  check(sess.cwd.includes('.claude/worktrees') && fs.readFileSync(out, 'utf8').trim() === 'setup saw hello world and 12 secret chars', 'setup script ran in the worktree with the variable and secret', fs.readFileSync(out, 'utf8'));
+  check(sess.cwd.includes('.claude/worktrees') && fs.readFileSync(out, 'utf8').trim() === 'setup saw hello world and token abc123', 'setup script ran in the worktree with the variables', fs.readFileSync(out, 'utf8'));
   const launch = await until(() => fakeLog().find((l) => l.env && l.argv.join(' ').includes('Env thread')), 10_000, 'thread launch');
-  check(launch.env.PROJ_VAR === 'hello world' && launch.env.PROJ_TOKEN === 's3cret-value', "the thread's CLI gets the variable and the secret", launch.env);
+  check(launch.env.PROJ_VAR === 'hello world' && launch.env.PROJ_TOKEN === 'abc123', "the thread's CLI gets the variables", launch.env);
   const sys = launch.argv[launch.argv.indexOf('--append-system-prompt') + 1] || '';
   check(sys.includes("the project's setup script ran in your working folder: finished"), "the thread's prompt says the setup script finished", sys.slice(0, 300));
   const st = settingsOf(launch.argv);
   check(st.permissions?.allow?.includes('WebFetch') && !st.sandbox, 'Full network: WebFetch allowed for any domain, no sandbox', st);
   await api(`/api/cprojects/${id}/messages`, { method: 'POST', body: { text: 'hello' } });
   const coordLaunch = await until(() => fakeLog().find((l) => l.env && l.argv.join(' ').includes('mcp-project.js","coordinator')), 10_000, 'coordinator launch');
-  check(coordLaunch && coordLaunch.env.PROJ_TOKEN == null, 'the coordinator does not get the secrets', coordLaunch?.env);
+  check(coordLaunch && coordLaunch.env.PROJ_VAR == null, 'the coordinator does not get the variables', coordLaunch?.env);
 
   console.log('A failing setup script is reported and Claude still starts');
   await api(`/api/cprojects/${id}`, { method: 'PATCH', body: { setupScript: 'echo about to fail\nexit 3' } });
@@ -167,10 +162,6 @@ async function main() {
   const l4 = await until(() => fakeLog().filter((l) => l.argv && !l.env && l.argv.join(' ').includes('Env thread') && settingsOf(l.argv).sandbox?.network?.deniedDomains).pop(), 10_000, 'relaunch with none');
   const s4 = settingsOf(l4.argv);
   check(s4.sandbox.network.deniedDomains[0] === '*' && s4.permissions.deny.includes('WebFetch') && s4.permissions.deny.includes('WebSearch'), 'None: sandbox denies every domain, WebFetch and WebSearch denied', s4);
-
-  console.log('Removing a secret');
-  project = (await api(`/api/cprojects/${id}`, { method: 'PATCH', body: { secrets: { PROJ_TOKEN: null } } })).project;
-  check(project.secrets.length === 0, 'secret removed');
 
   server.kill('SIGTERM');
   console.log(`\n${passes} passed, ${failures} failed`);

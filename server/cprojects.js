@@ -24,7 +24,7 @@ import { changedFiles, createWorktree, isGitRepo, removeWorktree, worktreeMerged
 import { ownsPr, prStatus } from './pr-status.js';
 import { prOpts } from './pr-cache.js';
 import { rawUrl } from './artifacts.js';
-import { cleanEnv, readSecrets, runSetup, sandboxSupport, secretNames, setupSummary, writeSecrets, SETUP_MAX } from './project-env.js';
+import { cleanEnv, runSetup, sandboxSupport, setupSummary, SETUP_MAX } from './project-env.js';
 import { parseEnv, setProjectEnvProvider } from './environments.js';
 import { coordinatorPrompt, threadPrompt, instructionsBlock, memoryBlock } from './cproject-prompts.js';
 import { ProjectMemory, collapseMemoryEvents } from './cproject-memory.js';
@@ -70,7 +70,7 @@ export const DEFAULT_SETTINGS = {
   goal: '',
   instructions: '',
   folders: [], // [{ path }] the first is where threads work (a worktree per thread when it is a git repo)
-  env: {}, // variables for every thread's processes (secrets are kept apart, in secrets.json)
+  env: {}, // variables for every thread's processes
   setupScript: '', // runs in each new thread's folder before Claude starts there
   // What threads can reach on the network. full: anything, no prompts. limited: only allowedDomains
   // (others ask the user). none: nothing. limited and none are enforced by the CLI's own sandbox for
@@ -211,7 +211,6 @@ export function cleanSettings(s) {
   out.env = cleanEnv(out.env);
   out.network = cleanNetwork(out.network);
   out.setupScript = String(out.setupScript || '').slice(0, SETUP_MAX);
-  delete out.secrets; // never part of project.json (project-env.js keeps them encrypted)
   out.folders = (Array.isArray(out.folders) ? out.folders : []).map((f) => (typeof f === 'string' ? { path: f } : { path: String(f.path || '') })).filter((f) => f.path);
   for (const role of ['coordinator', 'thread']) {
     const m = out.models[role];
@@ -1687,7 +1686,6 @@ export class Project {
     return {
       ...this.summary(),
       settings: this.settings,
-      secrets: secretNames(this.dir),
       sandbox: sandboxSupport(),
       coordinatorId: this.state.coordinator,
       coordinator: coord ? { id: coord.id, busy: coord.turns > 0, live: coord.running, contextTokens: coord.meta.contextTokens || 0, context: { used: coord.meta.contextTokens || 0, window: coord.meta.contextWindow, compactWindow: coord.meta.compactWindow, model: coord.meta.activeModel || coord.meta.model }, model: coord.meta.model, effort: coord.meta.effort, queued: (this.state.queue[coord.id] || []).length } : null,
@@ -1869,11 +1867,11 @@ export class ProjectEngine {
   constructor(store) {
     this.store = store;
     this.projects = new Map();
-    // A thread's processes (the CLI, ! commands, terminals) get the project's variables and secrets.
+    // A thread's processes (the CLI, ! commands, terminals) get the project's variables.
     setProjectEnvProvider((meta) => {
       const p = this.projects.get(meta.cproject);
       if (!p?.state.threads[meta.id]) return null;
-      return { ...p.settings.env, ...readSecrets(p.dir) };
+      return { ...p.settings.env };
     });
     this.listeners = new Set();
     for (const name of fs.readdirSync(ROOT)) {
@@ -1934,11 +1932,10 @@ export class ProjectEngine {
     const id = newId('prj');
     const dir = path.join(ROOT, id);
     fs.mkdirSync(dir, { recursive: true });
-    const { secrets, ...rest } = input || {};
+    const rest = { ...(input || {}) };
     if (rest.env !== undefined) rest.env = parseEnv(rest.env);
     const settings = cleanSettings({ ...rest, createdAt: Date.now() });
     settings.createdAt = Date.now();
-    if (secrets && Object.keys(secrets).length) writeSecrets(dir, secrets, { envNames: Object.keys(settings.env) });
     writeJsonAtomic(path.join(dir, 'project.json'), settings);
     const p = new Project(this, dir);
     this.projects.set(id, p);
@@ -1961,18 +1958,10 @@ export class ProjectEngine {
   update(p, patch, { by = 'user' } = {}) {
     const before = p.settings;
     patch = { ...patch };
-    // Variables and secrets: checked strictly here (a bad name is an error, not silently dropped).
-    const secrets = patch.secrets;
-    delete patch.secrets;
+    // Variables: checked strictly here (a bad name is an error, not silently dropped).
     if (patch.env !== undefined) patch.env = parseEnv(patch.env);
-    const envNames = Object.keys(patch.env ?? before.env ?? {});
-    const names = new Set(secretNames(p.dir).map((x) => x.name));
-    for (const [k, v] of Object.entries(secrets || {})) v === null ? names.delete(k.trim()) : names.add(k.trim());
-    const clash = envNames.find((k) => names.has(k));
-    if (clash) throw new Error(`${clash} is both a variable and a secret; keep one`);
-    if (secrets) writeSecrets(p.dir, secrets, { envNames });
     const netChanged = patch.network !== undefined && JSON.stringify(cleanNetwork(patch.network)) !== JSON.stringify(before.network || {});
-    const envChanged = netChanged || (patch.env !== undefined && JSON.stringify(patch.env) !== JSON.stringify(before.env || {})) || Object.keys(secrets || {}).length > 0;
+    const envChanged = netChanged || (patch.env !== undefined && JSON.stringify(patch.env) !== JSON.stringify(before.env || {})) ;
     const next = cleanSettings(mergeSettings(before, patch));
     next.createdAt = before.createdAt;
     next.archived = patch.archived ?? before.archived;
@@ -1993,10 +1982,10 @@ export class ProjectEngine {
       if ((cm.effort || null) !== (c.meta.effort || null)) c.setEffort(cm.effort || '').catch?.(() => {});
       c.meta.name = `${next.name} · coordinator`;
     }
-    // Threads pick up new variables and secrets: an idle one restarts its CLI now (the conversation
+    // Threads pick up new network settings and variables: an idle one restarts its CLI now (the conversation
     // resumes), a busy one as soon as its turn ends.
     if (envChanged) for (const sid of Object.keys(p.state.threads)) this.store.get(sid)?.restartForEnv?.();
-    p.append({ type: 'settings.changed', from: { kind: by }, trust: by === 'user' ? 'principal' : 'relay', body: { keys: [...Object.keys(patch), ...(secrets ? ['secrets'] : [])] } });
+    p.append({ type: 'settings.changed', from: { kind: by }, trust: by === 'user' ? 'principal' : 'relay', body: { keys: Object.keys(patch) } });
     p.schedulePump();
     return p;
   }
@@ -2161,7 +2150,7 @@ export class ProjectEngine {
     if (!script?.trim() || p.setups.has(s.id)) return null;
     s.record({ k: 'notice', text: 'Running the project setup script…' });
     const logFile = path.join(p.file('setup-logs'), `${s.id}.log`);
-    const run = runSetup({ script, cwd: s.meta.cwd, env: { ...p.settings.env, ...readSecrets(p.dir) }, logFile })
+    const run = runSetup({ script, cwd: s.meta.cwd, env: { ...p.settings.env }, logFile })
       .then((r) => {
         s.meta.setup = { code: r.code, ms: r.ms, tail: r.tail, log: r.log, timedOut: r.timedOut, at: Date.now() };
         if (r.code === 0) s.record({ k: 'notice', text: setupSummary(r) });
