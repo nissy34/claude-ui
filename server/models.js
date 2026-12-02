@@ -8,8 +8,15 @@ import { resolveCommand } from './launch.js';
 let cache = null;
 let cachedAt = 0;
 let inflight = null;
+let generation = 0; // bumped when the gateway switches: lists from processes started before it are stale
 
-export function setModels(list) {
+/** Pass to setModels with a list from a process started now, so a list from before a gateway switch is dropped. */
+export function modelsGeneration() {
+  return generation;
+}
+
+export function setModels(list, gen = generation) {
+  if (gen !== generation) return;
   cache = list.map((x) => ({
     value: x.value,
     resolvedModel: x.resolvedModel || x.value,
@@ -65,15 +72,17 @@ function fetchFromCli() {
 
 // Switching the gateway on or off changes what the account can use.
 onGatewayChange(() => {
+  generation++;
   cache = null;
   cachedAt = 0;
 });
 
 export async function getModels() {
   if (cache && Date.now() - cachedAt < 30 * 60_000) return cache;
+  const gen = generation;
   inflight ||= fetchFromCli().then((list) => {
     inflight = null;
-    if (list) setModels(list);
+    if (list) setModels(list, gen);
     return cache;
   });
   return (await inflight) || cache || [];

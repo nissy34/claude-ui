@@ -15,6 +15,7 @@ import { BrowserIcon } from '../chat/BrowserView.jsx';
 import { askWhy } from '../chat/askWhy.js';
 import QuoteReply, { QuoteMark } from '../chat/QuoteReply.jsx';
 import { withQuote } from '../chat/quote.js';
+import { parseSlash, useSlashMenu } from '../chat/SlashMenu.jsx';
 
 // Passages in a thread that select-to-reply can quote: Claude's posts and the user's own bubbles.
 const THREAD_QUOTABLE = '.pjp-thread .md, .pjp-thread .pjp-bubble';
@@ -328,10 +329,44 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
   const taRef = useRef(null);
   useEffect(() => (images.clear(), setQuote(null)), [threadId]); // eslint-disable-line react-hooks/exhaustive-deps
   const post = (v) => api(`/api/cprojects/${project.id}/threads/${threadId}/message`, { method: 'POST', body: { text: v } });
+  const commands = useThreadCommands(project.id, threadId, t?.status);
+  const slash = useSlashMenu({ commands, text, setText, taRef });
+  // /btw and /claude-ui:why open here, like in a chat; every other command goes to the thread.
+  const runLocal = async (v) => {
+    const c = parseSlash(v);
+    if (!c || images.pasted.length) return false;
+    if (c.name === 'btw') {
+      if (!c.args) await sideQuestion();
+      else {
+        const r = await api(`/api/cprojects/${project.id}/threads/${threadId}/side`, { method: 'POST', body: { question: c.args } });
+        openThread(r.thread.id);
+      }
+      return true;
+    }
+    const ownWhy = commands.some((x) => x.name === 'why' && !x.local);
+    if (c.name === 'claude-ui:why' || (c.name === 'why' && !ownWhy)) {
+      const s = await askWhy(threadId, c.args, { title: 'Ask about this thread', what: 'this thread' });
+      if (s) onSelect(s.id, s);
+      return true;
+    }
+    return false;
+  };
   const send = async () => {
     const v = images.attach(text);
     if (!v || sending || images.uploading) return;
+    slash.close();
     setSending(true);
+    try {
+      if (!quote && (await runLocal(text))) {
+        setText('');
+        setSending(false);
+        return;
+      }
+    } catch (e) {
+      onError(e);
+      setSending(false);
+      return;
+    }
     try {
       await post(withQuote(quote, v));
       setText('');
@@ -600,6 +635,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
         }}
       />
       <div className="pjp-composer">
+        {slash.menu}
         {quote && (
           <div className="quote-chip">
             <QuoteMark />
@@ -614,10 +650,14 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
           ref={taRef}
           rows={1}
           value={text}
-          placeholder="Steer this thread…"
-          onChange={(e) => setText(e.target.value)}
+          placeholder={commands.length ? 'Steer this thread…  (/ for commands)' : 'Steer this thread…'}
+          onChange={(e) => {
+            setText(e.target.value);
+            slash.onChange(e.target.value, e.target.selectionStart);
+          }}
           {...images.handlers}
           onKeyDown={(e) => {
+            if (slash.onKeyDown(e)) return;
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !matchMedia('(pointer: coarse)').matches) {
               e.preventDefault();
               send();
@@ -637,6 +677,29 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
       </div>
     </div>
   );
+}
+
+/** Handled on this page rather than sent: shown first in a thread's / menu, as in a chat. */
+const THREAD_LOCAL_COMMANDS = [
+  { name: 'btw', description: 'Ask a side question without adding it to this thread (opens a side thread)', argumentHint: '<question>', local: true },
+  { name: 'claude-ui:why', description: "Ask why something here didn't work as expected, in a read-only helper chat that sees claude-ui's code, logs and this thread", argumentHint: '<what went wrong>', local: true },
+];
+// /clear would wipe the thread's brief and context without the project knowing: open the thread as a full chat for that.
+const THREAD_HIDDEN_COMMANDS = new Set(['btw', 'clear']);
+
+/** The thread's slash commands (the same list as its own chat), fetched again when it starts or stops working. */
+function useThreadCommands(projectId, threadId, status) {
+  const [list, setList] = useState([]);
+  useEffect(() => {
+    let stop = false;
+    api(`/api/cprojects/${projectId}/threads/${threadId}/commands`)
+      .then((r) => !stop && setList(r.commands || []))
+      .catch(() => {});
+    return () => {
+      stop = true;
+    };
+  }, [projectId, threadId, status]);
+  return useMemo(() => [...THREAD_LOCAL_COMMANDS, ...list.filter((c) => !THREAD_HIDDEN_COMMANDS.has(c.name) && !THREAD_LOCAL_COMMANDS.some((l) => l.name === c.name))], [list]);
 }
 
 /**

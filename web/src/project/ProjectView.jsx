@@ -16,6 +16,7 @@ import { ImageThumbs, AttachImageButton, TextWithImages, usePastedImages } from 
 import ModelMenu from '../chat/ModelMenu.jsx';
 import QuoteReply, { QuoteMark } from '../chat/QuoteReply.jsx';
 import { withQuote } from '../chat/quote.js';
+import { parseSlash, useSlashMenu } from '../chat/SlashMenu.jsx';
 import './project.css';
 
 export default function ProjectView({ projectId, tab: initialTab, thread: initialThread, onSelect, onCreate, onMenu, onError, onDeleted, projects, sessions }) {
@@ -112,7 +113,7 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
             </IconButton>
           </div>
           <Banners project={project} reload={reload} onError={onError} onCreate={onCreate} />
-          <ProjectChat project={project} reload={reload} openThread={openThread} onError={onError} onFullUsage={() => setSettings('usage')} onModels={() => setSettings('general')} />
+          <ProjectChat project={project} reload={reload} openThread={openThread} onSelect={onSelect} onError={onError} onFullUsage={() => setSettings('usage')} onModels={() => setSettings('general')} />
         </div>
       )}
       {showPanel && (
@@ -191,7 +192,7 @@ function Banners({ project, reload, onError, onCreate }) {
 }
 
 // ---------------------------------------------------------------- project chat
-function ProjectChat({ project, reload, openThread, onError, onFullUsage, onModels }) {
+function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsage, onModels }) {
   const listRef = useRef(null);
   const stick = useRef(true);
   const [text, setText] = useState(() => {
@@ -229,10 +230,41 @@ function ProjectChat({ project, reload, openThread, onError, onFullUsage, onMode
   const [quote, setQuote] = useState(null); // a passage picked with select-to-reply
   const taRef = useRef(null);
   const post = (t) => api(`/api/cprojects/${project.id}/messages`, { method: 'POST', body: { text: t } });
+  const commands = useCoordinatorCommands(project.id, project.threads.length);
+  const slash = useSlashMenu({ commands, text, setText: saveDraft, taRef });
+  // /claude-ui:why and /model run here; a skill goes to Claude, who hands it to a thread to run.
+  const runLocal = async (v) => {
+    const c = parseSlash(v);
+    if (!c || images.pasted.length) return false;
+    if (c.name === 'claude-ui:why' || (c.name === 'why' && !commands.some((x) => x.name === 'why' && !x.local))) {
+      if (!project.coordinatorId) return false;
+      const s = await askWhy(project.coordinatorId, c.args, { title: 'Ask about this project', what: 'the coordinator' });
+      if (s) onSelect(s.id, s);
+      return true;
+    }
+    if (c.name === 'model' && c.args && !/\s/.test(c.args)) {
+      await api(`/api/cprojects/${project.id}`, { method: 'PATCH', body: { models: { coordinator: { model: c.args === 'default' ? '' : c.args } } } });
+      reload();
+      return true;
+    }
+    return false;
+  };
   const send = async () => {
     const t = images.attach(text);
     if (!t || sending || uploading) return;
+    slash.close();
     setSending(true);
+    try {
+      if (!quote && (await runLocal(text))) {
+        saveDraft('');
+        setSending(false);
+        return;
+      }
+    } catch (e) {
+      onError(e);
+      setSending(false);
+      return;
+    }
     try {
       await post(withQuote(quote, t));
       setQuote(null);
@@ -306,15 +338,20 @@ function ProjectChat({ project, reload, openThread, onError, onFullUsage, onMode
           </div>
         )}
         <div className="pj-composer-box">
+          {slash.menu}
           <ImageThumbs images={images} />
           <textarea
             ref={taRef}
             rows={1}
             value={text}
-            placeholder="Ask Claude a question or start a task…"
-            onChange={(e) => saveDraft(e.target.value)}
+            placeholder={commands.length > COORDINATOR_LOCAL_COMMANDS.length ? 'Ask Claude a question or start a task…  (/ for skills)' : 'Ask Claude a question or start a task…'}
+            onChange={(e) => {
+              saveDraft(e.target.value);
+              slash.onChange(e.target.value, e.target.selectionStart);
+            }}
             {...images.handlers}
             onKeyDown={(e) => {
+              if (slash.onKeyDown(e)) return;
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !matchMedia('(pointer: coarse)').matches) {
                 e.preventDefault();
                 send();
@@ -352,6 +389,33 @@ function ProjectChat({ project, reload, openThread, onError, onFullUsage, onMode
       </div>
     </div>
   );
+}
+
+/**
+ * The project chat's / menu. The coordinator only directs work (no files, shell or session of the
+ * repo), so it offers what makes sense there: asking why something went wrong, switching the
+ * coordinator's model, and the user's, repo's and plugins' skills and commands, which Claude hands to
+ * a thread that runs them for real. The CLI's own session commands (/compact, /context, /clear…) are
+ * left out: their output would land in the coordinator's hidden work log, not in this chat.
+ */
+const COORDINATOR_LOCAL_COMMANDS = [
+  { name: 'claude-ui:why', description: "Ask why something in this project didn't work as expected, in a read-only helper chat that sees claude-ui's code, logs and the coordinator's history", argumentHint: '<what went wrong>', local: true },
+  { name: 'model', description: "Switch the coordinator's model (threads keep theirs)", argumentHint: '<model>', local: true },
+];
+const HANDED_NOTE = 'Claude hands this to a thread, which runs it.';
+
+function useCoordinatorCommands(projectId, threadCount) {
+  const [list, setList] = useState([]);
+  useEffect(() => {
+    let stop = false;
+    api(`/api/cprojects/${projectId}/commands`)
+      .then((r) => !stop && setList(r.commands || []))
+      .catch(() => {});
+    return () => {
+      stop = true;
+    };
+  }, [projectId, threadCount]);
+  return useMemo(() => [...COORDINATOR_LOCAL_COMMANDS, ...list.filter((c) => !COORDINATOR_LOCAL_COMMANDS.some((l) => l.name === c.name)).map((c) => ({ ...c, note: HANDED_NOTE }))], [list]);
 }
 
 const STARTERS = [

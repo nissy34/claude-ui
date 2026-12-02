@@ -37,7 +37,15 @@ export function transcriptPath(cwd, id) {
 
 const MCP_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-sessions.js');
 const commandCache = new Map(); // cwd -> commands with descriptions
-import { setModels, cachedModels } from './models.js';
+/** Commands (with descriptions) the CLI last listed for a folder ([] when none has run there yet). */
+export function cachedCommands(cwd) {
+  return (cwd && commandCache.get(cwd)) || [];
+}
+/** The command name a message starts with ("/ship fix it" -> "ship"), or null. */
+export function slashName(text) {
+  return /^\/([^\s/]+)(?:\s|$)/.exec(String(text || '').trimStart())?.[1] || null;
+}
+import { setModels, cachedModels, modelsGeneration } from './models.js';
 import { coauthorAttribution } from './git-identity.js';
 import { globalNotesPrompt } from './notes.js';
 import { firstExchange, generateTitle, queueTitle, transcriptTitle } from './chat-title.js';
@@ -483,12 +491,13 @@ export class ChatSession {
     this.stderr = [];
     this.wireProcess(proc);
     // Ask for the command list with descriptions (what the SDK's supportedCommands() uses), for the / menu.
+    const gen = modelsGeneration();
     this.control({ subtype: 'initialize' })
       .then((r) => {
         if (!Array.isArray(r?.commands)) return;
         m.commandInfo = r.commands.map((c) => ({ name: c.name, description: (c.description || '').slice(0, 300), argumentHint: c.argumentHint || '', builtin: !!c.builtin, aliases: c.aliases || [] }));
         commandCache.set(m.cwd, m.commandInfo);
-        if (Array.isArray(r.models)) setModels(r.models);
+        if (Array.isArray(r.models)) setModels(r.models, gen);
         this.broadcastState();
       })
       .catch(() => {});
@@ -1303,6 +1312,19 @@ export class ChatSession {
     else if (this.proc) this.effortPending = true;
     this.store.save();
     this.broadcastState();
+  }
+
+  /** The CLI's slash commands: with descriptions when it gave them, plus any other names it listed. */
+  commandList() {
+    const info = this.meta.commandInfo || [];
+    const known = new Set(info.flatMap((c) => [c.name, ...(c.aliases || [])]));
+    return [...info, ...(this.meta.commands || []).filter((n) => !known.has(n)).map((name) => ({ name }))];
+  }
+
+  /** The slash command a message runs in this session ("/ship fix it" -> "ship"), or null for plain text. */
+  slashCommand(text) {
+    const n = slashName(text);
+    return n && this.commandList().some((c) => c.name === n || (c.aliases || []).includes(n)) ? n : null;
   }
 
   /** Change model, effort and permission mode together (the sessions MCP's set_session_options). */

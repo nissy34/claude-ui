@@ -99,7 +99,9 @@ async function postToolUse(toolName, input, response) {
   }
 }
 
-out({ type: 'system', subtype: 'init', session_id: sessionId, model: arg('--model') || 'fake-model', permissionMode: arg('--permission-mode') || 'default', tools: [], mcp_servers: Object.keys(servers).map((n) => ({ name: n, status: 'connected' })), slash_commands: [], claude_code_version: 'fake' });
+// FAKE_CLAUDE_COMMANDS=<json list of {name, description, builtin}>: the slash commands it lists.
+const fakeCommands = process.env.FAKE_CLAUDE_COMMANDS ? JSON.parse(process.env.FAKE_CLAUDE_COMMANDS) : [];
+out({ type: 'system', subtype: 'init', session_id: sessionId, model: arg('--model') || 'fake-model', permissionMode: arg('--permission-mode') || 'default', tools: [], mcp_servers: Object.keys(servers).map((n) => ({ name: n, status: 'connected' })), slash_commands: fakeCommands.map((c) => c.name), claude_code_version: 'fake' });
 
 let msgN = 0;
 const asks = new Map(); // can_use_tool request id -> resolve
@@ -258,7 +260,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   }
   if (m.type === 'control_request') {
     const sub = m.request?.subtype;
-    out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: sub === 'initialize' ? { commands: [], models: process.env.FAKE_CLAUDE_MODELS ? JSON.parse(process.env.FAKE_CLAUDE_MODELS) : [] } : {} } });
+    out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: sub === 'initialize' ? { commands: fakeCommands, models: process.env.FAKE_CLAUDE_MODELS ? JSON.parse(process.env.FAKE_CLAUDE_MODELS) : [] } : {} } });
     if (sub === 'interrupt') queue.length = 0;
     if (sub === 'set_model') note({ sessionId, setModel: m.request.model });
     return;

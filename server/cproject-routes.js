@@ -223,6 +223,27 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
     })
   );
 
+  // The / menu in the project chat: skills and commands the coordinator can hand to a thread (the
+  // user's, the repo's and plugins'; the CLI's own commands act on a session, so they stay out).
+  app.get(
+    '/api/cprojects/:id/commands',
+    wrap(async (req, res) => {
+      const p = project(req);
+      res.json({ commands: p.threadCommands().filter((c) => c.builtin === false) });
+    })
+  );
+
+  // The / menu in a thread's composer: the same list as the thread's own chat.
+  app.get(
+    '/api/cprojects/:id/threads/:tid/commands',
+    wrap(async (req, res) => {
+      const p = project(req);
+      const s = store.get(thread(p, req));
+      const own = s?.commandList() || [];
+      res.json({ commands: own.length ? own : p.threadCommands() });
+    })
+  );
+
   app.post(
     '/api/cprojects/:id/threads/:tid/:action',
     wrap(async (req, res) => {
@@ -252,6 +273,18 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
           await engine.setThreadModel(p, tid, req.body?.model);
           break;
         case 'message': {
+          // "/model sonnet", "/effort high", "/mode plan": set like the pickers, as in a chat.
+          const said = String(req.body?.text || '').trim();
+          // /clear would wipe the thread's brief and context without the project knowing.
+          if (/^\/(clear|reset|new)(\s|$)/i.test(said)) throw new Error('/clear is not available here: it would erase the thread\'s task. Open the thread as a full chat to use it.');
+          const local = /^\/(model|effort|mode|permission-mode|permissions-mode)\s+(\S+)\s*$/i.exec(said);
+          if (local) {
+            const ts = store.get(tid);
+            if (!ts) throw new Error('That thread has no session');
+            if (local[1].toLowerCase() === 'model') await engine.setThreadModel(p, tid, local[2] === 'default' ? '' : local[2]);
+            else await ts.runLocalCommand(said);
+            return res.json({ handled: true });
+          }
           const ev = engine.steerThread(p, tid, req.body?.text);
           return res.json({ event: ev });
         }
