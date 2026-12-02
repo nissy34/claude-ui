@@ -199,7 +199,28 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
           if (notes.length) feed.push({ ...e, body: { ...e.body, notes } });
         }
       }
-      res.json({ feed: collapseMemoryEvents(feed) });
+      res.json({ feed: collapseMemoryEvents(feed), permissions: threadPermissions(tid) });
+    })
+  );
+
+  // Permission cards waiting in a thread, answered right in its Conversation (the same answer as in the
+  // work log). Forms (MCP elicitations) and plan approval stay in the work log.
+  const INLINE_SKIP = new Set(['ExitPlanMode']);
+  const threadPermissions = (tid) =>
+    [...(store.get(tid)?.pending?.values() || [])]
+      .filter((x) => !INLINE_SKIP.has(x.tool) && !x.parent)
+      .map(({ reqId, tool, input, suggestions, reason }) => ({ reqId, tool, input, suggestions, reason: typeof reason === 'string' ? reason : null }));
+  app.post(
+    '/api/cprojects/:id/threads/:tid/permissions/:reqId',
+    wrap(async (req, res) => {
+      const p = project(req);
+      const s = store.get(thread(p, req));
+      const perm = s?.pending?.get(req.params.reqId);
+      if (!perm || INLINE_SKIP.has(perm.tool)) throw new Error('That request was already answered');
+      const b = req.body || {};
+      const behavior = b.behavior === 'allow' ? 'allow' : 'deny';
+      s.answerPermission({ reqId: req.params.reqId, behavior, always: behavior === 'allow' && !!b.always, message: typeof b.message === 'string' ? b.message.slice(0, 2000) : undefined, ...(perm.tool === 'AskUserQuestion' && b.updatedInput && typeof b.updatedInput === 'object' ? { updatedInput: b.updatedInput } : {}) });
+      res.json({ ok: true });
     })
   );
 

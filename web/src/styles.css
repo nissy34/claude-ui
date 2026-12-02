@@ -365,6 +365,8 @@ mark.dw { background: color-mix(in srgb, var(--green) 28%, transparent); color: 
 .dl.del mark.dw, .dc.del mark.dw { background: color-mix(in srgb, var(--red) 28%, transparent); }
 .base-pick { font: var(--fs-sm) var(--sans); background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 2px 4px; max-width: 160px; }
 .changes-summary .pill.mono { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Phones: long "Since <branch>" options would push the counts and ⋯ off the edge. */
+@media (max-width: 600px) { .changes-summary { flex-wrap: wrap; row-gap: var(--sp-1h); } .changes-summary .base-pick { max-width: 140px; } .changes-summary .pill.mono { max-width: 120px; } }
 .changes-count { white-space: nowrap; }
 .changes-filter { display: flex; gap: var(--sp-2); align-items: center; padding: var(--sp-2) var(--sp-3h); border-bottom: 1px solid var(--line); }
 .changes-filter input { flex: 1; min-width: 0; }
@@ -609,6 +611,8 @@ mark.dw { background: color-mix(in srgb, var(--green) 28%, transparent); color: 
 .mcp-line { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-md); }
 .usage-btn { background: none; border: 0; cursor: pointer; padding: var(--sp-1) var(--sp-1h); border-radius: var(--r-sm); }
 .usage-btn:hover { background: var(--hover); }
+/* Phones: "8%" alone, so the send button stays on screen. */
+@media (max-width: 600px) { .usage-btn .usage-long { display: none; } }
 .usage-pop { width: 340px; padding: var(--sp-1h) var(--sp-1) var(--sp-2h); }
 .usage-title { color: var(--muted); font-size: var(--fs-sm); }
 .usage-row { padding: var(--sp-1h) var(--sp-2h); }

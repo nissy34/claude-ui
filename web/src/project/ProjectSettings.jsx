@@ -221,7 +221,7 @@ export function NewProjectDialog({ onClose, onCreated, onError, projects, defaul
 
 const NETWORK = [
   ['none', 'None', "Threads can't reach the internet."],
-  ['limited', 'Limited', 'Threads reach only the domains you allow below. Others ask you in the thread.'],
+  ['limited', 'Limited', 'Threads reach only the domains you allow below. Others ask you in the thread (except in Auto mode, which blocks them).'],
   ['full', 'Full', 'Threads can reach any domain, with no prompts.'],
 ];
 
@@ -397,6 +397,9 @@ export function ProjectSettingsModal({ project, section, setSection, onClose, on
                   ))}
                 </Select>
               </Row>
+              {net.access === 'limited' && p.threadPermissionMode === 'auto' && (
+                <div className="pj-warn small">In Auto mode Claude Code blocks other domains without asking, so threads can't prompt you for them. Add the domains threads need below, or pick another thread permission mode to get a prompt with Always allow.</div>
+              )}
               {net.access !== 'full' && project.sandbox && !project.sandbox.ok && <div className="pj-warn small">Threads won't start with this setting until it's fixed: {project.sandbox.why}</div>}
               {net.access === 'limited' && (
                 <Row label="Allowed domains" hint="One per line; *.example.com covers its subdomains. Applies to commands Claude runs and to WebFetch. Choosing Always allow on a thread's network prompt adds the domain here" stack>

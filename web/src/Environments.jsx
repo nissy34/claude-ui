@@ -33,7 +33,7 @@ export function envToText(env) {
 // Network access for an environment's chats: the same choices as a Project's threads.
 export const NETWORK = [
   ['full', 'Full', 'Chats can reach any domain, with your usual permission settings.'],
-  ['limited', 'Limited', 'Chats reach only the domains you allow. Others ask you in the chat.'],
+  ['limited', 'Limited', 'Chats reach only the domains you allow. Others ask you in the chat (Auto mode blocks them instead).'],
   ['none', 'None', "Chats can't reach the internet."],
 ];
 

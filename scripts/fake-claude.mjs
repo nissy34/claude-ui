@@ -17,6 +17,7 @@
 //   @@bash <command>                 a Bash call that succeeds (tool_use + tool_result "ok")
 //   @@approve <tool> <json>          like @@ask, without saying the answer afterwards
 //   @@elicit <server> <url> [words]  an MCP server asks the user to open a link (URL-mode elicitation); then say the answer (or words if accepted)
+// FAKE_PERM_DEST=<destination>: where the permission suggestions say an "always" rule goes (default session)
 // FAKE_CLAUDE_SCRIPT=<file.json>: [{ "match": "words", "run": ["@@say …", …] }] adds those directives
 // to any message containing the words, so demos can show plain messages.
 //                                    with no user message (saying [text], or nothing)
@@ -199,7 +200,7 @@ async function runTurn(text) {
       out({ type: 'assistant', message: { id: `msg_${++msgN}`, role: 'assistant', content: [{ type: 'tool_use', id: useId, name: tool, input }] }, parent_tool_use_id: null, session_id: sessionId });
       const r = await new Promise((resolve) => {
         asks.set(reqId, resolve);
-        out({ type: 'control_request', request_id: reqId, request: { subtype: 'can_use_tool', tool_name: tool, input, tool_use_id: useId, permission_suggestions: [{ type: 'addRules', rules: [{ toolName: tool }], behavior: 'allow', destination: 'session' }] } });
+        out({ type: 'control_request', request_id: reqId, request: { subtype: 'can_use_tool', tool_name: tool, input, tool_use_id: useId, permission_suggestions: [{ type: 'addRules', rules: [{ toolName: tool }], behavior: 'allow', destination: process.env.FAKE_PERM_DEST || 'session' }] } });
       });
       note({ asked: tool, answer: r });
       const ans = r?.behavior === 'allow' ? `allowed${r.updatedInput?.answers ? ` ${JSON.stringify(r.updatedInput.answers)}` : ''}${r.updatedPermissions ? ' always' : ''}` : `denied${r?.message ? `: ${r.message}` : ''}`;
