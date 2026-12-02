@@ -44,7 +44,7 @@ export function cachedCommands(cwd) {
 export function slashName(text) {
   return /^\/([^\s/]+)(?:\s|$)/.exec(String(text || '').trimStart())?.[1] || null;
 }
-import { setModels, cachedModels } from './models.js';
+import { setModels, cachedModels, modelsGeneration } from './models.js';
 import { coauthorAttribution } from './git-identity.js';
 import { globalNotesPrompt } from './notes.js';
 import { firstExchange, generateTitle, queueTitle, transcriptTitle } from './chat-title.js';
@@ -488,12 +488,13 @@ export class ChatSession {
     this.stderr = [];
     this.wireProcess(proc);
     // Ask for the command list with descriptions (what the SDK's supportedCommands() uses), for the / menu.
+    const gen = modelsGeneration();
     this.control({ subtype: 'initialize' })
       .then((r) => {
         if (!Array.isArray(r?.commands)) return;
         m.commandInfo = r.commands.map((c) => ({ name: c.name, description: (c.description || '').slice(0, 300), argumentHint: c.argumentHint || '', builtin: !!c.builtin, aliases: c.aliases || [] }));
         commandCache.set(m.cwd, m.commandInfo);
-        if (Array.isArray(r.models)) setModels(r.models);
+        if (Array.isArray(r.models)) setModels(r.models, gen);
         this.broadcastState();
       })
       .catch(() => {});
