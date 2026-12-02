@@ -41,6 +41,8 @@ const env = {
   CW_PROJECT_BATCH_QUIET_MS: '300',
   CW_PROJECT_BATCH_MAX_MS: '1500',
   CW_BRIDGE_STATUS_MS: '300',
+  CW_TEAMS_UPDATE_MINUTE_MS: '1000', // "every 5 minutes" = every 5 seconds here
+  CW_TEAMS_UPDATE_TICK_MS: '300',
   FAKE_CLAUDE_LOG: path.join(tmp, 'fake.log'),
   CLAUDE_CONFIG_DIR: path.join(tmp, 'claude'),
   CW_SEAL_URL: `http://127.0.0.1:${sealPort}/seal.html`,
@@ -783,6 +785,46 @@ async function main() {
     await api(`/api/cprojects/${proj.id}/teams`, { method: 'POST', body: { on: false } });
     await until(() => chan.find((x) => x.id === pt.id).replies.some((m) => /🔕 Stopped following <b>Demo<\/b>/.test(txt(m))), 15_000, 'project stopped');
     check(true, '/teams off in the project chat stops it');
+
+    console.log('/teams update every 5m: periodic status updates, separate from following');
+    const { session: nb } = await api('/api/sessions', { method: 'POST', body: { cwd: repo, kind: 'chat', name: 'Nightly build', prompt: '@@say Set up the nightly build.' } });
+    await idle(nb.id);
+    const up = await api(`/api/sessions/${nb.id}/teams-updates`, { method: 'POST', body: { every: '5m' } });
+    check(up.every === 5 && /every 5 minutes/.test(up.text), '/teams update every 5m turns them on', up);
+    const nroot = await until(() => chan.find((m) => m.bot && m.subject === 'Nightly build' && !m.deletedDateTime), 15_000, 'update thread');
+    const nthread = () => chan.find((x) => x.id === nroot.id).replies;
+    const updates = () => nthread().filter((m) => /⏱ <b>Nightly build<\/b> · update \(every 5 min\)/.test(txt(m)));
+    await until(() => updates().length === 1, 15_000, 'first update');
+    check(/💤 Idle since/.test(txt(updates()[0])), 'the first update goes out at once: idle, with its last result', txt(updates()[0]));
+    const s5 = await sess(nb.id);
+    check(!s5.teamsThread && !s5.teamsFollow && s5.teamsEvery === 5, 'it does not turn on result updates', s5);
+    await sleep(7000);
+    check(updates().length === 1, 'while nothing runs it says "idle" once, then stays quiet', updates().map(txt));
+    await webSend(nb.id, '@@sleep 9000\n@@say Nightly build passed.');
+    await until(() => updates().some((m) => /🔄 Working/.test(txt(m))), 15_000, 'working update');
+    check(true, 'once it works, the next update says what it is doing');
+    await idle(nb.id);
+    await until(() => updates().filter((m) => /💤 Idle since/.test(txt(m))).length === 2, 15_000, 'idle again');
+    check(!nthread().some((m) => /Nightly build passed\./.test(txt(m)) && !/⏱/.test(txt(m))), 'when it finishes, the next update says idle; the result itself is not posted (not followed)');
+    // A run that starts and ends between two updates still gets reported at the next one.
+    const idles = () => updates().filter((m) => /💤 Idle since/.test(txt(m))).length;
+    const i0 = idles();
+    await sleep(5500); // just after an update
+    await webSend(nb.id, '@@say Quick fix done.');
+    await idle(nb.id);
+    await until(() => idles() === i0 + 1, 15_000, 'update after a short run');
+    check(/Quick fix done/.test(txt(updates().at(-1))), 'a run between two updates still shows in the next one (idle, last: …)', txt(updates().at(-1)));
+    const off5 = await api(`/api/sessions/${nb.id}/teams-updates`, { method: 'POST', body: { every: 0 } });
+    const n5 = updates().length;
+    await webSend(nb.id, '@@sleep 7000\n@@say again');
+    await sleep(8000);
+    check(off5.every === 0 && updates().length === n5, '/teams update off stops them', { off5, n: updates().length });
+    await idle(nb.id);
+    const pu = await api(`/api/cprojects/${proj.id}/teams-updates`, { method: 'POST', body: { every: 60 } });
+    check(pu.every === 60 && pu.target.type === 'project', 'the project chat can have them too', pu);
+    const pup = await until(() => chan.find((x) => x.id === pt.id).replies.find((m) => /⏱ <b>Demo<\/b> · update \(every 1 h\)/.test(txt(m))), 15_000, 'project update');
+    check(/threads?:/.test(txt(pup)), "a project's update lists its threads", txt(pup));
+    await api(`/api/cprojects/${proj.id}/teams-updates`, { method: 'POST', body: { every: 0 } });
 
     // Archiving the chat in Claude UI removes its thread.
     await api(`/api/sessions/${web.id}`, { method: 'PATCH', body: { archived: true } });

@@ -24,7 +24,7 @@ import { Button, IconButton, Menu, Modal, ModalHead, useDismiss } from '../ui/in
 import { promptDialog } from '../ui/dialogs.jsx';
 import { askWhy } from './askWhy.js';
 import { deleteChat } from './deleteChat.js';
-import { TEAMS_COMMAND, teamsCommand, followSession, ownCommand } from './teams.js';
+import { TEAMS_COMMAND, teamsCommand, teamsUpdateCommand, followSession, updatesSession, askUpdateEvery, ownCommand } from './teams.js';
 import { copyText } from '../ui/clipboard.js';
 import { useGatewayMode, useOAuthTokenMode } from '../Gateway.jsx';
 
@@ -712,6 +712,11 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
       whyChat(why[1] || '');
       return true;
     }
+    const every = !meta.diagnose && !meta.assistant ? teamsUpdateCommand(text, ownCommand(meta, 'teams')) : null;
+    if (every !== null && !images?.length) {
+      teamsUpdates(every);
+      return true;
+    }
     const teams = !meta.diagnose && !meta.assistant ? teamsCommand(text, ownCommand(meta, 'teams')) : null;
     if (teams !== null && !images?.length) {
       followInTeams(teams);
@@ -731,6 +736,12 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
   const followInTeams = (on) =>
     followSession(session.id, on)
       .then((r) => setMeta((m) => ({ ...m, teamsFollow: r.following, teamsOff: !r.following, teamsUrl: r.url || m.teamsUrl })))
+      .catch(onError);
+
+  // /teams update every 15m, /teams update off and the ⋯ menu: periodic status updates in Teams.
+  const teamsUpdates = (every) =>
+    updatesSession(session.id, every)
+      .then((r) => setMeta((m) => ({ ...m, teamsEvery: r.every || undefined })))
       .catch(onError);
 
   const signIn = (name) => startSignIn(session.id, name, onError);
@@ -966,6 +977,18 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
                     {!meta.diagnose && !meta.assistant && <button onClick={() => (setMenu(false), whyChat())}>Ask why something went wrong…</button>}
                     {onMoveToProject && <button onClick={() => (setMenu(false), onMoveToProject())}>Move into a project…</button>}
                     {!meta.assistant && <button onClick={() => (setMenu(false), followInTeams(!meta.teamsFollow))}>{meta.teamsFollow ? 'Stop following in Teams' : 'Follow in Teams'}</button>}
+                    {!meta.assistant && (
+                      <button
+                        onClick={async () => {
+                          setMenu(false);
+                          if (meta.teamsEvery) return teamsUpdates(0);
+                          const n = await askUpdateEvery(promptDialog).catch((e) => (onError(e), null));
+                          if (n) teamsUpdates(n);
+                        }}
+                      >
+                        {meta.teamsEvery ? `Stop Teams updates (every ${meta.teamsEvery} min)` : 'Teams status updates…'}
+                      </button>
+                    )}
                     {meta.teamsFollow && meta.teamsUrl && (
                       <button onClick={() => (setMenu(false), window.open(meta.teamsUrl, '_blank', 'noopener'))}>Open its Teams thread ↗</button>
                     )}

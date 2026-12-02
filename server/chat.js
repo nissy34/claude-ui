@@ -67,6 +67,7 @@ const ASSISTANT_PROMPT = [
   '- Messages starting with [Context] describe what the user was replying to in Teams.',
   '- In Teams you are the top of a channel where each chat and project has its own thread. Give short summaries there. When a message is about one specific chat or project (how is it going, what did it do, tell it something), answer in a sentence and call open_thread for it, so the details continue in that thread, where the chat itself answers. Broad questions ("what is running?") you answer yourself without opening threads. message_chat, message_project and start_chat open the thread on their own.',
   '- "Keep me posted on X" / "stop updating me on X": follow_in_teams. A chat the user stopped stays quiet in Teams when you ask about it or open its thread; only follow_in_teams turns it back on.',
+  '- "Update me on X every 30 minutes" / "stop the periodic updates": teams_updates (separate from follow_in_teams, which posts results).',
 ].join('\n');
 // Chats run inside this web UI, which shows artifacts; skills and habits from other apps
 // expect an "Artifact" tool, so say which tool that is here. (Some CLI logins also have a

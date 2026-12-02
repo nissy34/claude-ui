@@ -77,6 +77,13 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { chat: str('Chat id or name.'), project: str('Or: a project name or id (its coordinator\'s posts).'), on: { type: 'boolean', description: 'true (default) to follow, false to stop.' } } },
   },
   {
+    name: 'teams_updates',
+    description:
+      "Periodic status updates about one chat (or a project) in Teams: every N minutes, what it is running and what not, in its Teams thread (a project: every thread's state and open decisions). Separate from follow_in_teams (results). " +
+      'Use when the user asks, in any words: "update me on X every 30 minutes" (every_minutes), "stop the periodic updates on X" (every_minutes: 0).',
+    inputSchema: { type: 'object', properties: { chat: str('Chat id or name.'), project: str('Or: a project name or id.'), every_minutes: { type: 'number', description: 'Minutes between updates (5 to 1440; default 15). 0 stops them.' } } },
+  },
+  {
     name: 'stop_chat',
     description: 'Stop what a chat is doing. Only when the user asks.',
     inputSchema: { type: 'object', properties: { chat: str('Chat id or name.') }, required: ['chat'] },

@@ -1033,6 +1033,37 @@ app.post(
     res.json(r);
   })
 );
+// /teams update every 15m, /teams update off: periodic status updates in the chat's Teams thread.
+app.post(
+  '/api/sessions/:id/teams-updates',
+  wrap(async (req, res) => {
+    const s = getSession(req);
+    const r = attention.updateEvery(s, req.body?.every ?? 15);
+    s.record({ k: 'notice', text: r.text });
+    s.broadcastState?.();
+    res.json(r);
+  })
+);
+app.post(
+  '/api/cprojects/:id/teams-updates',
+  wrap(async (req, res) => {
+    const p = engine.projects.get(req.params.id);
+    if (!p) throw new Error('No such project');
+    res.json(attention.updateEvery(store.get(p.coordinatorId), req.body?.every ?? 15));
+  })
+);
+// teams_updates from the built-in ui MCP: "update me every 30 minutes in Teams".
+app.post(
+  '/internal/teams-updates',
+  wrap(async (req, res) => {
+    const s = store.get(req.headers['x-cw-session']);
+    if (!s) throw new Error('No such session');
+    const r = attention.updateEvery(s, req.body?.every_minutes ?? 15, 'the chat');
+    s.record({ k: 'notice', text: r.text });
+    s.broadcastState?.();
+    res.json({ ok: true, every: r.every, note: `Done: ${r.text} Tell the user in one line.` });
+  })
+);
 // The project chat followed in Teams (the sidebar's ⋯ menu): its coordinator's posts go to the project's Teams thread.
 app.post(
   '/api/cprojects/:id/teams',

@@ -17,7 +17,7 @@ import ModelMenu from '../chat/ModelMenu.jsx';
 import QuoteReply, { QuoteMark } from '../chat/QuoteReply.jsx';
 import { withQuote } from '../chat/quote.js';
 import { parseSlash, useSlashMenu } from '../chat/SlashMenu.jsx';
-import { TEAMS_COMMAND, teamsCommand } from '../chat/teams.js';
+import { TEAMS_COMMAND, teamsCommand, teamsUpdateCommand, updatesProject, askUpdateEvery } from '../chat/teams.js';
 import './project.css';
 
 export default function ProjectView({ projectId, tab: initialTab, thread: initialThread, onSelect, onCreate, onMenu, onError, onDeleted, projects, sessions }) {
@@ -245,7 +245,14 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
       if (s) onSelect(s.id, s);
       return true;
     }
-    const teams = teamsCommand(v, commands.some((x) => x.name === 'teams' && !x.local));
+    const own = commands.some((x) => x.name === 'teams' && !x.local);
+    const every = teamsUpdateCommand(v, own);
+    if (every !== null) {
+      await updatesProject(project.id, every);
+      reload();
+      return true;
+    }
+    const teams = teamsCommand(v, own);
     if (teams !== null) {
       await api(`/api/cprojects/${project.id}/teams`, { method: 'POST', body: { on: teams } });
       reload();
@@ -779,6 +786,11 @@ export function ProjectList({ projects, activeId, onOpen, onNew, onError, onDele
     else if (a === 'pin') patch(p, { pinned: !p.pinned });
     else if (a === 'unread') patch(p, { unread: true });
     else if (a === 'teams') api(`/api/cprojects/${p.id}/teams`, { method: 'POST', body: { on: !p.teams } }).catch(onError);
+    else if (a === 'teams-updates') {
+      if (p.teamsEvery) return updatesProject(p.id, 0).catch(onError);
+      const n = await askUpdateEvery(promptDialog).catch((e) => (onError(e), null));
+      if (n) updatesProject(p.id, n).catch(onError);
+    }
     else if (a === 'rename') {
       const name = await promptDialog('Rename project', p.name);
       if (name?.trim()) patch(p, { name: name.trim() });
@@ -845,6 +857,7 @@ export function ProjectList({ projects, activeId, onOpen, onNew, onError, onDele
                   Rename <kbd>R</kbd>
                 </button>
                 <button onClick={() => act(p, 'teams')}>{p.teams ? 'Stop following in Teams' : 'Follow in Teams'}</button>
+                <button onClick={() => act(p, 'teams-updates')}>{p.teamsEvery ? `Stop Teams updates (every ${p.teamsEvery} min)` : 'Teams status updates…'}</button>
                 <div className="sep" />
                 <button onClick={() => act(p, 'settings')}>
                   Settings <kbd>S</kbd>
