@@ -25,10 +25,10 @@ let sourceDir = null;
  * the runner container, whose image is only updated by `deploy.sh --runner`: its /app is an older
  * claude-ui (no mcp-diagnose.js at all after a first deploy of this feature, and old code to read
  * after any later one). So the running server copies its own source into the data folder both
- * containers share, once per server start, and the helper uses that copy. Without a runner the
+ * containers share, once per server start (on first use), and the helper uses that copy. Without a runner the
  * CLI sees the server's own folder.
  */
-export function helperSourceDir() {
+export function helperSourceDir(store) {
   if (!config.runnerSocket) return APP_DIR;
   if (sourceDir && fs.existsSync(path.join(sourceDir, 'server', 'mcp-diagnose.js'))) return sourceDir;
   const dest = path.join(config.dataDir, 'claude-ui-source');
@@ -43,6 +43,9 @@ export function helperSourceDir() {
     fs.rmSync(dest, { recursive: true, force: true });
     fs.renameSync(tmp, dest);
     sourceDir = dest;
+    // Helper CLIs still running from before this server started (they live on in the runner) sit in
+    // the folder just replaced: restart them on their next turn, so they get a working folder again.
+    for (const h of store?.sessions?.values() || []) if (h.meta.diagnose && h.proc) h.envStale = true;
   } catch (e) {
     console.warn(`[diagnose] could not copy claude-ui's source to ${dest}: ${e.message}`);
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -97,10 +100,10 @@ export function diagnosePrompt(target) {
 /** The helper chat for a target: the open one if there is one, else a new one. */
 export function openDiagnosis(store, target, question) {
   // A helper from before the source moved (a deploy turned the runner on) starts afresh.
-  const live = [...store.sessions.values()].find((s) => s.meta.diagnose?.target === target.id && !s.meta.archived && s.meta.cwd === helperSourceDir());
+  const live = [...store.sessions.values()].find((s) => s.meta.diagnose?.target === target.id && !s.meta.archived && s.meta.cwd === helperSourceDir(store));
   let s = live;
   if (!s) {
-    s = store.create({ cwd: helperSourceDir(), kind: 'chat', name: `Why? ${target.meta.name || 'chat'}`.slice(0, 80), permissionMode: 'default' });
+    s = store.create({ cwd: helperSourceDir(store), kind: 'chat', name: `Why? ${target.meta.name || 'chat'}`.slice(0, 80), permissionMode: 'default' });
     s.meta.customName = true;
     s.meta.diagnose = { target: target.id, targetName: target.meta.name, targetCwd: target.meta.cwd };
     // Shows under the chat in the sidebar, with a link back to it in the header.
@@ -117,7 +120,7 @@ export function openDiagnosis(store, target, question) {
 export function diagnoseLaunch(s) {
   const m = s.meta;
   const target = s.store.get(m.diagnose.target);
-  const src = helperSourceDir();
+  const src = helperSourceDir(s.store);
   const args = ['--mcp-config', JSON.stringify({ mcpServers: { diagnose: { type: 'stdio', command: process.execPath, args: [path.join(src, 'server', 'mcp-diagnose.js')] } } }), '--strict-mcp-config'];
   args.push('--append-system-prompt', diagnosePrompt(target || { meta: { id: m.diagnose.target, name: m.diagnose.targetName } }));
   args.push('--tools', 'Read,Grep,Glob', '--allowedTools', ['Read', 'Grep', 'Glob', ...DIAGNOSE_TOOLS.map((t) => `mcp__diagnose__${t}`)].join(','));
@@ -161,7 +164,7 @@ function summarizeEvent(e) {
 function overview(store, engine, target) {
   const m = target.meta;
   const out = {
-    claudeUi: { commit: commit || 'unknown (not set in this build)', sourceDir: helperSourceDir(), serverUptimeMinutes: Math.round((Date.now() - STARTED) / 60_000), runner: !!config.runnerSocket, defaultMode: config.defaultMode, now: time(Date.now()) },
+    claudeUi: { commit: commit || 'unknown (not set in this build)', sourceDir: helperSourceDir(store), serverUptimeMinutes: Math.round((Date.now() - STARTED) / 60_000), runner: !!config.runnerSocket, defaultMode: config.defaultMode, now: time(Date.now()) },
     target: {
       id: m.id,
       name: m.name,
