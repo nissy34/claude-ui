@@ -19,6 +19,9 @@ const base = `http://127.0.0.1:${port}`;
 const repo = path.join(tmp, 'projects', 'demo');
 fs.mkdirSync(repo, { recursive: true });
 execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+fs.writeFileSync(path.join(repo, 'README.md'), '# demo\n');
+execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'add', '.'], { cwd: repo });
+execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init'], { cwd: repo });
 const fakeLog = path.join(tmp, 'fake.log');
 const env = {
   ...process.env,
@@ -230,7 +233,49 @@ async function main() {
   }
 }
 
+// With the session runner, chats run from the runner's image, which `deploy.sh` leaves on an older
+// claude-ui. Run the runner from a copy without the diagnose files: the helper must still work,
+// from the source the server copies into the shared data folder.
+async function withOldRunner() {
+  console.log('session runner from an older image');
+  const old = path.join(tmp, 'old-image');
+  fs.mkdirSync(old);
+  for (const part of ['server', 'scripts', 'package.json']) fs.cpSync(path.join(root, part), path.join(old, part), { recursive: true });
+  fs.symlinkSync(path.join(root, 'node_modules'), path.join(old, 'node_modules'));
+  for (const f of ['mcp-diagnose.js', 'diagnose.js']) fs.rmSync(path.join(old, 'server', f));
+  const sock = path.join(tmp, 'runner', 'runner.sock');
+  const port2 = port + 1;
+  const env2 = { ...env, CW_PORT: String(port2), CW_DATA_DIR: path.join(tmp, 'data2'), CW_RUNNER: sock, CW_RUNNER_SOCKET: sock, CW_CLAUDE_BIN: path.join(old, 'scripts', 'fake-claude.mjs') };
+  const runner = spawn(process.execPath, [path.join(old, 'server', 'runner.js')], { env: env2, stdio: 'ignore' });
+  await until(async () => fs.existsSync(sock));
+  const srv2 = spawn(process.execPath, [path.join(root, 'server', 'index.js')], { env: env2, stdio: ['ignore', 'pipe', 'pipe'] });
+  srv2.stderr.on('data', (d) => process.env.VERBOSE && process.stderr.write(d));
+  try {
+    const base2 = `http://127.0.0.1:${port2}`;
+    await until(() => fetch(base2 + '/api/me').then(() => true));
+    const lg = await fetch(base2 + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'pw' }) });
+    const ck = (lg.headers.get('set-cookie') || '').split(';')[0];
+    const api2 = async (p, body) => (await fetch(base2 + p, { method: 'POST', headers: { 'content-type': 'application/json', cookie: ck }, body: JSON.stringify(body) })).json();
+    const { session: c } = await api2('/api/sessions', { cwd: repo, kind: 'chat', name: 'In the runner' });
+    const { session: h } = await api2(`/api/sessions/${c.id}/diagnose`, { question: '@@call diagnose__overview {}' });
+    const shared = path.join(tmp, 'data2', 'claude-ui-source');
+    check(h.cwd === shared && fs.existsSync(path.join(shared, 'server', 'mcp-diagnose.js')), "the helper runs in the server's source copied to the shared data folder", h.cwd);
+    const snap2 = (id) =>
+      new Promise((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port2}/ws?id=${id}`, { headers: { cookie: ck } });
+        ws.once('message', (d) => (ws.close(), resolve(JSON.parse(d))));
+        ws.once('error', reject);
+      });
+    const result = await until(async () => (await snap2(h.id)).events.find((e) => e.k === 'tool_result'), 20_000);
+    check(result && !result.isError && result.text.includes('"In the runner"'), "the diagnose tools connect even though the runner's image has no diagnose files", result?.text?.slice(0, 300));
+  } finally {
+    srv2.kill();
+    runner.kill();
+  }
+}
+
 main()
+  .then(withOldRunner)
   .catch((e) => {
     failures++;
     console.error(e);

@@ -15,9 +15,41 @@ import { transcriptPath } from './chat.js';
 import { commit } from './server-admin.js';
 import { recentLogs } from './server-log.js';
 
-/** claude-ui's own folder: its source (server/, web/src/, docs/), where the helper runs. */
+/** claude-ui's own folder: its source (server/, web/src/, docs/). */
 export const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const MCP_DIAGNOSE = path.join(APP_DIR, 'server', 'mcp-diagnose.js');
+const SOURCE_PARTS = ['server', 'web/src', 'docs', 'scripts', 'docker', 'README.md', 'package.json', 'Dockerfile', 'docker-compose.yml'];
+let sourceDir = null;
+
+/**
+ * Where the helper runs and its MCP server starts from. With the session runner, the CLI runs in
+ * the runner container, whose image is only updated by `deploy.sh --runner`: its /app is an older
+ * claude-ui (no mcp-diagnose.js at all after a first deploy of this feature, and old code to read
+ * after any later one). So the running server copies its own source into the data folder both
+ * containers share, once per server start, and the helper uses that copy. Without a runner the
+ * CLI sees the server's own folder.
+ */
+export function helperSourceDir() {
+  if (!config.runnerSocket) return APP_DIR;
+  if (sourceDir && fs.existsSync(path.join(sourceDir, 'server', 'mcp-diagnose.js'))) return sourceDir;
+  const dest = path.join(config.dataDir, 'claude-ui-source');
+  const tmp = `${dest}.tmp-${process.pid}`;
+  try {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    for (const part of SOURCE_PARTS) {
+      const from = path.join(APP_DIR, part);
+      if (fs.existsSync(from)) fs.cpSync(from, path.join(tmp, part), { recursive: true, filter: (f) => !/[\\/](node_modules|dist)([\\/]|$)/.test(f.slice(APP_DIR.length)) });
+    }
+    if (commit) fs.writeFileSync(path.join(tmp, 'COMMIT'), commit + '\n');
+    fs.rmSync(dest, { recursive: true, force: true });
+    fs.renameSync(tmp, dest);
+    sourceDir = dest;
+  } catch (e) {
+    console.warn(`[diagnose] could not copy claude-ui's source to ${dest}: ${e.message}`);
+    fs.rmSync(tmp, { recursive: true, force: true });
+    sourceDir = APP_DIR;
+  }
+  return sourceDir;
+}
 export const DIAGNOSE_TOOLS = ['overview', 'events', 'transcript', 'project_events', 'server_logs'];
 const STARTED = Date.now();
 
@@ -64,15 +96,16 @@ export function diagnosePrompt(target) {
 
 /** The helper chat for a target: the open one if there is one, else a new one. */
 export function openDiagnosis(store, target, question) {
-  const live = [...store.sessions.values()].find((s) => s.meta.diagnose?.target === target.id && !s.meta.archived);
+  // A helper from before the source moved (a deploy turned the runner on) starts afresh.
+  const live = [...store.sessions.values()].find((s) => s.meta.diagnose?.target === target.id && !s.meta.archived && s.meta.cwd === helperSourceDir());
   let s = live;
   if (!s) {
-    s = store.create({ cwd: APP_DIR, kind: 'chat', name: `Why? ${target.meta.name || 'chat'}`.slice(0, 80), permissionMode: 'default' });
+    s = store.create({ cwd: helperSourceDir(), kind: 'chat', name: `Why? ${target.meta.name || 'chat'}`.slice(0, 80), permissionMode: 'default' });
     s.meta.customName = true;
     s.meta.diagnose = { target: target.id, targetName: target.meta.name, targetCwd: target.meta.cwd };
     // Shows under the chat in the sidebar, with a link back to it in the header.
     s.meta.parentId = target.id;
-    s.meta.project = APP_DIR;
+    s.meta.project = s.meta.cwd;
   }
   const q = String(question || '').trim();
   if (q) s.submit({ text: q });
@@ -84,11 +117,12 @@ export function openDiagnosis(store, target, question) {
 export function diagnoseLaunch(s) {
   const m = s.meta;
   const target = s.store.get(m.diagnose.target);
-  const args = ['--mcp-config', JSON.stringify({ mcpServers: { diagnose: { type: 'stdio', command: process.execPath, args: [MCP_DIAGNOSE] } } }), '--strict-mcp-config'];
+  const src = helperSourceDir();
+  const args = ['--mcp-config', JSON.stringify({ mcpServers: { diagnose: { type: 'stdio', command: process.execPath, args: [path.join(src, 'server', 'mcp-diagnose.js')] } } }), '--strict-mcp-config'];
   args.push('--append-system-prompt', diagnosePrompt(target || { meta: { id: m.diagnose.target, name: m.diagnose.targetName } }));
   args.push('--tools', 'Read,Grep,Glob', '--allowedTools', ['Read', 'Grep', 'Glob', ...DIAGNOSE_TOOLS.map((t) => `mcp__diagnose__${t}`)].join(','));
   const cwd = target?.meta.cwd || m.diagnose.targetCwd;
-  if (cwd && cwd !== APP_DIR && fs.existsSync(cwd)) args.push('--add-dir', cwd);
+  if (cwd && cwd !== src && fs.existsSync(cwd)) args.push('--add-dir', cwd);
   return args;
 }
 
@@ -127,7 +161,7 @@ function summarizeEvent(e) {
 function overview(store, engine, target) {
   const m = target.meta;
   const out = {
-    claudeUi: { commit: commit || 'unknown (not set in this build)', sourceDir: APP_DIR, serverUptimeMinutes: Math.round((Date.now() - STARTED) / 60_000), runner: !!config.runnerSocket, defaultMode: config.defaultMode, now: time(Date.now()) },
+    claudeUi: { commit: commit || 'unknown (not set in this build)', sourceDir: helperSourceDir(), serverUptimeMinutes: Math.round((Date.now() - STARTED) / 60_000), runner: !!config.runnerSocket, defaultMode: config.defaultMode, now: time(Date.now()) },
     target: {
       id: m.id,
       name: m.name,
