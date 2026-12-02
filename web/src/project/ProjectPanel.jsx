@@ -694,7 +694,7 @@ function useThreadCommands(projectId, threadId, status) {
       stop = true;
     };
   }, [projectId, threadId, status]);
-  return useMemo(() => [...THREAD_LOCAL_COMMANDS, ...list.filter((c) => !THREAD_HIDDEN_COMMANDS.has(c.name))], [list]);
+  return useMemo(() => [...THREAD_LOCAL_COMMANDS, ...list.filter((c) => !THREAD_HIDDEN_COMMANDS.has(c.name) && !THREAD_LOCAL_COMMANDS.some((l) => l.name === c.name))], [list]);
 }
 
 /**

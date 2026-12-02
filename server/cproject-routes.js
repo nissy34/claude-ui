@@ -261,10 +261,15 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
           break;
         case 'message': {
           // "/model sonnet", "/effort high", "/mode plan": set like the pickers, as in a chat.
-          const local = /^\/(model|effort|mode|permission-mode)\s+(\S+)\s*$/i.exec(String(req.body?.text || '').trim());
+          const said = String(req.body?.text || '').trim();
+          // /clear would wipe the thread's brief and context without the project knowing.
+          if (/^\/(clear|reset|new)(\s|$)/i.test(said)) throw new Error('/clear is not available here: it would erase the thread\'s task. Open the thread as a full chat to use it.');
+          const local = /^\/(model|effort|mode|permission-mode|permissions-mode)\s+(\S+)\s*$/i.exec(said);
           if (local) {
+            const ts = store.get(tid);
+            if (!ts) throw new Error('That thread has no session');
             if (local[1].toLowerCase() === 'model') await engine.setThreadModel(p, tid, local[2] === 'default' ? '' : local[2]);
-            else await store.get(tid)?.runLocalCommand(req.body.text);
+            else await ts.runLocalCommand(said);
             return res.json({ handled: true });
           }
           const ev = engine.steerThread(p, tid, req.body?.text);

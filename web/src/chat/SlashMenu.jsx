@@ -5,8 +5,10 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 /** Commands whose name (or alias) starts with q first, then ones that contain it. */
 export function matchCommands(commands, q) {
   q = (q || '').toLowerCase();
-  const starts = (c) => c.name.toLowerCase().startsWith(q) || (c.aliases || []).some((a) => a.toLowerCase().startsWith(q));
-  return [...commands.filter(starts), ...commands.filter((c) => !starts(c) && `${c.name} ${(c.aliases || []).join(' ')}`.toLowerCase().includes(q))];
+  const exact = (c) => !!q && (c.name.toLowerCase() === q || (c.aliases || []).some((a) => a.toLowerCase() === q));
+  const starts = (c) => !exact(c) && (c.name.toLowerCase().startsWith(q) || (c.aliases || []).some((a) => a.toLowerCase().startsWith(q)));
+  // A command typed in full comes first, so Enter sends it rather than picking a longer one.
+  return [...commands.filter(exact), ...commands.filter(starts), ...commands.filter((c) => !exact(c) && !starts(c) && `${c.name} ${(c.aliases || []).join(' ')}`.toLowerCase().includes(q))];
 }
 
 /** The slash command a message starts with ("/ship fix it" -> {name: 'ship', args: 'fix it'}), or null. */

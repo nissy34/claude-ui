@@ -51,6 +51,7 @@ const env = {
   CW_PROJECT_BATCH_MAX_MS: "1500",
   CLAUDE_CONFIG_DIR: path.join(tmp, "claude"),
   FAKE_CLAUDE_COMMANDS: JSON.stringify([
+    { name: "ship-it", description: "Ship without review", builtin: false },
     { name: "ship", description: "Commit, push and open a PR", argumentHint: "[note]", builtin: false },
     { name: "compact", description: "Clear history but keep a summary", builtin: true },
     { name: "clear", description: "Clear the conversation", builtin: true },
@@ -137,6 +138,8 @@ try {
   check(after[2]?.includes("then this"), "then what came after it", after[2]?.slice(0, 200));
   await idle(t.id);
 
+  const cleared = await api(`/api/cprojects/${pid}/threads/${t.id}/message`, { method: "POST", body: { text: "/clear" } }).then(() => null, (e) => e.message);
+  check(cleared && cleared.includes("full chat"), "/clear is refused in the project view (it would erase the thread's task)", cleared);
   await api(`/api/cprojects/${pid}/threads/${t.id}/message`, { method: "POST", body: { text: "/model haiku" } });
   await until(() => notes().some((x) => x.setModel === "haiku"), 10_000, "set_model");
   check((await api(`/api/cprojects/${pid}`)).project.threads.find((x) => x.id === t.id).model === "haiku", "/model sets the thread's model like the picker");
@@ -146,6 +149,10 @@ try {
   await api(`/api/cprojects/${pid}/messages`, { method: "POST", body: { text: `/ship the docs\n${call("start_thread", { title: "Ship the docs", brief: "The user ran /ship the docs.", command: "/ship the docs", new: true })}` } });
   p = await until(() => prompts().slice(before).find((x) => x.prompt.includes("The user ran /ship the docs.") && x.prompt.includes("You are thread")), 30_000, "new thread's first wake");
   check(p.prompt.startsWith("/ship the docs\n\n<project-wake"), "the new thread runs the command, with its wake as the arguments", p.prompt.slice(0, 120));
+  const before3 = prompts().length;
+  await api(`/api/cprojects/${pid}/messages`, { method: "POST", body: { text: `${call("start_thread", { title: "Made up", brief: "Brief for the made-up one.", command: "/nosuchskill", new: true })}` } });
+  p = await until(() => prompts().slice(before3).find((x) => x.prompt.includes("Brief for the made-up one.") && x.prompt.includes("You are thread")), 30_000, "made-up command thread");
+  check(p.prompt.startsWith("<project-wake"), "a handed command the thread doesn't have is left off (the plain wake goes)", p.prompt.slice(0, 80));
   const before2 = prompts().length;
   await api(`/api/cprojects/${pid}/messages`, { method: "POST", body: { text: `${call("start_thread", { title: "Clear it", brief: "x", command: "/clear", new: true })}` } });
   await until(() => notes().slice(-50).some((x) => x.toolResult !== undefined || x.prompt !== undefined), 5_000, "").catch(() => {});
@@ -175,13 +182,16 @@ try {
     const names = await menu.locator(".cm-label").allInnerTexts();
     check(["btw", "claude-ui:why", "ship", "compact"].every((x) => names.includes(x)) && !names.includes("clear"), "typing / lists the thread's commands (plus /btw and /claude-ui:why)", names);
     if (shots) await page.screenshot({ path: path.join(shots, `thread-${label}.png`) });
-    await ta.pressSequentially("sh");
-    check((await menu.locator(".cm-label").first().innerText()) === "ship", "typing filters the list");
+    await ta.pressSequentially("comp");
+    check((await menu.locator(".cm-label").first().innerText()) === "compact", "typing filters the list");
     await page.keyboard.press("Enter");
-    check((await ta.inputValue()) === "/ship ", "Enter picks the command", await ta.inputValue());
+    check((await ta.inputValue()) === "/compact ", "Enter picks the command", await ta.inputValue());
+    await ta.fill("");
+    await ta.pressSequentially("/ship");
+    check((await menu.locator(".cm-label").first().innerText()) === "ship", "a command typed in full comes before longer ones (ship before ship-it)");
     await idle(t.id);
     const k = threadPrompts().length;
-    await ta.pressSequentially(`ui ${label}`);
+    await ta.pressSequentially(` ui ${label}`);
     if (phone) await page.locator(".pjp-composer .pjp-send").tap();
     else await page.keyboard.press("Enter");
     const got = await until(() => threadPrompts()[k], 15_000, "thread gets the command");
@@ -201,7 +211,7 @@ try {
     await menu2.waitFor({ timeout: 5_000 });
     const names2 = await menu2.locator(".cm-label").allInnerTexts();
     check(["claude-ui:why", "model", "ship"].every((x) => names2.includes(x)) && !names2.includes("compact") && !names2.includes("btw"), "project chat lists skills, /claude-ui:why and /model", names2);
-    await menu2.locator("button", { hasText: "ship" }).hover();
+    await menu2.locator("button", { hasText: /^ship$/ }).hover();
     if (shots) await page2.screenshot({ path: path.join(shots, `chat-${label}.png`) });
     if (!phone) check(await page2.locator(".pj-composer-box .cmd-tip").innerText().then((x) => x.includes("hands this to a thread")), "the tip says a thread runs it");
     await ctx2.close();
@@ -220,7 +230,7 @@ try {
     await box.press("Enter");
     await until(async () => (await api(`/api/cprojects/${pid}`)).project.settings.models.coordinator.model === "haiku", 10_000, "coordinator model");
     check(true, "/model in the project chat switches the coordinator's model");
-    check((await box.inputValue()) === "", "and clears the box");
+    check(await until(async () => (await box.inputValue()) === "", 5_000, "box cleared").catch(() => false), "and clears the box");
     await ctx.close();
   }
 } catch (e) {

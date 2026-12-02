@@ -1271,6 +1271,9 @@ export class Project {
     const ci = items.findIndex((q) => this.isThreadCommand(sid, this.byId.get(q.e), s));
     if (ci > 0) items = items.slice(0, ci);
     else if (ci === 0) items = items.slice(0, 1);
+    // Commands the coordinator handed over run one per turn too: the second one waits for the next wake.
+    const hc = items.map((q) => this.byId.get(q.e)).findIndex((e, i, all) => i > 0 && e.body?.command && all.slice(0, i).some((x) => x.body?.command));
+    if (hc > 0) items = items.slice(0, hc);
     const evs = items.map((q) => this.byId.get(q.e));
     const wake = newId('wk');
     this.lastInput.set(sid, wake);
@@ -1282,7 +1285,9 @@ export class Project {
     // A command the coordinator handed over (start_thread / message_thread with command): the thread
     // runs it for real, with the wake as its arguments.
     const handed = ci !== 0 && evs.find((e) => e.body?.command && ((e.type === 'thread.started' && e.thread === sid) || (e.type === 'session.message' && e.body.to === sid)));
-    if (handed) envelope = `${handed.body.command}\n\n${envelope}`;
+    // Only a command the thread has (a mistyped or invented one would just be odd text in front of the wake).
+    const known = (cmd) => !!s.slashCommand?.(cmd) || this.threadCommands().some((c) => c.name === slashName(cmd) || (c.aliases || []).includes(slashName(cmd)));
+    if (handed && known(handed.body.command)) envelope = `${handed.body.command}\n\n${envelope}`;
     const display = this.displayText(evs);
     this.append({ type: 'wake.sent', body: { session: sid, wake, events: evs.map((e) => e.id) } });
     const info = { wake, types: evs.map((e) => e.type), threads: [...new Set(evs.map((e) => e.thread).filter(Boolean))], user: evs.some((e) => e.trust === 'principal' && (e.type === 'user.message' || e.type === 'decision.answered')), posted: false, engine: true, ...(this.inThreadWake(sid, evs) ? { inThread: true } : {}) };

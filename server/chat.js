@@ -36,9 +36,9 @@ export function transcriptPath(cwd, id) {
 
 const MCP_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-sessions.js');
 const commandCache = new Map(); // cwd -> commands with descriptions
-/** Commands (with descriptions) the CLI last listed for a folder, or the most recent list from any folder. */
+/** Commands (with descriptions) the CLI last listed for a folder ([] when none has run there yet). */
 export function cachedCommands(cwd) {
-  return (cwd && commandCache.get(cwd)) || [...commandCache.values()].pop() || [];
+  return (cwd && commandCache.get(cwd)) || [];
 }
 /** The command name a message starts with ("/ship fix it" -> "ship"), or null. */
 export function slashName(text) {
