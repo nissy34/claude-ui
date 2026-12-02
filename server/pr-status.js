@@ -2,6 +2,7 @@
 // Needs the gh CLI, signed in, on the server. Works for github.com and GitHub Enterprise alike:
 // gh picks the host from the folder's git remotes.
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 
 const GH = process.env.CW_GH_BIN || 'gh';
@@ -29,8 +30,8 @@ function check(c) {
 }
 
 /** `gh pr view [target]` as JSON, asking again with the basic fields if the server rejects newer ones. */
-async function view(cwd, target, env) {
-  const args = ['pr', 'view', ...(target ? [target] : []), '--json'];
+async function view(cwd, target, env, repo) {
+  const args = ['pr', 'view', ...(target ? [target] : []), ...(repo ? ['-R', repo] : []), '--json'];
   const out = await gh(cwd, [...args, FIELDS], env).catch((e) => {
     if (FIELD_ERROR.test(e.message)) return gh(cwd, [...args, BASIC], env);
     throw e;
@@ -73,8 +74,11 @@ export async function prStatus(cwd, { env, refs, dirs, maxLinked = MAX_LINKED } 
     // Anything else but "no PR for this branch" is shown on the card rather than hidden.
     if (!/no pull requests? found|could not determine|not a git repository|no git remotes/i.test(e.message)) return { available: true, pr: null, error: e.message.split('\n')[0], linked: [] };
   }
-  const linked = refs ? await linkedPrs(cwd, refs, env, pr, maxLinked, dirs) : undefined;
-  return { available: true, pr, ...(linked ? { linked } : {}) };
+  if (!refs) return { available: true, pr };
+  // Repos cloned inside the folders count as folders too (their own remotes, numbers resolved there).
+  const folders = [...(dirs || []), ...(await nestedRepos(refs, cwd, dirs || []))];
+  const linked = await linkedPrs(cwd, refs, env, pr, maxLinked, folders);
+  return { available: true, pr, linked, folders };
 }
 
 const PR_URL = /https?:\/\/([\w.-]+)(?::\d+)?\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/gi;
@@ -83,30 +87,44 @@ const MAX_LINKED = 3;
 /**
  * The PRs a chat owns, from its refs (see prRefs), newest first, each once, as { key, view, dir }:
  * `view` is what to pass to `gh pr view`, `dir` the folder to run it in. A ref may end in
- * " @dir:<path>" (the folder the command ran in) or " @repo:<host/owner/repo>" (where a push went).
- * Only repos that are a remote of one of the chat's folders count. `repoDirs` maps repo key to
- * folder; `originOf` maps folder to its origin's repo key; `cwd` is the chat's own folder.
+ * " @dir:<path>" / " @cdir:<path>" (the folder the command ran in) or " @repo:<host/owner/repo>"
+ * (where a push went). PRs the chat made or took over count in any repo; links the user typed
+ * ("typed:" refs) only for repos of the chat's folders (incl. clones inside them). `repoDirs` maps
+ * repo key to folder; `originOf` maps folder to its origin's repo key; `cwd` is the chat's own folder.
  */
 export function prTargets(refs, repoDirs, originOf, cwd) {
   const out = [];
   const urlOf = (key, n) => `https://${key}/pull/${n}`;
   for (const raw of refs) {
     if (typeof raw !== 'string') continue;
-    const { t, dir } = refPlace(raw, cwd, [...originOf.keys()], repoDirs);
+    // A link the user typed: only for a repo of the chat's folders (a link to some other project's PR isn't the chat's).
+    if (raw.startsWith('typed:')) {
+      for (const u of raw.matchAll(PR_URL)) {
+        const key = `${u[1]}/${u[2]}/${u[3]}`.toLowerCase();
+        if (repoDirs.has(key)) out.push({ key: urlOf(key, u[4]), view: `https://${u[1]}/${u[2]}/${u[3]}/pull/${u[4]}`, dir: repoDirs.get(key) });
+      }
+      continue;
+    }
+    const { t, dir, repo } = refPlace(raw, cwd, [...originOf.keys()], repoDirs);
     if (!dir) continue; // ran somewhere outside the chat's folders
     let m;
-    if ((m = t.match(/^([\w.-]+)\/([\w.-]+)#(\d+)$/))) {
-      const key = [...repoDirs.keys()].find((k) => k.endsWith(`/${m[1]}/${m[2]}`.toLowerCase()));
-      if (key) out.push({ key: urlOf(key, m[3]), view: urlOf(key, m[3]), dir: repoDirs.get(key) });
+    if ((m = t.match(/^(?:([\w.-]+)\/)?([\w.-]+)\/([\w.-]+)#(\d+)$/))) {
+      // [host/]owner/repo#N: a repo of one of the folders, else the named host (MCP: github.com), else the
+      // host gh used for the command (the folder's: gh pr create -R from a clone anywhere).
+      const known = [...repoDirs.keys()].find((k) => (m[1] ? k === `${m[1]}/${m[2]}/${m[3]}`.toLowerCase() : k.endsWith(`/${m[2]}/${m[3]}`.toLowerCase())));
+      const host = m[1] || (originOf.get(dir) || originOf.get(cwd) || [...repoDirs.keys()][0] || 'github.com').split('/')[0];
+      const k = known || `${host}/${m[2]}/${m[3]}`;
+      out.push({ key: urlOf(k.toLowerCase(), m[4]), view: urlOf(k, m[4]), dir: known ? repoDirs.get(known) : dir });
     } else if ((m = t.match(/^#(\d+)$/))) {
       const key = originOf.get(dir);
       if (key) out.push({ key: urlOf(key, m[1]), view: urlOf(key, m[1]), dir });
       else out.push({ key: `${dir}#${m[1]}`, view: m[1], dir });
-    } else if (t.startsWith('branch:')) out.push({ key: `branch:${dir}:${t.slice(7)}`, view: t.slice(7), dir });
+    } else if (t.startsWith('branch:')) out.push({ key: `branch:${repo || dir}:${t.slice(7)}`, view: t.slice(7), dir, ...(repo ? { repo } : {}) });
     else
       for (const u of t.matchAll(PR_URL)) {
+        // Refs are PRs the chat owns, so a repo none of its folders has still counts (a clone made in a subfolder).
         const key = `${u[1]}/${u[2]}/${u[3]}`.toLowerCase();
-        if (repoDirs.has(key)) out.push({ key: urlOf(key, u[4]), view: `https://${u[1]}/${u[2]}/${u[3]}/pull/${u[4]}`, dir: repoDirs.get(key) });
+        out.push({ key: urlOf(key, u[4]), view: `https://${u[1]}/${u[2]}/${u[3]}/pull/${u[4]}`, dir: repoDirs.get(key) || dir });
       }
   }
   const seen = new Map();
@@ -118,14 +136,22 @@ export function prTargets(refs, repoDirs, originOf, cwd) {
  * A ref split into its text and the folder it belongs to (see prRefs for the qualifiers):
  * " @dir:" is a cd in the same command (outside the folders: no folder); " @cdir:" a cd from an
  * earlier call (outside the folders the CLI moved the shell back, so the chat's own folder);
- * " @repo:" where a push went (a repo none of the folders has: the chat's own folder).
+ * " @repo:" where a push went (a repo none of the folders has: the chat's own folder, with `repo`
+ * set to look it up there, when it's on github.com or a host of the folders' remotes; otherwise no folder).
  */
 export function refPlace(raw, cwd, folders, repoDirs) {
   const at = raw.lastIndexOf(' @');
   const m = at > 0 ? raw.slice(at).match(/^ @(dir|cdir|repo):(.*)$/s) : null;
   if (!m) return { t: raw, dir: cwd };
   const t = raw.slice(0, at);
-  if (m[1] === 'repo') return { t, dir: repoDirs.get(m[2].toLowerCase()) || cwd };
+  // A push to a repo no folder has: look its branch up in that repo (gh -R).
+  if (m[1] === 'repo') {
+    const key = m[2].toLowerCase();
+    if (repoDirs.get(key)) return { t, dir: repoDirs.get(key) };
+    // Only GitHub hosts gh can ask (not a GitLab mirror, which would just time out).
+    const hosts = new Set(['github.com', ...[...repoDirs.keys()].map((k) => k.split('/')[0])]);
+    return hosts.has(key.split('/')[0]) ? { t, dir: cwd, repo: m[2] } : { t, dir: null };
+  }
   const d = path.resolve(cwd, m[2]);
   const folder = [cwd, ...folders].filter((x) => d === x || d.startsWith(x.endsWith(path.sep) ? x : x + path.sep)).sort((a, b) => b.length - a.length)[0];
   return { t, dir: folder || (m[1] === 'cdir' ? cwd : null) };
@@ -144,6 +170,36 @@ export async function folderRepos(dirs) {
   return { repoDirs, originOf };
 }
 
+/**
+ * Git repos inside the chat's folders that its commands ran in (e.g. a repo cloned into .claude/x):
+ * the top folder of each " @dir:" / " @cdir:" ref, when it isn't one of `folders` already.
+ */
+export async function nestedRepos(refs, cwd, folders = []) {
+  const real = (p) => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  const all = [cwd, ...folders];
+  const allReal = all.map(real);
+  const inside = (d, roots) => roots.some((x) => d.startsWith(x.endsWith(path.sep) ? x : x + path.sep));
+  const seen = new Set();
+  const out = [];
+  for (const raw of refs) {
+    const m = typeof raw === 'string' && raw.match(/ @c?dir:(.*)$/s);
+    if (!m) continue;
+    const d = path.resolve(cwd, m[1]);
+    if (seen.has(d) || !all.some((x) => d === x || d.startsWith(x.endsWith(path.sep) ? x : x + path.sep))) continue;
+    seen.add(d);
+    const top = await git(d, ['rev-parse', '--show-toplevel']);
+    // Strictly inside a folder: not the folder itself, nor a monorepo root above it.
+    if (top && inside(real(top), allReal) && !allReal.includes(real(top)) && !out.includes(top)) out.push(top);
+  }
+  return out;
+}
+
 async function linkedPrs(cwd, refs, env, branchPr, max = MAX_LINKED, dirs = []) {
   const { repoDirs, originOf } = await folderRepos([cwd, ...dirs]);
   const same = (pr) => branchPr && String(pr.url).toLowerCase() === String(branchPr.url).toLowerCase();
@@ -151,7 +207,7 @@ async function linkedPrs(cwd, refs, env, branchPr, max = MAX_LINKED, dirs = []) 
   // A pushed branch may have no PR: look a few further than `max`.
   for (const t of prTargets(refs, repoDirs, originOf, cwd).slice(0, max + 3)) {
     if (out.length >= max) break;
-    const pr = await view(t.dir, t.view, env).then(shape, () => null);
+    const pr = await view(t.dir, t.view, env, t.repo).then(shape, () => null);
     if (pr && !same(pr) && !out.some((x) => x.url === pr.url)) out.push(pr);
   }
   return out;
@@ -215,7 +271,7 @@ function shellDir(from, cmd) {
 }
 
 /** `-R owner/repo` / `--repo owner/repo` in gh args. */
-const repoFlag = (args) => args.match(/(?:-R|--repo)[\s=]+(?:[\w.-]+\/)?([\w.-]+\/[\w.-]+)/)?.[1];
+const repoFlag = (args) => args.match(/(?:-R|--repo)[\s=]+((?:[\w.-]+\/)?[\w.-]+\/[\w.-]+)/)?.[1];
 
 /**
  * The PRs a chat owns, newest last, for prTargets: ones it opened, checked out, pushed to, edited
@@ -230,7 +286,7 @@ export function prRefs(events = []) {
   for (const e of events.slice(-3000)) {
     if (e.k === 'user') {
       // Typed by the user: a chat message, a Teams reply, or the user's own message in a project thread.
-      if (!e.from || e.from.kind === 'reply' || e.from.name === 'You (project)') out.push(e.text);
+      if (!e.from || e.from.kind === 'reply' || e.from.name === 'You (project)') out.push(`typed:${e.text}`);
     } else if (e.k === 'block' && e.block?.type === 'tool_use') {
       const b = e.block;
       uses.set(b.id, b);
@@ -258,7 +314,7 @@ export function prRefs(events = []) {
       }
       if (MCP_PR.test(b.name || '')) {
         const n = b.input?.pull_number ?? b.input?.pullNumber ?? b.input?.number;
-        if (n && b.input?.owner && b.input?.repo) out.push(`${b.input.owner}/${b.input.repo}#${n}`);
+        if (n && b.input?.owner && b.input?.repo) out.push(`github.com/${b.input.owner}/${b.input.repo}#${n}`);
       }
     } else if (e.k === 'tool_result' && !e.isError) {
       const b = uses.get(e.toolUseId);
@@ -309,7 +365,7 @@ export function ownsPr(refs, pr, cwd = '', folders = []) {
     const { t, dir } = q ? { t: raw.slice(0, q.index) } : cwd ? refPlace(raw, cwd, folders, new Map()) : { t: raw.replace(/ @(dir|cdir):.*$/s, ''), dir: cwd };
     if (!q && dir !== cwd) return false;
     if (t === `branch:${pr.head}` || t === `#${pr.number}`) return true;
-    const m = t.match(/^([\w.-]+\/[\w.-]+)#(\d+)$/);
+    const m = t.match(/^((?:[\w.-]+\/)?[\w.-]+\/[\w.-]+)#(\d+)$/);
     if (m) return +m[2] === pr.number && url.includes(`/${m[1].toLowerCase()}/pull/`);
     return [...t.matchAll(PR_URL)].some((u) => u[0].toLowerCase() === url);
   });

@@ -1163,7 +1163,7 @@ app.get(
   '/api/sessions/:id/pr',
   wrap(async (req, res) => {
     const s = getSession(req);
-    const st = await prStatus(s.meta.cwd, prOpts(s, { linked: true }));
+    const { folders, ...st } = await prStatus(s.meta.cwd, prOpts(s, { linked: true })); // folders: server paths, server-side only
     rememberPr(s, st, store);
     res.json(st);
   })

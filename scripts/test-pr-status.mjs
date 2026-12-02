@@ -50,12 +50,12 @@ const KEY = 'github-chf01.example.com/hyperscale/hyperscale-ui-streamer';
 // prTargets for the one folder, as PR numbers (or branch:<name>).
 const T = (refs) => prTargets(refs, new Map([[KEY, repo]]), new Map([[repo, KEY]]), repo).map((x) => (x.view.includes('/pull/') ? +x.view.split('/').pop() : `branch:${x.view}`));
 const said = [`Watching ${base}1494`, `Merged ${base}1521, back on ${base}1494`, 'Unrelated https://github.com/other/repo/pull/9', `Opened ${base}1520`, `Old ${base}404`];
-check(JSON.stringify(T(said)) === '[404,1520,1494,1521]', 'links: this repository only, newest first, once each', T(said));
-check(JSON.stringify(T(['#7', 'hyperscale/hyperscale-ui-streamer#8', 'other/repo#9', 'branch:feat', '#5 @dir:/somewhere/else'])) === JSON.stringify(['branch:feat', 8, 7]), 'numbers become URLs on the matching remote; other repos and folders are skipped', T(['#7', 'hyperscale/hyperscale-ui-streamer#8', 'other/repo#9', 'branch:feat', '#5 @dir:/somewhere/else']));
+check(JSON.stringify(T(said)) === '[404,1520,9,1494,1521]', 'links: newest first, once each (another repo counts too: these are PRs the chat owns)', T(said));
+check(JSON.stringify(T(['#7', 'hyperscale/hyperscale-ui-streamer#8', 'other/repo#9', 'branch:feat', '#5 @dir:/somewhere/else'])) === JSON.stringify(['branch:feat', 9, 8, 7]), 'numbers become URLs on the matching remote (another repo on the same host); folders outside are skipped', T(['#7', 'hyperscale/hyperscale-ui-streamer#8', 'other/repo#9', 'branch:feat', '#5 @dir:/somewhere/else']));
 r = await mode('none', { refs: said });
-check(r.pr === null && JSON.stringify(r.linked.map((p) => p.number)) === '[1520,1494,1521]' && r.linked[1].head === 'multisession', 'no PR on the branch: owned PRs are listed (a link gh cannot open is skipped, three at most)', r);
+check(r.pr === null && JSON.stringify(r.linked.map((p) => p.number)) === '[1520,9,1494]' && r.linked[2].head === 'multisession', 'no PR on the branch: owned PRs are listed (a link gh cannot open is skipped, three at most)', r);
 r = await mode('branch', { refs: said });
-check(r.pr?.number === 1520 && JSON.stringify(r.linked.map((p) => p.number)) === '[1494,1521]', "the branch's own PR is not listed twice", r);
+check(r.pr?.number === 1520 && JSON.stringify(r.linked.map((p) => p.number)) === '[9,1494,1521]', "the branch's own PR is not listed twice", r);
 r = await mode('none');
 check(r.linked === undefined, 'no refs: no linked lookup (sidebar sweep stays at one gh call)', r);
 r = await mode('none', { refs: ['branch:nope', 'branch:multisession', '#1494'] });
@@ -109,14 +109,14 @@ const two = [
   use('Bash', { command: 'cd /tmp && gh pr merge 7' }), res('Merged'),
 ];
 const refs2 = prRefs(two);
-const { folderRepos } = await import('../server/pr-status.js');
+const { folderRepos, nestedRepos } = await import('../server/pr-status.js');
 const fr = await folderRepos([repo, repo2]);
 const t2 = prTargets(refs2, fr.repoDirs, fr.originOf, repo).map((x) => `${x.view.includes('/pull/') ? x.view.replace(/^.*hyperscale\//, '') : 'branch:' + x.view} in ${x.dir === repo2 ? 'scaler' : 'streamer'}`);
 check(JSON.stringify(t2) === JSON.stringify(['hyperscale-ui-streamer/pull/1495 in streamer', 'hyperscale-ui-streamer/pull/1494 in streamer', 'branch:fix-hpa in scaler', 'uiscaler/pull/43 in scaler', 'uiscaler/pull/42 in scaler']), 'PRs in the second repo count, numbers and pushes resolve in the folder they ran in; a folder outside the project is skipped', t2);
 r = await mode('none', { refs: refs2, dirs: [repo2] });
 check(JSON.stringify(r.linked.map((p) => p.url.replace(/^.*hyperscale\//, ''))) === JSON.stringify(['hyperscale-ui-streamer/pull/1495', 'hyperscale-ui-streamer/pull/1494', 'uiscaler/pull/43']), 'prStatus lists PRs from both repos', r.linked);
-r = await mode('none', { refs: refs2 });
-check(!r.linked.some((p) => p.url.includes('uiscaler')), "without the second folder its repo's PRs are not listed", r.linked);
+r = await mode('none', { refs: refs2, maxLinked: 6 });
+check(r.linked.some((p) => p.url.endsWith('/uiscaler/pull/42')) && !r.linked.some((p) => p.url.endsWith('/uiscaler/pull/43')), "without the second folder: the PR it created there still counts; a bare number run outside the folders doesn't", r.linked);
 check(!ownsPr(refs2, { number: 43, head: 'x', url: `${base}43` }, repo, [repo2]) && ownsPr(refs2, { number: 43, head: 'x', url: `${sbase}43` }, repo2, [repo]), "ownsPr: #43 merged in the second repo doesn't claim the first repo's #43");
 check(!ownsPr(refs2, { number: 9, head: 'fix-hpa', url: `${base}9` }, repo, [repo2]), "ownsPr: a branch pushed to the second repo doesn't claim a same-named branch's PR in the first");
 // Where the Bash tool really is: subshells, failed and background commands don't move it; a cd out of the folders is undone by the CLI.
@@ -133,11 +133,41 @@ const moves = [
   use('Bash', { command: 'git push' }), res('To git@alias:hyperscale/uiscaler.git\n   1234567..89abcde  HEAD -> other'),
 ];
 const t3 = prTargets(prRefs(moves), fr.repoDirs, fr.originOf, repo).map((x) => `${x.view.split('/').pop()} in ${x.dir === repo2 ? 'scaler' : x.dir === repo ? 'streamer' : x.dir}`);
-check(JSON.stringify(t3) === JSON.stringify(['other in streamer', '14 in streamer', '13 in streamer', '12 in streamer', '11 in streamer']), "subshell, failed, background and out-of-folder cds don't move later refs; an unknown push URL falls back to the chat's folder", t3);
+check(JSON.stringify(t3) === JSON.stringify(['14 in streamer', '13 in streamer', '12 in streamer', '11 in streamer']), "subshell, failed, background and out-of-folder cds don't move later refs; a push to a host gh doesn't know is skipped", t3);
 execFileSync('git', ['remote', 'set-url', '--push', 'origin', 'git@alias:hyperscale/uiscaler.git'], { cwd: repo2 });
 const fr2 = await folderRepos([repo, repo2]);
 check(fr2.repoDirs.get('alias/hyperscale/uiscaler') === repo2, "a remote's separate push URL maps to its folder");
 fs.rmSync(repo2, { recursive: true, force: true });
+
+// A repo cloned inside the thread's folder (.claude/uiscaler) with gh pr create -R: tracked, numbers resolved in the clone.
+console.log('Clone inside the folder');
+const nested = path.join(repo, '.claude', 'uiscaler');
+fs.mkdirSync(nested, { recursive: true });
+execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: nested });
+execFileSync('git', ['remote', 'add', 'origin', 'https://github-chf01.example.com/hyperscale/uiscaler.git'], { cwd: nested });
+n = 300;
+const inClone = [
+  use('Bash', { command: 'git clone https://github-chf01.example.com/hyperscale/uiscaler.git .claude/uiscaler' }), res('Cloning'),
+  use('Bash', { command: 'cd .claude/uiscaler && gh pr create -R hyperscale/uiscaler --title t --body b' }), res(`${sbase}44`),
+  use('Bash', { command: 'gh pr merge 45' }), res('Merged'),
+  use('Bash', { command: 'gh pr edit 46 -R hyperscale/uiscaler --add-label x' }), res('ok'),
+];
+const refs4 = prRefs(inClone);
+check(JSON.stringify(await nestedRepos(refs4, repo)) === JSON.stringify([nested]), 'the clone is found from the folder the commands ran in');
+r = await mode('none', { refs: refs4 });
+check(JSON.stringify(r.linked.map((p) => p.url.replace(/^.*hyperscale\//, ''))) === JSON.stringify(['uiscaler/pull/46', 'uiscaler/pull/45', 'uiscaler/pull/44']) && r.folders.includes(nested), 'created, -R and bare-number PRs in the clone are all tracked in uiscaler, not streamer', r.linked);
+check(!ownsPr(refs4, { number: 45, head: 'x', url: `${base}45` }, repo, r.folders), "ownsPr: #45 merged in the clone doesn't claim the folder's own #45");
+r = await mode('none', { refs: ['branch:feat @repo:github-chf01.example.com/hyperscale/elsewhere', 'branch:multisession @repo:github-chf01.example.com/hyperscale/elsewhere'] });
+check(r.linked.length === 1, "a branch pushed to a repo no folder has is looked up in that repo (gh -R)", r.linked);
+check(JSON.stringify(T(['typed:see https://github.com/facebook/react/pull/123', `typed:mine ${base}5`])) === '[5]', "a link the user typed to some other project's PR doesn't count; one to the folder's repo does");
+check(JSON.stringify(prTargets(prRefs([use('mcp__github__merge_pull_request', { owner: 'acme', repo: 'tool', pull_number: 12 })]), new Map([[KEY, repo]]), new Map([[repo, KEY]]), repo).map((x) => x.view)) === JSON.stringify(['https://github.com/acme/tool/pull/12']), 'a GitHub MCP PR is looked up on github.com, not the folder\'s Enterprise host');
+check(JSON.stringify(prTargets(['branch:feat @repo:gitlab.com/x/y'], new Map([[KEY, repo]]), new Map([[repo, KEY]]), repo)) === '[]', 'a push to GitLab is not asked of gh');
+// A folder that is a package inside a monorepo: the monorepo root above it is not a "nested" repo.
+const mono = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-mono-'));
+execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: mono });
+fs.mkdirSync(path.join(mono, 'pkg', 'src'), { recursive: true });
+check(JSON.stringify(await nestedRepos(['#5 @dir:src', '#6 @dir:.'], path.join(mono, 'pkg'))) === '[]', 'nestedRepos: a monorepo root above the folder, or the folder itself, is not added');
+fs.rmSync(mono, { recursive: true, force: true });
 
 // A thread with several PRs (server/cprojects.js prChanges): wakes for any, resolves when none is open.
 console.log('Several PRs in one thread');
