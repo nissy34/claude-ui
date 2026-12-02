@@ -7,6 +7,7 @@ import React, { useRef, useState } from 'react';
 import { api } from '../api.js';
 import { IconButton } from '../ui/index.jsx';
 import { ImageLightbox } from '../chat/ToolCard.jsx';
+import { splitQuote } from '../chat/quote.js';
 import { sendableImage } from '../chat/Composer.jsx';
 
 const toBase64 = (f) =>
@@ -126,9 +127,11 @@ export function PastedImages({ projectId, rels }) {
 
 /** A user's message text, with its attached pictures as thumbnails above it. */
 export function TextWithImages({ projectId, text }) {
-  const [body, imgs] = splitImages(text);
+  const [rest, imgs] = splitImages(text);
+  const [quoted, body] = splitQuote(rest); // a select-to-reply passage leads the message
   return (
     <>
+      {quoted && <div className="bubble-quote">{quoted}</div>}
       {imgs.length > 0 && <PastedImages projectId={projectId} rels={imgs} />}
       {body}
     </>

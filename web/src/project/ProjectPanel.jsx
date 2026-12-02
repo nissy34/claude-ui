@@ -13,6 +13,11 @@ import PrBar from '../chat/PrBar.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
 import { BrowserIcon } from '../chat/BrowserView.jsx';
 import { askWhy } from '../chat/askWhy.js';
+import QuoteReply, { QuoteMark } from '../chat/QuoteReply.jsx';
+import { withQuote } from '../chat/quote.js';
+
+// Passages in a thread that select-to-reply can quote: Claude's posts and the user's own bubbles.
+const THREAD_QUOTABLE = '.pjp-thread .md, .pjp-thread .pjp-bubble';
 
 const short = (ts) => {
   const s = (Date.now() - ts) / 1000;
@@ -78,6 +83,9 @@ export const PrIcon = ({ merged }) => (
     )}
   </svg>
 );
+
+/** A thread's PRs: the list, or its single PR (older data). */
+export const threadPrs = (t) => (t?.prs?.length ? t.prs : t?.pr?.url ? [t.pr] : []);
 
 export function PrChip({ pr }) {
   if (!pr?.url) return null;
@@ -278,7 +286,9 @@ function ThreadRow({ t, project, onOpen }) {
         {extras && (
           <div className="pjp-row-extras">
             {t.sideOf && <span className="pjp-chip">side question</span>}
-            <PrChip pr={t.pr} />
+            {threadPrs(t).map((pr) => (
+              <PrChip key={pr.url} pr={pr} />
+            ))}
           </div>
         )}
       </div>
@@ -311,19 +321,28 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
   const act = (a, body) => projectAction(project.id, threadId, a, body).catch(onError);
   // Pictures pasted, dropped or attached: saved to the library, sent as paths the engine turns into images.
   const images = usePastedImages(project.id, onError);
-  useEffect(() => images.clear(), [threadId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A passage picked with select-to-reply, quoted at the top of the next message.
+  const [quote, setQuote] = useState(null);
+  const taRef = useRef(null);
+  useEffect(() => (images.clear(), setQuote(null)), [threadId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const post = (v) => api(`/api/cprojects/${project.id}/threads/${threadId}/message`, { method: 'POST', body: { text: v } });
   const send = async () => {
     const v = images.attach(text);
     if (!v || sending || images.uploading) return;
     setSending(true);
     try {
-      await api(`/api/cprojects/${project.id}/threads/${threadId}/message`, { method: 'POST', body: { text: v } });
+      await post(withQuote(quote, v));
       setText('');
+      setQuote(null);
       images.clear();
     } catch (e) {
       onError(e);
     }
     setSending(false);
+  };
+  // The reply box in the select-to-reply popover sends straight away.
+  const sendReply = (v) => {
+    post(v).catch(onError);
   };
   const sideQuestion = async () => {
     setMenu(false);
@@ -555,8 +574,8 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
       </div>
       <div className="pjp-dock">
         <PinnedChecklist key={threadId} checklist={t.checklist} status={t.status} />
-        {t.pr?.url ? (
-          <PrBar pr={t.pr} sessionId={threadId} fallbackBranch={t.branch} />
+        {threadPrs(t).length ? (
+          threadPrs(t).map((pr) => <PrBar key={pr.url} pr={pr} sessionId={threadId} fallbackBranch={t.branch} />)
         ) : (
           t.branch && (
             <div className="pjp-prbar none">
@@ -565,9 +584,29 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
           )
         )}
       </div>
+      <QuoteReply
+        listRef={ref}
+        quotable={THREAD_QUOTABLE}
+        onSend={sendReply}
+        onQuote={(q) => {
+          setQuote(q);
+          // Focus inside the tap itself so phones open the keyboard.
+          taRef.current?.focus();
+        }}
+      />
       <div className="pjp-composer">
+        {quote && (
+          <div className="quote-chip">
+            <QuoteMark />
+            <span className="qc-text">{quote}</span>
+            <button onClick={() => setQuote(null)} aria-label="Remove quote" title="Remove quote">
+              ✕
+            </button>
+          </div>
+        )}
         <ImageThumbs images={images} />
         <textarea
+          ref={taRef}
           rows={1}
           value={text}
           placeholder="Steer this thread…"

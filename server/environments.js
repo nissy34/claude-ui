@@ -137,6 +137,12 @@ export function deleteEnvironment(id) {
   save();
 }
 
+// A Project adds its own variables and secrets to its threads (set by the project engine).
+let projectEnv = () => null;
+export function setProjectEnvProvider(fn) {
+  projectEnv = fn;
+}
+
 /**
  * What a session started in this environment adds to its process: extra dirs and variables.
  * The extra dirs were fixed when the chat started (worktree paths where a folder has one).
@@ -145,5 +151,6 @@ export function sessionExtras(meta) {
   const e = getEnvironment(meta?.envId);
   const dirs = Array.isArray(meta?.addDirs) ? meta.addDirs : e ? e.folders.map((f) => f.path) : [];
   const addDirs = dirs.filter((p) => p !== meta.cwd && p !== meta.project && fs.existsSync(p));
-  return { addDirs, env: e ? { ...e.env } : {} };
+  const pe = meta?.cproject ? projectEnv(meta) : null;
+  return { addDirs, env: { ...(e ? e.env : {}), ...(pe || {}) } };
 }

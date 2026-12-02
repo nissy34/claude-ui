@@ -16,6 +16,7 @@
     "test:resize": "node scripts/test-resize.mjs",
     "test:thread-panels": "node scripts/test-thread-panels.mjs",
     "test:thread-images": "node scripts/test-thread-images.mjs",
+    "test:thread-quote": "node scripts/test-thread-quote.mjs",
     "test:runner": "node scripts/test-runner.mjs",
     "test:runner-chats": "node scripts/test-runner-chats.mjs",
     "test:self-update": "node scripts/test-self-update.mjs",
@@ -28,7 +29,8 @@
     "test:git-identity": "node scripts/test-git-identity.mjs",
     "test:pr": "node scripts/test-pr-status.mjs",
     "test:pr-bar": "node scripts/test-pr-bar.mjs",
-    "test:diagnose": "node scripts/test-diagnose.mjs"
+    "test:diagnose": "node scripts/test-diagnose.mjs",
+    "test:project-env": "node scripts/test-project-env.mjs"
   },
   "engines": {
     "node": ">=20.6"

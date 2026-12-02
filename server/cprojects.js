@@ -24,6 +24,8 @@ import { changedFiles, createWorktree, isGitRepo, removeWorktree, worktreeMerged
 import { ownsPr, prStatus } from './pr-status.js';
 import { prOpts } from './pr-cache.js';
 import { rawUrl } from './artifacts.js';
+import { cleanEnv, runSetup, sandboxSupport, setupSummary, SETUP_MAX } from './project-env.js';
+import { parseEnv, setProjectEnvProvider } from './environments.js';
 import { coordinatorPrompt, threadPrompt, instructionsBlock, memoryBlock } from './cproject-prompts.js';
 import { ProjectMemory, collapseMemoryEvents } from './cproject-memory.js';
 import { NOTE_KINDS, NOTE_MAX_CHARS, NOTES_PER_HOUR, MEMORY_FILE_FOR, cleanFiles, liveNotes, noteLine, noteMatchesThread, packNotes, search, similarThreads } from './cproject-notes.js';
@@ -68,6 +70,12 @@ export const DEFAULT_SETTINGS = {
   goal: '',
   instructions: '',
   folders: [], // [{ path }] the first is where threads work (a worktree per thread when it is a git repo)
+  env: {}, // variables for every thread's processes
+  setupScript: '', // runs in each new thread's folder before Claude starts there
+  // What threads can reach on the network. full: anything, no prompts. limited: only allowedDomains
+  // (others ask the user). none: nothing. limited and none are enforced by the CLI's own sandbox for
+  // commands Claude runs, and by a PreToolUse hook for WebFetch (networkSettings below).
+  network: { access: 'full', allowedDomains: [] },
   models: {
     coordinator: { model: 'sonnet', effort: 'low' },
     thread: { model: 'opus', effort: 'high' },
@@ -132,12 +140,77 @@ export function mergeSettings(base, patch = {}) {
   return out;
 }
 
+export const NETWORK_ACCESS = ['full', 'limited', 'none'];
+const DOMAIN_RE = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d{1,5})?$/;
+
+/** A domain the user typed or a URL/host a tool asked for, as an allowlist entry ('' if it isn't one). */
+export function cleanDomain(d) {
+  let x = String(d || '').trim().toLowerCase();
+  if (/^[a-z]+:\/\//.test(x)) {
+    try {
+      x = new URL(x).host;
+    } catch {
+      return '';
+    }
+  }
+  x = x.replace(/\/.*$/, '').replace(/\.$/, '');
+  return DOMAIN_RE.test(x) ? x : '';
+}
+
+function cleanNetwork(n) {
+  const access = NETWORK_ACCESS.includes(n?.access) ? n.access : 'full';
+  const list = Array.isArray(n?.allowedDomains) ? n.allowedDomains : String(n?.allowedDomains || '').split(/[\r\n,]+/);
+  const allowedDomains = [...new Set(list.map(cleanDomain).filter(Boolean))].slice(0, 300);
+  return { access, allowedDomains };
+}
+
+/** Whether a host is on an allowlist (exact, or *.example.com for its subdomains). */
+export function domainAllowed(host, list) {
+  host = String(host || '').toLowerCase().replace(/:\d+$/, '');
+  return list.some((d) => {
+    const bare = d.replace(/:\d+$/, '');
+    return bare.startsWith('*.') ? host.endsWith(bare.slice(1)) : host === bare;
+  });
+}
+
+/**
+ * The --settings part that enforces a project's network access in a thread. The CLI's sandbox
+ * (bubblewrap on Linux, Seatbelt on macOS) keeps commands Claude runs to the allowed domains; a
+ * host off the list asks the user (a SandboxNetworkAccess permission card). Only the network
+ * layer is used: the filesystem stays as it is today. WebFetch runs in the CLI itself, outside
+ * the sandbox, so a PreToolUse hook checks its URL against the same list.
+ */
+export function networkSettings(net, hookUrl) {
+  if (!net || net.access === 'full') return { permissions: { allow: ['WebFetch'] } };
+  const none = net.access === 'none';
+  const out = {
+    sandbox: {
+      enabled: true,
+      failIfUnavailable: true, // never quietly run unsandboxed when the user asked for a limit
+      allowUnsandboxedCommands: false,
+      ...(fs.existsSync('/.dockerenv') ? { enableWeakerNestedSandbox: true } : {}),
+      filesystem: { disabled: true },
+      network: none ? { allowedDomains: [], deniedDomains: ['*'] } : { allowedDomains: net.allowedDomains },
+    },
+    permissions: none ? { deny: ['WebFetch', 'WebSearch'] } : { allow: net.allowedDomains.map((d) => `WebFetch(domain:${d.replace(/:\d+$/, '')})`) },
+  };
+  if (!none && hookUrl) {
+    out.hooks = {
+      PreToolUse: [{ matcher: 'WebFetch', hooks: [{ type: 'http', url: hookUrl, headers: { 'x-cw-token': '$CW_INTERNAL_TOKEN', 'x-cw-session': '$CW_SESSION_ID' }, allowedEnvVars: ['CW_INTERNAL_TOKEN', 'CW_SESSION_ID'], timeout: 5 }] }],
+    };
+  }
+  return out;
+}
+
 /** Checks and normalises settings from the UI, the MCP or a coordinator tool. */
 export function cleanSettings(s) {
   const out = mergeSettings(DEFAULT_SETTINGS, s);
   out.name = clipText(String(out.name || '').trim() || 'Untitled project', 80);
   out.goal = clipText(String(out.goal || '').trim(), 8000);
   out.instructions = String(out.instructions || '').slice(0, 16_000);
+  out.env = cleanEnv(out.env);
+  out.network = cleanNetwork(out.network);
+  out.setupScript = String(out.setupScript || '').slice(0, SETUP_MAX);
   out.folders = (Array.isArray(out.folders) ? out.folders : []).map((f) => (typeof f === 'string' ? { path: f } : { path: String(f.path || '') })).filter((f) => f.path);
   for (const role of ['coordinator', 'thread']) {
     const m = out.models[role];
@@ -381,7 +454,10 @@ export function reduce(st, ev) {
       if (st.threads[ev.body.session] && ev.body.final) st.threads[ev.body.session].error = clipText(ev.body.text, 500);
       break;
     case 'pr.updated':
-      if (t) t.pr = ev.body.pr;
+      if (t) {
+        t.prs = ev.body.prs || (ev.body.pr ? [ev.body.pr] : []);
+        t.pr = ev.body.prs ? primaryPr(t.prs) : ev.body.pr;
+      }
       break;
     case 'project.paused':
       st.paused = { reason: ev.body.reason, at: ev.ts, ...(ev.body.auth ? { auth: true } : {}) };
@@ -444,14 +520,72 @@ export function threadStatus(st, t, live = {}) {
   if (live.busy) return 'working';
   if ((st.queue[t.id] || []).length || st.inflight[t.id]) return 'queued';
   if (st.limit && st.working[t.id]) return 'snoozed';
-  if (t.pr && t.pr.state === 'OPEN' && (t.pr.review === 'APPROVED' || t.pr.autoMerge)) return 'landing';
-  if (t.pr && (t.pr.state === 'OPEN' || t.pr.state === 'DRAFT')) return 'review';
+  const open = threadPrs(t).filter((x) => x.state === 'OPEN' || x.state === 'DRAFT');
+  if (open.length && open.every((x) => x.state === 'OPEN' && (x.review === 'APPROVED' || x.autoMerge))) return 'landing';
+  if (open.length) return 'review';
   return 'idle';
 }
 
 // ---------------------------------------------------------------------------------------------
 // One project
 // ---------------------------------------------------------------------------------------------
+// ------------------------------------------------------------------ thread pull requests
+const MAX_THREAD_PRS = 4;
+const isOpenPr = (x) => x?.state === 'OPEN' || x?.state === 'DRAFT';
+
+/** A thread's PRs (older threads stored only t.pr). */
+export const threadPrs = (t) => (t?.prs?.length ? t.prs : t?.pr?.url ? [t.pr] : []);
+
+/** The PR a thread's single-PR views show: the first open one, else the first. */
+export const primaryPr = (prs) => prs.find(isOpenPr) || prs[0] || null;
+
+/** What a thread keeps of a prStatus() PR. */
+export function slimPr(pr, linked) {
+  return { linked: linked || undefined, number: pr.number, url: pr.url, title: pr.title, state: pr.state, review: pr.review, autoMerge: pr.autoMerge, head: pr.head, additions: pr.additions, deletions: pr.deletions, summary: pr.summary, failing: (pr.checks || []).filter((c) => c.state === 'fail').map((c) => c.name).slice(0, 10) };
+}
+
+/**
+ * How a thread's PRs changed between two polls: null when nothing did; quiet when only sizes or
+ * branches changed (a push) or a PR picked up the old way dropped off; wake on a new CI failure
+ * or a "changes requested" review on any of them; allMerged when one was just merged and none is
+ * still open.
+ */
+export function prChanges(before, now) {
+  if (JSON.stringify(before) === JSON.stringify(now)) return null;
+  const key = (x) => String(x.url).toLowerCase();
+  const prev = new Map(before.map((x) => [key(x), x]));
+  const core = (x) => JSON.stringify({ ...x, head: 0, additions: 0, deletions: 0 });
+  const lines = [];
+  let wake = false;
+  let merged = false;
+  for (const x of now) {
+    const b = prev.get(key(x));
+    if (b && core(b) === core(x)) continue;
+    const newFail = x.summary?.fail > 0 && (!b || x.failing.some((n) => !(b.failing || []).includes(n)));
+    const changesRequested = x.review === 'CHANGES_REQUESTED' && b?.review !== 'CHANGES_REQUESTED';
+    const justMerged = x.state === 'MERGED' && b?.state !== 'MERGED';
+    wake ||= !!(newFail || changesRequested);
+    merged ||= justMerged;
+    lines.push(
+      justMerged
+        ? `PR #${x.number} was merged.`
+        : newFail
+          ? `CI is failing on PR #${x.number}: ${x.failing.join(', ')}. Look at the failures and fix them.`
+          : changesRequested
+            ? `A reviewer requested changes on PR #${x.number}. Read the review comments (gh pr view ${x.number} --comments) and address them.`
+            : !b
+              ? `PR #${x.number} is open.`
+              : `PR #${x.number}: ${x.state.toLowerCase()}, checks ${x.summary.pass} passing, ${x.summary.fail} failing, ${x.summary.pending} pending${x.review ? `, review ${x.review.toLowerCase()}` : ''}.`,
+    );
+  }
+  // Gone: say so only for a PR the thread's own branch had; PRs picked up the old way drop off quietly.
+  const nowKeys = new Set(now.map(key));
+  for (const b of before) if (!nowKeys.has(key(b)) && !b.linked) lines.push(`PR #${b.number} is gone.`);
+  if (!lines.length) return { summary: '', quiet: true, wake: false, allMerged: false };
+  if (now.filter(isOpenPr).length && merged) lines.push(`Still open: ${now.filter(isOpenPr).map((x) => `#${x.number}`).join(', ')}.`);
+  return { summary: lines.join(' '), quiet: false, wake, allMerged: merged && !now.some(isOpenPr) };
+}
+
 export class Project {
   constructor(engine, dir) {
     this.engine = engine;
@@ -467,6 +601,7 @@ export class Project {
     this.lastInput = new Map(); // session -> the wake (or typed message) it was last handed, for idempotency keys
     this.wakeEvents = new Map(); // session -> ids of the events in the wake it is handling now
     this.timers = new Map();
+    this.setups = new Map(); // sid -> the setup script running in a new thread's folder
     this.load();
   }
 
@@ -928,7 +1063,7 @@ export class Project {
         const waits = [...(t.dependsOn || []).filter((d) => !this.state.threads[d]?.resolved).map((d) => `thread "${this.state.threads[d]?.title || d}"`), ...(st === 'waiting' ? ['the user'] : [])];
         return {
           id: t.id,
-          text: `- ${t.id} "${t.title}" · ${STATUS_LABEL[st]}${step ? ` · now: ${clipText(step, 100)}` : ''}${t.checklist?.steps?.length ? ` (${t.checklist.steps.filter((x) => x.status === 'completed').length}/${t.checklist.steps.length})` : ''}\n  brief: ${clipText(String(t.brief || '').replace(/\s+/g, ' '), 140)}${t.lastPost ? `\n  last post (${t.lastPost.kind}): ${clipText(t.lastPost.text.replace(/\s+/g, ' '), 200)}` : ''}${t.changedFiles?.length ? `\n  changed: ${t.changedFiles.slice(0, 8).join(', ')}${t.changedFiles.length > 8 ? ` +${t.changedFiles.length - 8}` : ''}` : ''}${waits.length ? `\n  waits on: ${waits.join(', ')}` : ''}${t.pr?.url ? `\n  PR: ${t.pr.url} (${String(t.pr.state || '').toLowerCase()})` : ''}`,
+          text: `- ${t.id} "${t.title}" · ${STATUS_LABEL[st]}${step ? ` · now: ${clipText(step, 100)}` : ''}${t.checklist?.steps?.length ? ` (${t.checklist.steps.filter((x) => x.status === 'completed').length}/${t.checklist.steps.length})` : ''}\n  brief: ${clipText(String(t.brief || '').replace(/\s+/g, ' '), 140)}${t.lastPost ? `\n  last post (${t.lastPost.kind}): ${clipText(t.lastPost.text.replace(/\s+/g, ' '), 200)}` : ''}${t.changedFiles?.length ? `\n  changed: ${t.changedFiles.slice(0, 8).join(', ')}${t.changedFiles.length > 8 ? ` +${t.changedFiles.length - 8}` : ''}` : ''}${waits.length ? `\n  waits on: ${waits.join(', ')}` : ''}${threadPrs(t).map((x) => `\n  PR: ${x.url} (${String(x.state || '').toLowerCase()})`).join('')}`,
         };
       });
   }
@@ -1019,6 +1154,7 @@ export class Project {
       return false;
     }
     if (this.state.inflight[sid] || s.isBusy() || s.inbox.length) return false;
+    if (this.setups.has(sid)) return false; // its first wake waits for the setup script (pumped again when it ends)
     if (s.meta.worktreeRemoved && this.state.threads[sid]) {
       // Its worktree was removed after its branch merged: give it a fresh one before it works again,
       // so a reopened thread never edits the main checkout.
@@ -1375,7 +1511,7 @@ export class Project {
       .map((t) => {
         const st = this.statusOf(t.id);
         const cl = t.checklist?.steps?.length ? ` · ${t.checklist.steps.filter((x) => x.status === 'completed').length}/${t.checklist.steps.length} steps` : '';
-        return `- ${t.id} "${t.title}" · ${STATUS_LABEL[st]}${cl}${t.pr?.url ? ` · PR ${t.pr.url}` : ''}${t.lastPost ? ` · last post (${t.lastPost.kind}): ${clipText(t.lastPost.text, 200)}` : ''}`;
+        return `- ${t.id} "${t.title}" · ${STATUS_LABEL[st]}${cl}${threadPrs(t).map((x) => ` · PR ${x.url}`).join('')}${t.lastPost ? ` · last post (${t.lastPost.kind}): ${clipText(t.lastPost.text, 200)}` : ''}`;
       })
       .join('\n');
   }
@@ -1549,6 +1685,7 @@ export class Project {
       branch: t.branch,
       cwd: t.cwd,
       pr: t.pr,
+      prs: threadPrs(t),
       cost: t.cost,
       tokens: t.tokens || 0,
       context: s ? { used: s.meta.contextTokens || 0, window: s.meta.contextWindow, compactWindow: s.meta.compactWindow, model: s.meta.activeModel || s.meta.model } : null,
@@ -1611,6 +1748,7 @@ export class Project {
     return {
       ...this.summary(),
       settings: this.settings,
+      sandbox: sandboxSupport(),
       coordinatorId: this.state.coordinator,
       coordinator: coord ? { id: coord.id, busy: coord.turns > 0, live: coord.running, contextTokens: coord.meta.contextTokens || 0, context: { used: coord.meta.contextTokens || 0, window: coord.meta.contextWindow, compactWindow: coord.meta.compactWindow, model: coord.meta.activeModel || coord.meta.model }, model: coord.meta.model, effort: coord.meta.effort, queued: (this.state.queue[coord.id] || []).length } : null,
       threads: Object.values(this.state.threads).map((t) => this.threadSummary(t)),
@@ -1677,6 +1815,7 @@ export class Project {
           waitingOn: waits,
           lastPost: t.lastPost ? { kind: t.lastPost.kind, text: clipText(t.lastPost.text, 400), at: t.lastPost.ts } : null,
           pr: t.pr?.url ? { number: t.pr.number, url: t.pr.url, state: t.pr.state, checks: t.pr.summary || null, additions: t.pr.additions ?? null, deletions: t.pr.deletions ?? null } : null,
+          ...(threadPrs(t).length > 1 ? { prs: threadPrs(t).map((x) => ({ number: x.number, url: x.url, state: x.state, checks: x.summary || null })) } : {}),
           branch: t.branch || null,
           changedFiles: (t.changedFiles || []).length,
           updatedAt: t.lastActivity || null,
@@ -1722,7 +1861,7 @@ export class Project {
     const isCoord = m.id === this.state.coordinator;
     const t = this.state.threads[m.id];
     const role = isCoord ? coordinatorPrompt(this.settings) : threadPrompt({ ...this.settings, viewDataUrl: this.viewDataUrl() }, { title: t?.title || m.name, branch: t?.branch || m.worktree?.branch, libraryDir: path.join(this.libraryDir, slug(t?.title || m.name)) });
-    const prompt = [role, instructionsBlock(this.settings), memoryBlock(this.memory.index())].filter(Boolean).join('\n\n');
+    const prompt = [role, setupBlock(this.settings, m, isCoord), instructionsBlock(this.settings), memoryBlock(this.memory.index())].filter(Boolean).join('\n\n');
     const addDirs = [this.libraryDir];
     for (const f of this.settings.folders.slice(isCoord ? 0 : 1)) if (f.path && f.path !== m.cwd && fs.existsSync(f.path)) addDirs.push(f.path);
     const cfg = { prompt, addDirs, role: isCoord ? 'coordinator' : 'thread' };
@@ -1739,12 +1878,16 @@ export class Project {
       // own todo tools keep a second, invisible list and nudge the model toward it, so the pinned
       // one went stale: turn them off. (TaskStop/TaskOutput for background jobs stay.)
       cfg.disallowed = ['mcp__sessions', ...CLI_TODO_TOOLS];
-      const settings = {};
-      if (this.settings.policy.askRules.length) settings.permissions = { ask: this.settings.policy.askRules };
+      const net = networkSettings(this.settings.network, config.internalUrl && process.env.CW_PROJECT_HOOKS !== '0' ? `${config.internalUrl}/internal/cproject/webfetch` : null);
+      const settings = { ...(net.sandbox ? { sandbox: net.sandbox } : {}) };
+      const perms = { ...net.permissions };
+      if (this.settings.policy.askRules.length) perms.ask = this.settings.policy.askRules;
+      if (Object.keys(perms).length) settings.permissions = perms;
       // Notes from other threads reach a thread mid-turn: after each tool call the CLI asks the
       // engine (an HTTP hook), which answers with the pending notes as additionalContext.
       if (config.internalUrl && process.env.CW_PROJECT_HOOKS !== '0') {
         settings.hooks = {
+          ...(net.hooks || {}),
           PostToolUse: [
             {
               matcher: '*',
@@ -1767,6 +1910,15 @@ export class Project {
   }
 }
 
+/** What a thread's prompt says about the setup script that ran in its folder. */
+function setupBlock(settings, m, isCoord) {
+  if (isCoord || !m.setup) return '';
+  const r = m.setup;
+  const head = `Before you started, the project's setup script ran in your working folder: ${setupSummary(r).replace(/^Setup script /, '')}. Its full log is ${r.log}.`;
+  if (r.code === 0) return head;
+  return `${head} Check whether it matters for your task, and tell the user in your result if it blocked anything. Last lines:\n${r.tail}`;
+}
+
 function coordinatorDecisions(st) {
   return Object.values(st.decisions).some((d) => !d.thread && !d.answer);
 }
@@ -1778,6 +1930,12 @@ export class ProjectEngine {
   constructor(store) {
     this.store = store;
     this.projects = new Map();
+    // A thread's processes (the CLI, ! commands, terminals) get the project's variables.
+    setProjectEnvProvider((meta) => {
+      const p = this.projects.get(meta.cproject);
+      if (!p?.state.threads[meta.id]) return null;
+      return { ...p.settings.env };
+    });
     this.listeners = new Set();
     for (const name of fs.readdirSync(ROOT)) {
       const dir = path.join(ROOT, name);
@@ -1791,6 +1949,7 @@ export class ProjectEngine {
     store.onRecord = (s, ev) => this.projectOf(s)?.onRecord(s, ev);
     store.onSignal = (s, kind, info) => this.projectOf(s)?.onSignal(s, kind, info);
     store.projectLaunch = (s) => this.projectOf(s)?.launchConfig(s) || null;
+    store.onAlwaysAllow = (s, perm) => this.alwaysAllowHost(s, perm);
     // Recover after a restart: confirm or re-queue wakes that were in flight, flag turns cut off.
     // (After the session runner's processes are picked up, so turns still running count as running.)
     setTimeout(() => Promise.resolve(store.ready).then(() => this.recover()), 1500).unref?.();
@@ -1836,7 +1995,9 @@ export class ProjectEngine {
     const id = newId('prj');
     const dir = path.join(ROOT, id);
     fs.mkdirSync(dir, { recursive: true });
-    const settings = cleanSettings({ ...input, createdAt: Date.now() });
+    const rest = { ...(input || {}) };
+    if (rest.env !== undefined) rest.env = parseEnv(rest.env);
+    const settings = cleanSettings({ ...rest, createdAt: Date.now() });
     settings.createdAt = Date.now();
     writeJsonAtomic(path.join(dir, 'project.json'), settings);
     const p = new Project(this, dir);
@@ -1859,6 +2020,11 @@ export class ProjectEngine {
 
   update(p, patch, { by = 'user' } = {}) {
     const before = p.settings;
+    patch = { ...patch };
+    // Variables: checked strictly here (a bad name is an error, not silently dropped).
+    if (patch.env !== undefined) patch.env = parseEnv(patch.env);
+    const netChanged = patch.network !== undefined && JSON.stringify(cleanNetwork(patch.network)) !== JSON.stringify(before.network || {});
+    const envChanged = netChanged || (patch.env !== undefined && JSON.stringify(patch.env) !== JSON.stringify(before.env || {})) ;
     const next = cleanSettings(mergeSettings(before, patch));
     next.createdAt = before.createdAt;
     next.archived = patch.archived ?? before.archived;
@@ -1879,6 +2045,9 @@ export class ProjectEngine {
       if ((cm.effort || null) !== (c.meta.effort || null)) c.setEffort(cm.effort || '').catch?.(() => {});
       c.meta.name = `${next.name} · coordinator`;
     }
+    // Threads pick up new network settings and variables: an idle one restarts its CLI now (the conversation
+    // resumes), a busy one as soon as its turn ends.
+    if (envChanged) for (const sid of Object.keys(p.state.threads)) this.store.get(sid)?.restartForEnv?.();
     p.append({ type: 'settings.changed', from: { kind: by }, trust: by === 'user' ? 'principal' : 'relay', body: { keys: Object.keys(patch) } });
     p.schedulePump();
     return p;
@@ -2018,6 +2187,8 @@ export class ProjectEngine {
     if (wt) s.meta.worktree = wt;
     if (src) src.forkInto(s);
     this.store.save();
+    // A side question shares its parent's folder, which was set up already.
+    if (!sideOf) this.runSetup(p, s);
     const valid = (Array.isArray(cites) ? cites : [cites]).filter((id) => p.byId.get(id)?.type === 'user.message');
     const deps = (Array.isArray(dependsOn) ? dependsOn : []).filter((id) => p.state.threads[id]);
     const by = startedBy === 'user' ? { kind: 'user' } : startedBy === 'desktop' ? { kind: 'desktop' } : { kind: 'coordinator' };
@@ -2031,6 +2202,30 @@ export class ProjectEngine {
       ...(src && !brief ? { to: [] } : {}),
     });
     return s;
+  }
+
+  /**
+   * Runs the project's setup script in a thread's (new) folder. The thread's first wake waits for it
+   * (tryDeliver), and the result goes in the thread's transcript and, through launchConfig, its prompt.
+   */
+  runSetup(p, s) {
+    const script = p.settings.setupScript;
+    if (!script?.trim() || p.setups.has(s.id)) return null;
+    s.record({ k: 'notice', text: 'Running the project setup script…' });
+    const logFile = path.join(p.file('setup-logs'), `${s.id}.log`);
+    const run = runSetup({ script, cwd: s.meta.cwd, env: { ...p.settings.env }, logFile })
+      .then((r) => {
+        s.meta.setup = { code: r.code, ms: r.ms, tail: r.tail, log: r.log, timedOut: r.timedOut, at: Date.now() };
+        if (r.code === 0) s.record({ k: 'notice', text: setupSummary(r) });
+        else s.record({ k: 'error', text: `${setupSummary(r)}. Claude starts anyway and is told. Last lines:\n${r.tail}` });
+        this.store.save();
+      })
+      .finally(() => {
+        p.setups.delete(s.id);
+        p.schedulePump();
+      });
+    p.setups.set(s.id, run);
+    return run;
   }
 
   /** A side question (/btw): a fork of a thread, in its worktree, that answers the user without waking the coordinator. */
@@ -2098,8 +2293,8 @@ export class ProjectEngine {
     const s = this.store.get(sid);
     if (!t || !s || !fs.existsSync(s.meta.cwd)) return;
     (this.prPolled ||= new Map()).set(sid, Date.now());
-    // Also the newest PR the thread linked to, for threads that work on another branch (e.g. push to a PR's branch).
-    const opts = prOpts(s, { linked: true, maxLinked: 1 });
+    // Also the PRs the thread owns on other branches (it opened several, or pushes to a PR's branch).
+    const opts = prOpts(s, { linked: true, maxLinked: MAX_THREAD_PRS });
     const r = await prStatus(s.meta.cwd, opts);
     if (!r.available) {
       this.ghMissingUntil = Date.now() + 3600_000; // no gh, or not signed in: try again in an hour
@@ -2107,34 +2302,15 @@ export class ProjectEngine {
     }
     // The folder's branch PR, unless the folder moved to some other branch the thread didn't take over (gh pr checkout, push).
     const own = r.pr && (!r.pr.head || !t.branch || r.pr.head === t.branch || ownsPr(opts.refs, r.pr)) ? r.pr : null;
-    const pr = own || r.linked?.[0] || null;
-    if (!pr && !t.pr) return;
-    if (!pr && r.error) return; // gh hiccup: keep the bar
-    const before = t.pr;
-    const slim = pr && { linked: !own || undefined, number: pr.number, url: pr.url, title: pr.title, state: pr.state, review: pr.review, autoMerge: pr.autoMerge, head: pr.head, additions: pr.additions, deletions: pr.deletions, summary: pr.summary, failing: pr.checks.filter((c) => c.state === 'fail').map((c) => c.name).slice(0, 10) };
-    if (JSON.stringify(slim) === JSON.stringify(before)) return;
-    // A PR that was only mentioned (picked up before threads kept to the PRs they own): drop it quietly.
-    if (!slim && before?.linked) return void p.append({ type: 'pr.updated', thread: sid, body: { pr: null, summary: '', quiet: true, wake: false } });
-    // Only the size or branch changed (a new push): update the PR bar without a chat row.
-    const core = (x) => x && JSON.stringify({ ...x, head: 0, additions: 0, deletions: 0 });
-    if (slim && before && core(slim) === core(before)) return void p.append({ type: 'pr.updated', thread: sid, body: { pr: slim, summary: '', quiet: true, wake: false } });
-    const newFail = slim && slim.summary.fail > 0 && (!before || slim.failing.some((n) => !(before.failing || []).includes(n)));
-    const changesRequested = slim && slim.review === 'CHANGES_REQUESTED' && before?.review !== 'CHANGES_REQUESTED';
-    const merged = slim?.state === 'MERGED' && before?.state !== 'MERGED';
-    const summary = !slim
-      ? 'The pull request is gone.'
-      : merged
-        ? `PR #${slim.number} was merged.`
-        : newFail
-          ? `CI is failing on PR #${slim.number}: ${slim.failing.join(', ')}. Look at the failures and fix them.`
-          : changesRequested
-            ? `A reviewer requested changes on PR #${slim.number}. Read the review comments (gh pr view ${slim.number} --comments) and address them.`
-            : !before
-              ? `PR #${slim.number} is open.`
-              : `PR #${slim.number}: ${slim.state.toLowerCase()}, checks ${slim.summary.pass} passing, ${slim.summary.fail} failing, ${slim.summary.pending} pending${slim.review ? `, review ${slim.review.toLowerCase()}` : ''}.`;
-    p.append({ type: 'pr.updated', thread: sid, body: { pr: slim, summary, wake: !!(newFail || changesRequested) && !t.resolved } });
-    if (merged && !t.resolved && !Object.values(p.state.decisions).some((d) => d.thread === sid && !d.answer) && !s.isBusy()) {
-      p.append({ type: 'thread.resolved', thread: sid, body: { auto: 'PR merged' } });
+    const now = [...(own ? [own] : []), ...(r.linked || [])].slice(0, MAX_THREAD_PRS).map((x) => slimPr(x, x !== own));
+    const before = threadPrs(t);
+    if (!now.length && !before.length) return;
+    if (!now.length && r.error) return; // gh hiccup: keep the bar
+    const d = prChanges(before, now);
+    if (!d) return;
+    p.append({ type: 'pr.updated', thread: sid, body: { pr: primaryPr(now), prs: now, summary: d.summary, ...(d.quiet ? { quiet: true } : {}), wake: d.wake && !t.resolved } });
+    if (d.allMerged && !t.resolved && !Object.values(p.state.decisions).some((x) => x.thread === sid && !x.answer) && !s.isBusy()) {
+      p.append({ type: 'thread.resolved', thread: sid, body: { auto: now.length > 1 ? 'PRs merged' : 'PR merged' } });
     }
   }
 
@@ -2143,7 +2319,7 @@ export class ProjectEngine {
     const t = p.state.threads[sid];
     const s = this.store.get(sid);
     if (!t?.resolved || !s?.meta.worktree || s.meta.worktreeRemoved || s.isBusy()) return;
-    if (t.pr?.state !== 'MERGED' && !(await worktreeMerged(s.meta.worktree))) return;
+    if (!(threadPrs(t).length && threadPrs(t).every((x) => x.state === 'MERGED' || x.state === 'CLOSED')) && !(await worktreeMerged(s.meta.worktree))) return;
     await s.stopAndWait?.();
     const r = await removeWorktree(s.meta.worktree).catch((e) => ({ removed: false, kept: e.message }));
     if (r.removed) {
@@ -2176,6 +2352,7 @@ export class ProjectEngine {
       }
       s.meta.worktreeRemoved = false;
       this.store.save();
+      this.runSetup(p, s);
     } catch (e) {
       p.append({ type: 'notice', thread: sid, body: { text: `Couldn't create a new worktree: ${clipText(e.message, 200)}` } });
       s.meta.worktreeRemoved = false;
@@ -2192,7 +2369,7 @@ export class ProjectEngine {
     // Pull requests of open threads with a branch, every 3 minutes each.
     for (const p of this.projects.values()) {
       for (const t of Object.values(p.state.threads)) {
-        if (t.resolved && t.pr?.state !== 'OPEN') continue;
+        if (t.resolved && !threadPrs(t).some((x) => x.state === 'OPEN' || x.state === 'DRAFT')) continue;
         if (now - ((this.prPolled || new Map()).get(t.id) || 0) >= 3 * 60_000) this.checkPr(p, t.id, Math.random() * 5000);
       }
     }
@@ -2268,6 +2445,39 @@ export class ProjectEngine {
   }
 
   /** PostToolUse hook of a thread: hand over pending notes as additionalContext (never starts a turn). */
+  /**
+   * PreToolUse hook for WebFetch in a thread of a Limited project: allowed domains go ahead, others
+   * ask the user (the card's "Always allow" adds the domain to the project, see alwaysAllowHost).
+   */
+  webfetchHook(s, input) {
+    const p = this.projectOf(s);
+    const net = p?.settings.network;
+    if (!p?.state.threads[s.id] || !net || net.access === 'full') return {};
+    let host = '';
+    try {
+      host = new URL(String(input?.tool_input?.url || '')).host;
+    } catch {}
+    const decide = (permissionDecision, permissionDecisionReason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } });
+    if (net.access === 'none') return decide('deny', "This project's network access is None.");
+    if (host && domainAllowed(host, net.allowedDomains)) return decide('allow', `${host} is on this project's allowed domains.`);
+    return decide('ask', `${host || 'This address'} is not on this project's allowed domains.`);
+  }
+
+  /** "Always allow" on a network card in a Limited project's thread: the domain joins the project's list, for every thread. */
+  alwaysAllowHost(s, perm) {
+    const p = this.projectOf(s);
+    const net = p?.settings.network;
+    if (!p?.state.threads[s.id] || net?.access !== 'limited') return;
+    const host = cleanDomain(perm.tool === 'SandboxNetworkAccess' ? perm.input?.host : perm.tool === 'WebFetch' ? perm.input?.url : '');
+    if (!host || net.allowedDomains.includes(host)) return;
+    try {
+      this.update(p, { network: { ...net, allowedDomains: [...net.allowedDomains, host] } });
+      s.record({ k: 'notice', text: `Added ${host} to the project's allowed domains` });
+    } catch (e) {
+      console.warn('always allow host:', e.message);
+    }
+  }
+
   hookNotes(s) {
     const p = this.projectOf(s);
     if (!p || !p.state.threads[s.id]) return {};
@@ -2455,7 +2665,7 @@ export class ProjectEngine {
       case 'list_threads': {
         const all = Object.values(p.state.threads).map((t) => p.threadSummary(t));
         const list = a.include_resolved ? all : all.filter((t) => t.status !== 'resolved');
-        return { threads: list.map((t) => ({ thread_id: t.id, title: t.title, status: t.statusLabel, checklist: t.progress ? `${t.progress.done}/${t.progress.total}` : null, last_post: t.lastPost ? { kind: t.lastPost.kind, text: clipText(t.lastPost.text, 400) } : null, branch: t.branch, pr: t.pr?.url || null, waiting_on_user: t.status === 'waiting' })), running_turns: p.runningThreadTurns() };
+        return { threads: list.map((t) => ({ thread_id: t.id, title: t.title, status: t.statusLabel, checklist: t.progress ? `${t.progress.done}/${t.progress.total}` : null, last_post: t.lastPost ? { kind: t.lastPost.kind, text: clipText(t.lastPost.text, 400) } : null, branch: t.branch, pr: t.pr?.url || null, ...(threadPrs(t).length > 1 ? { prs: threadPrs(t).map((x) => x.url) } : {}), waiting_on_user: t.status === 'waiting' })), running_turns: p.runningThreadTurns() };
       }
       case 'read_thread': {
         const id = threadArg(a.thread_id ?? a.id);

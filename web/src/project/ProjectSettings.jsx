@@ -7,6 +7,7 @@ import { confirmDialog } from '../ui/dialogs.jsx';
 import { fmtTok } from './ProjectUsage.jsx';
 import { fmtReset, windowName } from '../chat/Composer.jsx';
 import { ProjectIcon } from './ProjectView.jsx';
+import { envToText } from '../Environments.jsx';
 
 const PROJECT_COLORS = ['orange', 'blue', 'green', 'purple', 'pink', 'teal', 'yellow', 'red'];
 
@@ -218,6 +219,12 @@ export function NewProjectDialog({ onClose, onCreated, onError, projects, defaul
   );
 }
 
+const NETWORK = [
+  ['none', 'None', "Threads can't reach the internet."],
+  ['limited', 'Limited', 'Threads reach only the domains you allow below. Others ask you in the thread.'],
+  ['full', 'Full', 'Threads can reach any domain, with no prompts.'],
+];
+
 const SECTIONS = [
   ['general', '⚙', 'General'],
   ['memory', '◇', 'Memory'],
@@ -242,7 +249,13 @@ function Row({ label, hint, children, stack }) {
 export function ProjectSettingsModal({ project, section, setSection, onClose, onSelect, onError, reload, onDeleted, projects }) {
   const [s, set] = useState(() => ({ ...project.settings, folders: project.settings.folders.length ? project.settings.folders : [{ path: '' }] }));
   const [saved, setSaved] = useState(false);
-  useEffect(() => setSaved(false), [s, section]);
+  const [envText, setEnvText] = useState(() => envToText(project.settings.env));
+  const [domainsText, setDomainsText] = useState(() => (project.settings.network?.allowedDomains || []).join('\n'));
+  // A domain added from a thread's "Always allow" shows up here without reopening.
+  const serverDomains = (project.settings.network?.allowedDomains || []).join('\n');
+  useEffect(() => setDomainsText(serverDomains), [serverDomains]);
+  const net = s.network || { access: 'full', allowedDomains: [] };
+  useEffect(() => setSaved(false), [s, section, envText]);
   const p = s.policy;
   const setP = (patch) => set({ ...s, policy: { ...p, ...patch } });
   const save = async (patch) => {
@@ -269,17 +282,26 @@ export function ProjectSettingsModal({ project, section, setSection, onClose, on
   };
   const byCost = [...project.threads].sort((a, b) => b.cost - a.cost);
   const done = project.threads.filter((t) => t.status === 'resolved').length;
-  const prs = project.threads.filter((t) => t.pr?.url);
-  const added = prs.reduce((n, t) => n + (t.pr.additions || 0), 0);
-  const removed = prs.reduce((n, t) => n + (t.pr.deletions || 0), 0);
+  const prs = project.threads.flatMap((t) => (t.prs?.length ? t.prs : t.pr?.url ? [t.pr] : []));
+  const added = prs.reduce((n, pr) => n + (pr.additions || 0), 0);
+  const removed = prs.reduce((n, pr) => n + (pr.deletions || 0), 0);
   const total = project.usage.total || 0;
   const share = (c) => (total > 0 ? `${Math.round((c / total) * 100)}%` : '');
   const post = (what) => api(`/api/cprojects/${project.id}/${what}`, { method: 'POST' }).then(reload).catch(onError);
   // Only tabs with editable fields (General, Environment, Advanced) render this.
-  const SaveBar = ({ note }) => (
+  const saveEnvironment = async () => {
+    try {
+      await api(`/api/cprojects/${project.id}`, { method: 'PATCH', body: { ...clean(s), env: envText, network: { access: net.access, allowedDomains: domainsText } } });
+      reload();
+      setTimeout(() => setSaved(true));
+    } catch (err) {
+      onError(err);
+    }
+  };
+  const SaveBar = ({ note, onSave }) => (
     <div className="pjs-save">
       {saved && <span className="muted small">Saved.{note ? ` ${note}` : ''}</span>}
-      <Button variant="primary" onClick={() => save()}>
+      <Button variant="primary" onClick={() => (onSave ? onSave() : save())}>
         Save
       </Button>
     </div>
@@ -365,7 +387,29 @@ export function ProjectSettingsModal({ project, section, setSection, onClose, on
               <Row label="Always ask before" hint="Permission rules for threads, one per line; these prompt you even in Auto mode" stack>
                 <Textarea mono rows={5} value={(p.askRules || []).join('\n')} onChange={(e) => setP({ askRules: e.target.value.split('\n') })} />
               </Row>
-              <SaveBar />
+              <h4>Thread environment</h4>
+              <Row label="Network access" hint={NETWORK.find(([v]) => v === net.access)?.[2]}>
+                <Select value={net.access} onChange={(e) => set({ ...s, network: { ...net, access: e.target.value } })} aria-label="Network access">
+                  {NETWORK.map(([v, l]) => (
+                    <option key={v} value={v}>
+                      {l}
+                    </option>
+                  ))}
+                </Select>
+              </Row>
+              {net.access !== 'full' && project.sandbox && !project.sandbox.ok && <div className="pj-warn small">Threads won't start with this setting until it's fixed: {project.sandbox.why}</div>}
+              {net.access === 'limited' && (
+                <Row label="Allowed domains" hint="One per line; *.example.com covers its subdomains. Applies to commands Claude runs and to WebFetch. Choosing Always allow on a thread's network prompt adds the domain here" stack>
+                  <Textarea mono rows={5} value={domainsText} onChange={(e) => setDomainsText(e.target.value)} placeholder={'github.com\n*.githubusercontent.com\nregistry.npmjs.org\npypi.org\nfiles.pythonhosted.org'} spellCheck={false} />
+                </Row>
+              )}
+              <Row label="Environment variables" hint="KEY=value, one per line (.env format). Every thread's Claude, ! commands, terminals and the setup script get them" stack>
+                <Textarea mono rows={4} value={envText} onChange={(e) => setEnvText(e.target.value)} placeholder={'NODE_ENV=development\nAPI_BASE_URL=https://staging.example.com'} spellCheck={false} />
+              </Row>
+              <Row label="Setup script" hint="Runs with bash in each new thread's folder (its worktree) before Claude starts there, with the variables above. Use it to install dependencies. A failure is shown in the thread and Claude is told; it stops after 20 minutes" stack>
+                <Textarea mono rows={6} value={s.setupScript || ''} onChange={(e) => set({ ...s, setupScript: e.target.value })} placeholder={'#!/bin/bash\nnpm ci'} spellCheck={false} />
+              </Row>
+              <SaveBar note="Running threads pick up network and variable changes at their next turn; the setup script runs for threads started from now on." onSave={saveEnvironment} />
             </>
           )}
           {section === 'usage' && (
