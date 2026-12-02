@@ -133,7 +133,7 @@ const moves = [
   use('Bash', { command: 'git push' }), res('To git@alias:hyperscale/uiscaler.git\n   1234567..89abcde  HEAD -> other'),
 ];
 const t3 = prTargets(prRefs(moves), fr.repoDirs, fr.originOf, repo).map((x) => `${x.view.split('/').pop()} in ${x.dir === repo2 ? 'scaler' : x.dir === repo ? 'streamer' : x.dir}`);
-check(JSON.stringify(t3) === JSON.stringify(['other in streamer', '14 in streamer', '13 in streamer', '12 in streamer', '11 in streamer']), "subshell, failed, background and out-of-folder cds don't move later refs; an unknown push URL falls back to the chat's folder", t3);
+check(JSON.stringify(t3) === JSON.stringify(['14 in streamer', '13 in streamer', '12 in streamer', '11 in streamer']), "subshell, failed, background and out-of-folder cds don't move later refs; a push to a host gh doesn't know is skipped", t3);
 execFileSync('git', ['remote', 'set-url', '--push', 'origin', 'git@alias:hyperscale/uiscaler.git'], { cwd: repo2 });
 const fr2 = await folderRepos([repo, repo2]);
 check(fr2.repoDirs.get('alias/hyperscale/uiscaler') === repo2, "a remote's separate push URL maps to its folder");
@@ -159,6 +159,15 @@ check(JSON.stringify(r.linked.map((p) => p.url.replace(/^.*hyperscale\//, ''))) 
 check(!ownsPr(refs4, { number: 45, head: 'x', url: `${base}45` }, repo, r.folders), "ownsPr: #45 merged in the clone doesn't claim the folder's own #45");
 r = await mode('none', { refs: ['branch:feat @repo:github-chf01.example.com/hyperscale/elsewhere', 'branch:multisession @repo:github-chf01.example.com/hyperscale/elsewhere'] });
 check(r.linked.length === 1, "a branch pushed to a repo no folder has is looked up in that repo (gh -R)", r.linked);
+check(JSON.stringify(T(['typed:see https://github.com/facebook/react/pull/123', `typed:mine ${base}5`])) === '[5]', "a link the user typed to some other project's PR doesn't count; one to the folder's repo does");
+check(JSON.stringify(prTargets(prRefs([use('mcp__github__merge_pull_request', { owner: 'acme', repo: 'tool', pull_number: 12 })]), new Map([[KEY, repo]]), new Map([[repo, KEY]]), repo).map((x) => x.view)) === JSON.stringify(['https://github.com/acme/tool/pull/12']), 'a GitHub MCP PR is looked up on github.com, not the folder\'s Enterprise host');
+check(JSON.stringify(prTargets(['branch:feat @repo:gitlab.com/x/y'], new Map([[KEY, repo]]), new Map([[repo, KEY]]), repo)) === '[]', 'a push to GitLab is not asked of gh');
+// A folder that is a package inside a monorepo: the monorepo root above it is not a "nested" repo.
+const mono = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-mono-'));
+execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: mono });
+fs.mkdirSync(path.join(mono, 'pkg', 'src'), { recursive: true });
+check(JSON.stringify(await nestedRepos(['#5 @dir:src', '#6 @dir:.'], path.join(mono, 'pkg'))) === '[]', 'nestedRepos: a monorepo root above the folder, or the folder itself, is not added');
+fs.rmSync(mono, { recursive: true, force: true });
 
 // A thread with several PRs (server/cprojects.js prChanges): wakes for any, resolves when none is open.
 console.log('Several PRs in one thread');
