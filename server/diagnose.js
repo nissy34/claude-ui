@@ -116,12 +116,16 @@ export function openDiagnosis(store, target, question) {
   return { session: s, reused: !!live };
 }
 
+/** The diagnose MCP server a helper starts now (ChatSession restarts a helper launched with another). */
+export const diagnoseMcpPath = (store) => path.join(helperSourceDir(store), 'server', 'mcp-diagnose.js');
+
 /** Launch arguments for a helper chat (ChatSession.ensureProcess). */
 export function diagnoseLaunch(s) {
   const m = s.meta;
   const target = s.store.get(m.diagnose.target);
   const src = helperSourceDir(s.store);
-  const args = ['--mcp-config', JSON.stringify({ mcpServers: { diagnose: { type: 'stdio', command: process.execPath, args: [path.join(src, 'server', 'mcp-diagnose.js')] } } }), '--strict-mcp-config'];
+  m.diagnose.launchedFrom = diagnoseMcpPath(s.store);
+  const args = ['--mcp-config', JSON.stringify({ mcpServers: { diagnose: { type: 'stdio', command: process.execPath, args: [m.diagnose.launchedFrom] } } }), '--strict-mcp-config'];
   args.push('--append-system-prompt', diagnosePrompt(target || { meta: { id: m.diagnose.target, name: m.diagnose.targetName } }));
   args.push('--tools', 'Read,Grep,Glob', '--allowedTools', ['Read', 'Grep', 'Glob', ...DIAGNOSE_TOOLS.map((t) => `mcp__diagnose__${t}`)].join(','));
   const cwd = target?.meta.cwd || m.diagnose.targetCwd;

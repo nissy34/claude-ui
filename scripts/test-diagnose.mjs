@@ -274,8 +274,64 @@ async function withOldRunner() {
   }
 }
 
+// A helper started by a server from before the shared copy (cb16948) asked the runner for an MCP
+// file the runner didn't have, and its CLI lives on across the deploy. After the deploy, its next
+// message must restart it with the tools from the shared copy.
+async function helperFromBeforeDeploy() {
+  console.log('helper started before the deploy');
+  const oldSrv = path.join(tmp, 'old-server');
+  fs.mkdirSync(oldSrv);
+  execFileSync('sh', ['-c', `git -C "${root}" archive cb16948 server scripts package.json | tar -x -C "${oldSrv}"`]);
+  fs.symlinkSync(path.join(root, 'node_modules'), path.join(oldSrv, 'node_modules'));
+  const sock = path.join(tmp, 'runner3', 'runner.sock');
+  const port3 = port + 2;
+  const env3 = { ...env, CW_PORT: String(port3), CW_DATA_DIR: path.join(tmp, 'data3'), CW_RUNNER: sock, CW_RUNNER_SOCKET: sock };
+  const runner = spawn(process.execPath, [path.join(oldSrv, 'server', 'runner.js')], { env: env3, stdio: 'ignore' });
+  await until(async () => fs.existsSync(sock));
+  const base3 = `http://127.0.0.1:${port3}`;
+  let ck = '';
+  const startServer = async (dir) => {
+    const p = spawn(process.execPath, [path.join(dir, 'server', 'index.js')], { env: env3, stdio: ['ignore', 'pipe', 'pipe'] });
+    p.stderr.on('data', (d) => process.env.VERBOSE && process.stderr.write(d));
+    await until(() => fetch(base3 + '/api/me').then(() => true));
+    const lg = await fetch(base3 + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'pw' }) });
+    ck = (lg.headers.get('set-cookie') || '').split(';')[0];
+    return p;
+  };
+  const stop = (p) => new Promise((r) => (p.once('exit', r), p.kill('SIGTERM')));
+  const ws3 = (id, send) =>
+    new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port3}/ws?id=${id}`, { headers: { cookie: ck } });
+      ws.once('message', (d) => {
+        if (send) ws.send(JSON.stringify(send));
+        setTimeout(() => ws.close(), send ? 300 : 0);
+        resolve(JSON.parse(d));
+      });
+      ws.once('error', reject);
+    });
+  let srv = await startServer(oldSrv);
+  try {
+    const post = async (p, body) => (await fetch(base3 + p, { method: 'POST', headers: { 'content-type': 'application/json', cookie: ck }, body: JSON.stringify(body) })).json();
+    const { session: c } = await post('/api/sessions', { cwd: repo, kind: 'chat', name: 'Before the deploy' });
+    // The runner's image has no such file, like /app in bamba's runner.
+    fs.rmSync(path.join(oldSrv, 'server', 'mcp-diagnose.js'));
+    const { session: h } = await post(`/api/sessions/${c.id}/diagnose`, { question: '@@call diagnose__overview {}' });
+    const broken = await until(async () => (await ws3(h.id)).events.find((e) => e.k === 'tool_result'));
+    check(/Connection closed/.test(broken?.text || ''), 'before the deploy the helper tools fail (as on bamba)', broken?.text);
+    await stop(srv);
+    srv = await startServer(root);
+    await ws3(h.id, { t: 'send', text: '@@call diagnose__overview {}' });
+    const ok = await until(async () => (await ws3(h.id)).events.filter((e) => e.k === 'tool_result')[1]);
+    check(ok && !ok.isError && ok.text.includes('"Before the deploy"'), "after the deploy the same helper's next message restarts it with working tools", ok?.text?.slice(0, 300));
+  } finally {
+    await stop(srv);
+    runner.kill();
+  }
+}
+
 main()
   .then(withOldRunner)
+  .then(helperFromBeforeDeploy)
   .catch((e) => {
     failures++;
     console.error(e);

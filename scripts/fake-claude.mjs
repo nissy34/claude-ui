@@ -69,8 +69,18 @@ for (const [name, cfg] of Object.entries(mcpCfg)) {
       waiters.delete(m.id);
     } catch {}
   });
+  // A server that couldn't start or quit answers every call with an error (the real CLI: connection closed).
+  let dead = false;
+  const closed = () => ({ error: { code: -32000, message: `MCP server "${name}" failed: Connection closed` } });
+  p.on('error', () => p.emit('exit'));
+  p.on('exit', () => {
+    dead = true;
+    for (const w of waiters.values()) w(closed());
+    waiters.clear();
+  });
   const rpc = (method, params) =>
     new Promise((resolve) => {
+      if (dead) return resolve(closed());
       const i = ++id;
       waiters.set(i, resolve);
       p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: i, method, params }) + '\n');

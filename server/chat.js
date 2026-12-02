@@ -50,7 +50,7 @@ import { coauthorAttribution } from './git-identity.js';
 import { globalNotesPrompt } from './notes.js';
 import { firstExchange, generateTitle, queueTitle, transcriptTitle } from './chat-title.js';
 import { bgTaskMethods, isTaskMessage } from './bg-tasks.js';
-import { diagnoseLaunch } from './diagnose.js';
+import { diagnoseLaunch, diagnoseMcpPath } from './diagnose.js';
 const MCP_BROWSER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-browser.js');
 const MCP_UI = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-ui.js');
 const MCP_SERVER_ADMIN = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-server-admin.js');
@@ -627,6 +627,19 @@ export class ChatSession {
     if (info.alive) this.touchIdle();
     this.broadcastState();
     return proc;
+  }
+
+  /**
+   * After a reattach: a helper CLI started by an older server (it lives on in the runner, maybe with
+   * an MCP path that never existed there) restarts from the current copy of claude-ui. Idle: now,
+   * before the server takes messages. Mid-turn: when the turn ends (envStale).
+   */
+  async restartStaleHelper() {
+    const d = this.meta.diagnose;
+    if (!d || !this.proc || d.launchedFrom === diagnoseMcpPath(this.store)) return;
+    if (this.isBusy()) return void (this.envStale = true);
+    this.quietExit = true;
+    await this.stopAndWait();
   }
 
   /** The runner kept no process for this chat (it restarted): say so if a turn was cut off. */
