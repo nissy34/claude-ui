@@ -27,16 +27,32 @@ const RUNS = path.join(path.dirname(SOCK), 'runs');
 const REF_RE = /^[\w][\w./-]{0,120}$/;
 const CHAT_REF = 'main';
 
+// Git never waits for a person here: no password prompt, no SSH host key question (either would
+// hang a check until it timed out). The checkout belongs to the host user, which git may call
+// "dubious ownership" when uids differ, so it is trusted explicitly.
+const GIT_ENV = {
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || 'ssh -o BatchMode=yes -o ConnectTimeout=15',
+  GIT_CONFIG_COUNT: '1',
+  GIT_CONFIG_KEY_0: 'safe.directory',
+  GIT_CONFIG_VALUE_0: REPO,
+};
 const git = (args, opts = {}) =>
   new Promise((resolve, reject) =>
-    execFile('git', ['-C', REPO, ...args], { timeout: 120_000, maxBuffer: 4 << 20, ...opts }, (e, out, err) => (e ? reject(new Error((err || e.message).trim())) : resolve(out.trim())))
+    execFile('git', ['-C', REPO, ...args], { timeout: 60_000, maxBuffer: 4 << 20, ...opts, env: { ...process.env, ...GIT_ENV } }, (e, out, err) => {
+      if (!e) return resolve(out.trim());
+      const msg = (err || e.message).trim() || 'git failed';
+      reject(new Error(e.killed ? `git ${args[0]} timed out: ${msg}` : msg));
+    })
   );
 
 /** The compose project this updater belongs to, so deploy.sh drives the right containers. */
+let project;
 async function composeProject() {
   if (process.env.COMPOSE_PROJECT_NAME) return process.env.COMPOSE_PROJECT_NAME;
+  if (project) return project;
   return new Promise((resolve) =>
-    execFile('docker', ['inspect', '-f', '{{index .Config.Labels "com.docker.compose.project"}}', os.hostname()], (e, out) => resolve(e ? '' : out.trim()))
+    execFile('docker', ['inspect', '-f', '{{index .Config.Labels "com.docker.compose.project"}}', os.hostname()], { timeout: 10_000 }, (e, out) => resolve(e ? '' : (project = out.trim())))
   );
 }
 
@@ -79,7 +95,11 @@ async function check(ref) {
   if (!REF_RE.test(ref)) throw Object.assign(new Error('bad branch name'), { status: 400 });
   const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
   const head = await git(['rev-parse', '--short', 'HEAD']);
-  await git(['fetch', '--quiet', 'origin', ref]);
+  try {
+    await git(['fetch', '--quiet', 'origin', ref]);
+  } catch (e) {
+    throw Object.assign(new Error(`git fetch origin ${ref} failed in ${REPO}: ${e.message}`), { status: 502 });
+  }
   const target = await git(['rev-parse', '--short', 'FETCH_HEAD']);
   const log = await git(['log', '--no-decorate', '--format=%h %s', '-n', '30', `HEAD..FETCH_HEAD`]).catch(() => '');
   const behind = Number(await git(['rev-list', '--count', 'HEAD..FETCH_HEAD']).catch(() => '0'));
@@ -107,7 +127,7 @@ async function deploy({ ref = CHAT_REF, runner = false, source = 'settings', exp
   if (source === 'chat') args.push('--commit', String(expect));
   if (runner) args.push('--runner');
   if (runner && ignoreChat && /^[\w-]{1,64}$/.test(ignoreChat)) args.push('--ignore-chat', ignoreChat);
-  const p = spawn('bash', args, { cwd: REPO, env: { ...process.env, ...(project ? { COMPOSE_PROJECT_NAME: project } : {}) }, stdio: ['ignore', out, out] });
+  const p = spawn('bash', args, { cwd: REPO, env: { ...process.env, ...GIT_ENV, ...(project ? { COMPOSE_PROJECT_NAME: project } : {}) }, stdio: ['ignore', out, out] });
   current = r;
   runs.set(id, r);
   saveRun(r);

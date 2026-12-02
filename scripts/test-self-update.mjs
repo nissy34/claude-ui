@@ -178,6 +178,22 @@ try {
   await until(async () => JSON.stringify((await chat(s.id)).events.filter((e) => e.k !== 'user')).includes('third-done'), 20_000, 'third turn');
   const reused = fakeCalls().filter((x) => x.call === 'server__update_server').pop();
   check(/has not approved/.test(reused.result), 'an approval works once ("always allow" is ignored for updates)', reused);
+
+  // ---- Settings > Server says why when the updater is down or stuck (it used to stay on "Loading…") ----
+  upd.kill('SIGKILL');
+  await sleep(300);
+  try {
+    fs.unlinkSync(updSock);
+  } catch {}
+  const down = await api('/api/update/status');
+  check(down.status === 503 && /not running/.test(down.body.error) && /scripts\/deploy\.sh/.test(down.body.error), 'with the updater stopped, status says so and how to update by hand', down);
+  const net = await import('node:net');
+  const stuck = net.createServer(() => {}).listen(updSock); // accepts, never answers
+  await until(async () => fs.existsSync(updSock), 5000, 'stuck socket');
+  const t0 = Date.now();
+  const hung = await api('/api/update/status');
+  check(hung.status === 504 && /did not answer/.test(hung.body.error) && Date.now() - t0 < 20_000, 'a stuck updater gives an error within seconds, not a hang', { ...hung, ms: Date.now() - t0 });
+  stuck.close();
 } catch (e) {
   console.error(e);
   failures++;
