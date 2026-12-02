@@ -24,6 +24,8 @@ import { changedFiles, createWorktree, isGitRepo, removeWorktree, worktreeMerged
 import { ownsPr, prStatus } from './pr-status.js';
 import { prOpts } from './pr-cache.js';
 import { rawUrl } from './artifacts.js';
+import { cleanEnv, readSecrets, runSetup, secretNames, setupSummary, writeSecrets, SETUP_MAX } from './project-env.js';
+import { parseEnv, setProjectEnvProvider } from './environments.js';
 import { coordinatorPrompt, threadPrompt, instructionsBlock, memoryBlock } from './cproject-prompts.js';
 import { ProjectMemory, collapseMemoryEvents } from './cproject-memory.js';
 import { NOTE_KINDS, NOTE_MAX_CHARS, NOTES_PER_HOUR, MEMORY_FILE_FOR, cleanFiles, liveNotes, noteLine, noteMatchesThread, packNotes, search, similarThreads } from './cproject-notes.js';
@@ -68,6 +70,8 @@ export const DEFAULT_SETTINGS = {
   goal: '',
   instructions: '',
   folders: [], // [{ path }] the first is where threads work (a worktree per thread when it is a git repo)
+  env: {}, // variables for every thread's processes (secrets are kept apart, in secrets.json)
+  setupScript: '', // runs in each new thread's folder before Claude starts there
   models: {
     coordinator: { model: 'sonnet', effort: 'low' },
     thread: { model: 'opus', effort: 'high' },
@@ -138,6 +142,9 @@ export function cleanSettings(s) {
   out.name = clipText(String(out.name || '').trim() || 'Untitled project', 80);
   out.goal = clipText(String(out.goal || '').trim(), 8000);
   out.instructions = String(out.instructions || '').slice(0, 16_000);
+  out.env = cleanEnv(out.env);
+  out.setupScript = String(out.setupScript || '').slice(0, SETUP_MAX);
+  delete out.secrets; // never part of project.json (project-env.js keeps them encrypted)
   out.folders = (Array.isArray(out.folders) ? out.folders : []).map((f) => (typeof f === 'string' ? { path: f } : { path: String(f.path || '') })).filter((f) => f.path);
   for (const role of ['coordinator', 'thread']) {
     const m = out.models[role];
@@ -467,6 +474,7 @@ export class Project {
     this.lastInput = new Map(); // session -> the wake (or typed message) it was last handed, for idempotency keys
     this.wakeEvents = new Map(); // session -> ids of the events in the wake it is handling now
     this.timers = new Map();
+    this.setups = new Map(); // sid -> the setup script running in a new thread's folder
     this.load();
   }
 
@@ -1019,6 +1027,7 @@ export class Project {
       return false;
     }
     if (this.state.inflight[sid] || s.isBusy() || s.inbox.length) return false;
+    if (this.setups.has(sid)) return false; // its first wake waits for the setup script (pumped again when it ends)
     if (s.meta.worktreeRemoved && this.state.threads[sid]) {
       // Its worktree was removed after its branch merged: give it a fresh one before it works again,
       // so a reopened thread never edits the main checkout.
@@ -1611,6 +1620,7 @@ export class Project {
     return {
       ...this.summary(),
       settings: this.settings,
+      secrets: secretNames(this.dir),
       coordinatorId: this.state.coordinator,
       coordinator: coord ? { id: coord.id, busy: coord.turns > 0, live: coord.running, contextTokens: coord.meta.contextTokens || 0, context: { used: coord.meta.contextTokens || 0, window: coord.meta.contextWindow, compactWindow: coord.meta.compactWindow, model: coord.meta.activeModel || coord.meta.model }, model: coord.meta.model, effort: coord.meta.effort, queued: (this.state.queue[coord.id] || []).length } : null,
       threads: Object.values(this.state.threads).map((t) => this.threadSummary(t)),
@@ -1722,7 +1732,7 @@ export class Project {
     const isCoord = m.id === this.state.coordinator;
     const t = this.state.threads[m.id];
     const role = isCoord ? coordinatorPrompt(this.settings) : threadPrompt({ ...this.settings, viewDataUrl: this.viewDataUrl() }, { title: t?.title || m.name, branch: t?.branch || m.worktree?.branch, libraryDir: path.join(this.libraryDir, slug(t?.title || m.name)) });
-    const prompt = [role, instructionsBlock(this.settings), memoryBlock(this.memory.index())].filter(Boolean).join('\n\n');
+    const prompt = [role, setupBlock(this.settings, m, isCoord), instructionsBlock(this.settings), memoryBlock(this.memory.index())].filter(Boolean).join('\n\n');
     const addDirs = [this.libraryDir];
     for (const f of this.settings.folders.slice(isCoord ? 0 : 1)) if (f.path && f.path !== m.cwd && fs.existsSync(f.path)) addDirs.push(f.path);
     const cfg = { prompt, addDirs, role: isCoord ? 'coordinator' : 'thread' };
@@ -1767,6 +1777,15 @@ export class Project {
   }
 }
 
+/** What a thread's prompt says about the setup script that ran in its folder. */
+function setupBlock(settings, m, isCoord) {
+  if (isCoord || !m.setup) return '';
+  const r = m.setup;
+  const head = `Before you started, the project's setup script ran in your working folder: ${setupSummary(r).replace(/^Setup script /, '')}. Its full log is ${r.log}.`;
+  if (r.code === 0) return head;
+  return `${head} Check whether it matters for your task, and tell the user in your result if it blocked anything. Last lines:\n${r.tail}`;
+}
+
 function coordinatorDecisions(st) {
   return Object.values(st.decisions).some((d) => !d.thread && !d.answer);
 }
@@ -1778,6 +1797,12 @@ export class ProjectEngine {
   constructor(store) {
     this.store = store;
     this.projects = new Map();
+    // A thread's processes (the CLI, ! commands, terminals) get the project's variables and secrets.
+    setProjectEnvProvider((meta) => {
+      const p = this.projects.get(meta.cproject);
+      if (!p?.state.threads[meta.id]) return null;
+      return { ...p.settings.env, ...readSecrets(p.dir) };
+    });
     this.listeners = new Set();
     for (const name of fs.readdirSync(ROOT)) {
       const dir = path.join(ROOT, name);
@@ -1836,8 +1861,11 @@ export class ProjectEngine {
     const id = newId('prj');
     const dir = path.join(ROOT, id);
     fs.mkdirSync(dir, { recursive: true });
-    const settings = cleanSettings({ ...input, createdAt: Date.now() });
+    const { secrets, ...rest } = input || {};
+    if (rest.env !== undefined) rest.env = parseEnv(rest.env);
+    const settings = cleanSettings({ ...rest, createdAt: Date.now() });
     settings.createdAt = Date.now();
+    if (secrets && Object.keys(secrets).length) writeSecrets(dir, secrets, { envNames: Object.keys(settings.env) });
     writeJsonAtomic(path.join(dir, 'project.json'), settings);
     const p = new Project(this, dir);
     this.projects.set(id, p);
@@ -1859,6 +1887,18 @@ export class ProjectEngine {
 
   update(p, patch, { by = 'user' } = {}) {
     const before = p.settings;
+    patch = { ...patch };
+    // Variables and secrets: checked strictly here (a bad name is an error, not silently dropped).
+    const secrets = patch.secrets;
+    delete patch.secrets;
+    if (patch.env !== undefined) patch.env = parseEnv(patch.env);
+    const envNames = Object.keys(patch.env ?? before.env ?? {});
+    const names = new Set(secretNames(p.dir).map((x) => x.name));
+    for (const [k, v] of Object.entries(secrets || {})) v === null ? names.delete(k.trim()) : names.add(k.trim());
+    const clash = envNames.find((k) => names.has(k));
+    if (clash) throw new Error(`${clash} is both a variable and a secret; keep one`);
+    if (secrets) writeSecrets(p.dir, secrets, { envNames });
+    const envChanged = (patch.env !== undefined && JSON.stringify(patch.env) !== JSON.stringify(before.env || {})) || Object.keys(secrets || {}).length > 0;
     const next = cleanSettings(mergeSettings(before, patch));
     next.createdAt = before.createdAt;
     next.archived = patch.archived ?? before.archived;
@@ -1879,7 +1919,10 @@ export class ProjectEngine {
       if ((cm.effort || null) !== (c.meta.effort || null)) c.setEffort(cm.effort || '').catch?.(() => {});
       c.meta.name = `${next.name} · coordinator`;
     }
-    p.append({ type: 'settings.changed', from: { kind: by }, trust: by === 'user' ? 'principal' : 'relay', body: { keys: Object.keys(patch) } });
+    // Threads pick up new variables and secrets: an idle one restarts its CLI now (the conversation
+    // resumes), a busy one as soon as its turn ends.
+    if (envChanged) for (const sid of Object.keys(p.state.threads)) this.store.get(sid)?.restartForEnv?.();
+    p.append({ type: 'settings.changed', from: { kind: by }, trust: by === 'user' ? 'principal' : 'relay', body: { keys: [...Object.keys(patch), ...(secrets ? ['secrets'] : [])] } });
     p.schedulePump();
     return p;
   }
@@ -2018,6 +2061,8 @@ export class ProjectEngine {
     if (wt) s.meta.worktree = wt;
     if (src) src.forkInto(s);
     this.store.save();
+    // A side question shares its parent's folder, which was set up already.
+    if (!sideOf) this.runSetup(p, s);
     const valid = (Array.isArray(cites) ? cites : [cites]).filter((id) => p.byId.get(id)?.type === 'user.message');
     const deps = (Array.isArray(dependsOn) ? dependsOn : []).filter((id) => p.state.threads[id]);
     const by = startedBy === 'user' ? { kind: 'user' } : startedBy === 'desktop' ? { kind: 'desktop' } : { kind: 'coordinator' };
@@ -2031,6 +2076,30 @@ export class ProjectEngine {
       ...(src && !brief ? { to: [] } : {}),
     });
     return s;
+  }
+
+  /**
+   * Runs the project's setup script in a thread's (new) folder. The thread's first wake waits for it
+   * (tryDeliver), and the result goes in the thread's transcript and, through launchConfig, its prompt.
+   */
+  runSetup(p, s) {
+    const script = p.settings.setupScript;
+    if (!script?.trim() || p.setups.has(s.id)) return null;
+    s.record({ k: 'notice', text: 'Running the project setup script…' });
+    const logFile = path.join(p.file('setup-logs'), `${s.id}.log`);
+    const run = runSetup({ script, cwd: s.meta.cwd, env: { ...p.settings.env, ...readSecrets(p.dir) }, logFile })
+      .then((r) => {
+        s.meta.setup = { code: r.code, ms: r.ms, tail: r.tail, log: r.log, timedOut: r.timedOut, at: Date.now() };
+        if (r.code === 0) s.record({ k: 'notice', text: setupSummary(r) });
+        else s.record({ k: 'error', text: `${setupSummary(r)}. Claude starts anyway and is told. Last lines:\n${r.tail}` });
+        this.store.save();
+      })
+      .finally(() => {
+        p.setups.delete(s.id);
+        p.schedulePump();
+      });
+    p.setups.set(s.id, run);
+    return run;
   }
 
   /** A side question (/btw): a fork of a thread, in its worktree, that answers the user without waking the coordinator. */
@@ -2176,6 +2245,7 @@ export class ProjectEngine {
       }
       s.meta.worktreeRemoved = false;
       this.store.save();
+      this.runSetup(p, s);
     } catch (e) {
       p.append({ type: 'notice', thread: sid, body: { text: `Couldn't create a new worktree: ${clipText(e.message, 200)}` } });
       s.meta.worktreeRemoved = false;

@@ -7,6 +7,7 @@ import { confirmDialog } from '../ui/dialogs.jsx';
 import { fmtTok } from './ProjectUsage.jsx';
 import { fmtReset, windowName } from '../chat/Composer.jsx';
 import { ProjectIcon } from './ProjectView.jsx';
+import { envToText } from '../Environments.jsx';
 
 const PROJECT_COLORS = ['orange', 'blue', 'green', 'purple', 'pink', 'teal', 'yellow', 'red'];
 
@@ -218,6 +219,79 @@ export function NewProjectDialog({ onClose, onCreated, onError, projects, defaul
   );
 }
 
+/**
+ * The project's secrets: names only (the server never sends values back). Changes are staged in
+ * `patch` ({ NAME: value } adds or replaces, { NAME: null } removes) and sent with Save.
+ */
+function SecretsEditor({ names, patch, setPatch }) {
+  const [name, setName] = useState('');
+  const [value, setValue] = useState('');
+  const [replacing, setReplacing] = useState(null);
+  const [replaceValue, setReplaceValue] = useState('');
+  const rows = [...names.map((n) => n.name), ...Object.keys(patch).filter((k) => patch[k] !== null && !names.some((n) => n.name === k))];
+  const add = () => {
+    const k = name.trim();
+    if (!k || !value) return;
+    setPatch({ ...patch, [k]: value });
+    setName('');
+    setValue('');
+  };
+  return (
+    <div className="pj-secrets">
+      {rows.length === 0 && <div className="muted small">No secrets.</div>}
+      {rows.map((k) => {
+        const info = names.find((n) => n.name === k);
+        const removed = patch[k] === null;
+        const staged = typeof patch[k] === 'string';
+        return (
+          <div key={k} className={`pj-secret-row ${removed ? 'removed' : ''}`}>
+            <code className="pj-secret-name">{k}</code>
+            {replacing === k ? (
+              <>
+                <Input type="password" autoComplete="new-password" autoFocus value={replaceValue} placeholder="New value" onChange={(e) => setReplaceValue(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), replaceValue && (setPatch({ ...patch, [k]: replaceValue }), setReplacing(null), setReplaceValue('')))} />
+                <Button type="button" size="sm" disabled={!replaceValue} onClick={() => (setPatch({ ...patch, [k]: replaceValue }), setReplacing(null), setReplaceValue(''))}>
+                  Set
+                </Button>
+                <Button type="button" size="sm" variant="ghost" onClick={() => (setReplacing(null), setReplaceValue(''))}>
+                  Cancel
+                </Button>
+              </>
+            ) : (
+              <>
+                <span className="muted pj-secret-dots">{removed ? 'removed on save' : staged ? (info ? 'new value, saved on Save' : 'added on Save') : info?.readable === false ? "can't be read any more, set it again" : '••••••••'}</span>
+                <span className="spacer" />
+                {removed ? (
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setPatch(Object.fromEntries(Object.entries(patch).filter(([x]) => x !== k)))}>
+                    Undo
+                  </Button>
+                ) : (
+                  <>
+                    {info && (
+                      <Button type="button" size="sm" variant="ghost" onClick={() => setReplacing(k)}>
+                        Replace
+                      </Button>
+                    )}
+                    <Button type="button" size="sm" variant="ghost" aria-label={`Remove ${k}`} onClick={() => setPatch(info ? { ...patch, [k]: null } : Object.fromEntries(Object.entries(patch).filter(([x]) => x !== k)))}>
+                      ✕
+                    </Button>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+        );
+      })}
+      <div className="pj-secret-add">
+        <Input mono value={name} placeholder="NAME" onChange={(e) => setName(e.target.value.replace(/\s/g, ''))} />
+        <Input type="password" autoComplete="new-password" value={value} placeholder="Value" onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), add())} />
+        <Button type="button" size="sm" disabled={!name.trim() || !value} onClick={add}>
+          ＋ Add
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 const SECTIONS = [
   ['general', '⚙', 'General'],
   ['memory', '◇', 'Memory'],
@@ -242,7 +316,9 @@ function Row({ label, hint, children, stack }) {
 export function ProjectSettingsModal({ project, section, setSection, onClose, onSelect, onError, reload, onDeleted, projects }) {
   const [s, set] = useState(() => ({ ...project.settings, folders: project.settings.folders.length ? project.settings.folders : [{ path: '' }] }));
   const [saved, setSaved] = useState(false);
-  useEffect(() => setSaved(false), [s, section]);
+  const [envText, setEnvText] = useState(() => envToText(project.settings.env));
+  const [secretPatch, setSecretPatch] = useState({});
+  useEffect(() => setSaved(false), [s, section, envText, secretPatch]);
   const p = s.policy;
   const setP = (patch) => set({ ...s, policy: { ...p, ...patch } });
   const save = async (patch) => {
@@ -276,10 +352,20 @@ export function ProjectSettingsModal({ project, section, setSection, onClose, on
   const share = (c) => (total > 0 ? `${Math.round((c / total) * 100)}%` : '');
   const post = (what) => api(`/api/cprojects/${project.id}/${what}`, { method: 'POST' }).then(reload).catch(onError);
   // Only tabs with editable fields (General, Environment, Advanced) render this.
-  const SaveBar = ({ note }) => (
+  const saveEnvironment = async () => {
+    try {
+      await api(`/api/cprojects/${project.id}`, { method: 'PATCH', body: { ...clean(s), env: envText, ...(Object.keys(secretPatch).length ? { secrets: secretPatch } : {}) } });
+      setSecretPatch({});
+      reload();
+      setTimeout(() => setSaved(true));
+    } catch (err) {
+      onError(err);
+    }
+  };
+  const SaveBar = ({ note, onSave }) => (
     <div className="pjs-save">
       {saved && <span className="muted small">Saved.{note ? ` ${note}` : ''}</span>}
-      <Button variant="primary" onClick={() => save()}>
+      <Button variant="primary" onClick={() => (onSave ? onSave() : save())}>
         Save
       </Button>
     </div>
@@ -365,7 +451,17 @@ export function ProjectSettingsModal({ project, section, setSection, onClose, on
               <Row label="Always ask before" hint="Permission rules for threads, one per line; these prompt you even in Auto mode" stack>
                 <Textarea mono rows={5} value={(p.askRules || []).join('\n')} onChange={(e) => setP({ askRules: e.target.value.split('\n') })} />
               </Row>
-              <SaveBar />
+              <h4>Thread environment</h4>
+              <Row label="Environment variables" hint="KEY=value, one per line (.env format). Every thread's Claude, ! commands, terminals and the setup script get them" stack>
+                <Textarea mono rows={4} value={envText} onChange={(e) => setEnvText(e.target.value)} placeholder={'NODE_ENV=development\nAPI_BASE_URL=https://staging.example.com'} spellCheck={false} />
+              </Row>
+              <Row label="Secrets" hint="Also environment variables, but stored encrypted on the server and never shown again after you save. Claude and the commands it runs can still read them, so use tokens you are comfortable giving it" stack>
+                <SecretsEditor names={project.secrets || []} patch={secretPatch} setPatch={setSecretPatch} />
+              </Row>
+              <Row label="Setup script" hint="Runs with bash in each new thread's folder (its worktree) before Claude starts there, with the variables and secrets above. Use it to install dependencies. A failure is shown in the thread and Claude is told; it stops after 20 minutes" stack>
+                <Textarea mono rows={6} value={s.setupScript || ''} onChange={(e) => set({ ...s, setupScript: e.target.value })} placeholder={'#!/bin/bash\nnpm ci'} spellCheck={false} />
+              </Row>
+              <SaveBar note="Running threads pick up new variables and secrets at their next turn; the setup script runs for threads started from now on." onSave={saveEnvironment} />
             </>
           )}
           {section === 'usage' && (
