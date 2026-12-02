@@ -26,6 +26,7 @@ import { prOpts } from './pr-cache.js';
 import { rawUrl } from './artifacts.js';
 import { cleanEnv, runSetup, sandboxSupport, setupSummary, SETUP_MAX } from './project-env.js';
 import { parseEnv, setProjectEnvProvider } from './environments.js';
+import { cachedCommands, slashName } from './chat.js';
 import { coordinatorPrompt, threadPrompt, instructionsBlock, memoryBlock } from './cproject-prompts.js';
 import { ProjectMemory, collapseMemoryEvents } from './cproject-memory.js';
 import { NOTE_KINDS, NOTE_MAX_CHARS, NOTES_PER_HOUR, MEMORY_FILE_FOR, cleanFiles, liveNotes, noteLine, noteMatchesThread, packNotes, search, similarThreads } from './cproject-notes.js';
@@ -1245,15 +1246,43 @@ export class Project {
     return out.slice(0, 10);
   }
 
+  /** The user's message typed to thread sid from the project page that runs one of its slash commands ("/ship"). */
+  isThreadCommand(sid, e, s) {
+    return !!(e && e.type === 'user.message' && e.thread === sid && e.trust === 'principal' && e.body?.where === 'steer' && this.state.threads[sid] && s?.slashCommand?.(e.body.text));
+  }
+
+  /**
+   * Skills and commands a thread can run: a thread's own list when one has started (it has the
+   * repo's skills too), else what the CLI last listed for the project's first folder.
+   */
+  threadCommands() {
+    for (const t of Object.values(this.state.threads).reverse()) {
+      const ts = this.session(t.id);
+      if (ts?.meta.commandInfo?.length) return ts.commandList();
+    }
+    return cachedCommands(this.settings.folders[0]?.path);
+  }
+
   deliver(sid, s, items) {
-    const evs = items.map((q) => this.byId.get(q.e)).filter(Boolean);
+    items = items.filter((q) => this.byId.get(q.e));
+    // A slash command typed to a thread must reach the CLI as the message itself, unwrapped: the CLI
+    // only runs a command when the message starts with it (inside a wake it was plain text, and the
+    // thread said the command wasn't installed). So it goes alone; anything queued before it goes first.
+    const ci = items.findIndex((q) => this.isThreadCommand(sid, this.byId.get(q.e), s));
+    if (ci > 0) items = items.slice(0, ci);
+    else if (ci === 0) items = items.slice(0, 1);
+    const evs = items.map((q) => this.byId.get(q.e));
     const wake = newId('wk');
     this.lastInput.set(sid, wake);
     this.wakeEvents.set(sid, evs.map((e) => e.id));
     const isCoord = sid === this.state.coordinator;
     const fresh = isCoord && this.state.coordinatorFresh;
-    let envelope = this.renderWake(sid, wake, evs, s, { fresh });
-    if (fresh) envelope = `${this.digest()}\n\n${envelope}`;
+    let envelope = ci === 0 ? evs[0].body.text.trim() : this.renderWake(sid, wake, evs, s, { fresh });
+    if (fresh && ci !== 0) envelope = `${this.digest()}\n\n${envelope}`;
+    // A command the coordinator handed over (start_thread / message_thread with command): the thread
+    // runs it for real, with the wake as its arguments.
+    const handed = ci !== 0 && evs.find((e) => e.body?.command && ((e.type === 'thread.started' && e.thread === sid) || (e.type === 'session.message' && e.body.to === sid)));
+    if (handed) envelope = `${handed.body.command}\n\n${envelope}`;
     const display = this.displayText(evs);
     this.append({ type: 'wake.sent', body: { session: sid, wake, events: evs.map((e) => e.id) } });
     const info = { wake, types: evs.map((e) => e.type), threads: [...new Set(evs.map((e) => e.thread).filter(Boolean))], user: evs.some((e) => e.trust === 'principal' && (e.type === 'user.message' || e.type === 'decision.answered')), posted: false, engine: true, ...(this.inThreadWake(sid, evs) ? { inThread: true } : {}) };
@@ -2155,7 +2184,7 @@ export class ProjectEngine {
   }
 
   // ------------------------------------------------------------------ threads
-  async startThread(p, { title, brief, cites = [], model, effort, dependsOn = [], startedBy = 'coordinator', forkFrom, sideOf } = {}) {
+  async startThread(p, { title, brief, cites = [], model, effort, dependsOn = [], startedBy = 'coordinator', forkFrom, sideOf, command } = {}) {
     title = clipText(String(title || '').trim().split('\n')[0], 80);
     brief = String(brief || '').trim();
     if (!title) throw new Error('title is required');
@@ -2198,7 +2227,7 @@ export class ProjectEngine {
       from: by,
       trust: by.kind === 'user' ? 'principal' : 'relay',
       cites: valid,
-      body: { title, brief: brief || `Continue the work from the forked thread "${src?.meta.name}".`, branch: wt?.branch || null, cwd, model: s.meta.model, effort: s.meta.effort, dependsOn: deps, forkedFrom: forkFrom || null, sideOf: sideOf || null },
+      body: { title, brief: brief || `Continue the work from the forked thread "${src?.meta.name}".`, branch: wt?.branch || null, cwd, model: s.meta.model, effort: s.meta.effort, dependsOn: deps, forkedFrom: forkFrom || null, sideOf: sideOf || null, ...(command ? { command } : {}) },
       ...(src && !brief ? { to: [] } : {}),
     });
     return s;
@@ -2491,7 +2520,8 @@ export class ProjectEngine {
   takeMessages(p, s) {
     const sid = s.id;
     if (p.state.inflight[sid]) return '';
-    const items = (p.state.queue[sid] || []).filter((q) => !q.batch && ['session.message', 'user.message', 'decision.answered'].includes(p.byId.get(q.e)?.type));
+    // A slash command waits for the turn to end: it only runs as a message of its own.
+    const items = (p.state.queue[sid] || []).filter((q) => !q.batch && ['session.message', 'user.message', 'decision.answered'].includes(p.byId.get(q.e)?.type) && !p.isThreadCommand(sid, p.byId.get(q.e), s) && !p.byId.get(q.e)?.body?.command);
     if (!items.length) return '';
     const evs = items.map((q) => p.byId.get(q.e));
     if (p.state.threads[sid]?.resolved) p.append({ type: 'thread.reopened', thread: sid, body: {} }); // as a wake after the turn would
@@ -2631,7 +2661,8 @@ export class ProjectEngine {
         // so threads started together for one request are known as siblings (they report together).
         let cites = a.cite_ids;
         if (!(Array.isArray(cites) ? cites.length : cites) && isCoord) cites = (p.wakeEvents.get(s.id) || []).filter((id) => p.byId.get(id)?.type === 'user.message');
-        const tt = await this.startThread(p, { title: a.title, brief: a.brief, cites, model: a.model, effort: a.effort, dependsOn: a.depends_on });
+        const command = handedCommand(a.command);
+        const tt = await this.startThread(p, { title: a.title, brief: a.brief, cites, model: a.model, effort: a.effort, dependsOn: a.depends_on, command });
         p.handedTo(info, tt.id);
         return { ok: true, thread_id: tt.id, status: STATUS_LABEL.working, branch: tt.meta.worktree?.branch || null, note: 'Started. Its results, blockers and questions reach you as events; no need to poll.' };
       }
@@ -2652,7 +2683,8 @@ export class ProjectEngine {
         }
         const text = String(a.text ?? a.message ?? '').trim();
         if (!text) throw new Error('text is required');
-        const ev = p.append({ type: 'session.message', from: me, trust: 'relay', thread: to, cites: a.cite_ids, body: { to, text: clipText(text, 20_000) } });
+        const command = isCoord ? handedCommand(a.command) : null;
+        const ev = p.append({ type: 'session.message', from: me, trust: 'relay', thread: to, cites: a.cite_ids, body: { to, text: clipText(text, 20_000), ...(command ? { command } : {}) } });
         if (isCoord) p.handedTo(info, to);
         return { ok: true, event_id: ev.id, status: STATUS_LABEL[p.statusOf(to)], note: s.isBusy?.() ? 'Delivered when that thread is idle.' : 'Delivered.' };
       }
@@ -2773,6 +2805,22 @@ export const CLI_TODO_TOOLS = ['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskGet
 /** Steps of a checklist that are not completed yet. */
 export function openSteps(checklist) {
   return (checklist?.steps || []).filter((x) => x.status !== 'completed');
+}
+
+/**
+ * Commands that act on the session itself (its context, model, settings, the terminal UI) rather
+ * than doing work: the coordinator can't hand these to a thread.
+ */
+const SESSION_COMMANDS = new Set(['clear', 'compact', 'autocompact', 'model', 'effort', 'mode', 'permissions', 'config', 'context', 'cost', 'usage', 'rename', 'color', 'focus', 'fast', 'output-style', 'mcp', 'doctor', 'reload-plugins', 'reload-skills', 'login', 'logout', 'resume', 'exit', 'btw', 'claude-ui:why', 'why']);
+
+/** A start_thread / message_thread `command`: "/name args" on one line, or null. */
+function handedCommand(cmd) {
+  const c = String(cmd || '').trim().split('\n')[0];
+  if (!c) return null;
+  const name = slashName(c);
+  if (!name || !c.startsWith('/')) throw new Error('command must be a slash command line, like "/ship" or "/review the login change"');
+  if (SESSION_COMMANDS.has(name)) throw new Error(`/${name} changes a session rather than doing work, so it can't be handed to a thread. Leave command out.`);
+  return clipText(c, 2000);
 }
 
 const MUTATING = new Set(['suggest_thread', 'start_thread', 'message_thread', 'message_coordinator', 'post_message', 'request_decision', 'follow_up', 'share']);

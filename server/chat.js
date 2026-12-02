@@ -36,6 +36,14 @@ export function transcriptPath(cwd, id) {
 
 const MCP_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-sessions.js');
 const commandCache = new Map(); // cwd -> commands with descriptions
+/** Commands (with descriptions) the CLI last listed for a folder, or the most recent list from any folder. */
+export function cachedCommands(cwd) {
+  return (cwd && commandCache.get(cwd)) || [...commandCache.values()].pop() || [];
+}
+/** The command name a message starts with ("/ship fix it" -> "ship"), or null. */
+export function slashName(text) {
+  return /^\/([^\s/]+)(?:\s|$)/.exec(String(text || '').trimStart())?.[1] || null;
+}
 import { setModels, cachedModels } from './models.js';
 import { coauthorAttribution } from './git-identity.js';
 import { globalNotesPrompt } from './notes.js';
@@ -1295,6 +1303,19 @@ export class ChatSession {
     else if (this.proc) this.effortPending = true;
     this.store.save();
     this.broadcastState();
+  }
+
+  /** The CLI's slash commands: with descriptions when it gave them, plus any other names it listed. */
+  commandList() {
+    const info = this.meta.commandInfo || [];
+    const known = new Set(info.flatMap((c) => [c.name, ...(c.aliases || [])]));
+    return [...info, ...(this.meta.commands || []).filter((n) => !known.has(n)).map((name) => ({ name }))];
+  }
+
+  /** The slash command a message runs in this session ("/ship fix it" -> "ship"), or null for plain text. */
+  slashCommand(text) {
+    const n = slashName(text);
+    return n && this.commandList().some((c) => c.name === n || (c.aliases || []).includes(n)) ? n : null;
   }
 
   /** Change model, effort and permission mode together (the sessions MCP's set_session_options). */
