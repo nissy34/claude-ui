@@ -12,6 +12,8 @@ import { STATUS_LABEL, STATUS_ORDER, useProject } from './useProject.js';
 import { useGatewayMode, useOAuthTokenMode } from '../Gateway.jsx';
 import { ImageThumbs, AttachImageButton, TextWithImages, usePastedImages } from './pastedImages.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
+import QuoteReply, { QuoteMark } from '../chat/QuoteReply.jsx';
+import { withQuote } from '../chat/quote.js';
 import './project.css';
 
 export default function ProjectView({ projectId, tab: initialTab, thread: initialThread, onSelect, onCreate, onMenu, onError, onDeleted, projects, sessions }) {
@@ -206,12 +208,16 @@ function ProjectChat({ project, reload, openThread, onError, onFullUsage, onMode
     } catch {}
   };
   const uploading = images.uploading;
+  const [quote, setQuote] = useState(null); // a passage picked with select-to-reply
+  const taRef = useRef(null);
+  const post = (t) => api(`/api/cprojects/${project.id}/messages`, { method: 'POST', body: { text: t } });
   const send = async () => {
     const t = images.attach(text);
     if (!t || sending || uploading) return;
     setSending(true);
     try {
-      await api(`/api/cprojects/${project.id}/messages`, { method: 'POST', body: { text: t } });
+      await post(withQuote(quote, t));
+      setQuote(null);
       saveDraft('');
       images.clear();
       stick.current = true;
@@ -260,10 +266,31 @@ function ProjectChat({ project, reload, openThread, onError, onFullUsage, onMode
           )}
         </div>
       </div>
+      <QuoteReply
+        listRef={listRef}
+        onSend={(t) => {
+          stick.current = true;
+          post(t).catch(onError);
+        }}
+        onQuote={(q) => {
+          setQuote(q);
+          taRef.current?.focus(); // inside the tap, so phones open the keyboard
+        }}
+      />
       <div className="pj-composer2">
+        {quote && (
+          <div className="quote-chip">
+            <QuoteMark />
+            <span className="qc-text">{quote}</span>
+            <button onClick={() => setQuote(null)} aria-label="Remove quote" title="Remove quote">
+              ✕
+            </button>
+          </div>
+        )}
         <div className="pj-composer-box">
           <ImageThumbs images={images} />
           <textarea
+            ref={taRef}
             rows={1}
             value={text}
             placeholder="Ask Claude a question or start a task…"
