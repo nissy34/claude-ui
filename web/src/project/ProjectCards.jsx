@@ -33,14 +33,14 @@ export function Progress({ progress }) {
   );
 }
 
-export function Checklist({ checklist }) {
+export function Checklist({ checklist, live = true }) {
   if (!checklist?.steps?.length) return null;
   return (
     <div className="pj-checklist">
       {checklist.title && <div className="cl-title">{checklist.title}</div>}
       {checklist.steps.map((s, i) => (
-        <div key={i} className={`cl-step ${s.status}`}>
-          <span className="cl-mark">{s.status === 'completed' ? '✓' : s.status === 'in_progress' ? '✱' : '○'}</span>
+        <div key={i} className={`cl-step ${s.status}${s.status === 'in_progress' && !live ? ' still' : ''}`}>
+          <span className="cl-mark">{s.status === 'completed' ? '✓' : s.status === 'in_progress' ? (live ? '✱' : '◌') : '○'}</span>
           {s.step}
         </div>
       ))}
@@ -84,7 +84,7 @@ export function ThreadCard({ projectId, thread, onOpen, onError, compact, action
           {open ? <Md text={t.lastPost.text} /> : <span className="pj-lastpost-text">{t.lastPost.text}</span>}
         </div>
       )}
-      {open && <Checklist checklist={t.checklist} />}
+      {open && <Checklist checklist={t.checklist} live={t.status === 'working'} />}
       {actions && !compact && (
         <div className="pj-thread-actions">
           <Button size="sm" onClick={() => onOpen?.(t.id)}>

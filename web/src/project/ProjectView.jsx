@@ -678,8 +678,8 @@ export function ThreadBar({ session, onSelect, onError, view = 'log', setView })
       {open && t.checklist && (
         <div className="pj-threadbar-cl">
           {t.checklist.steps.map((s, i) => (
-            <div key={i} className={`cl-step ${s.status}`}>
-              <span className="cl-mark">{s.status === 'completed' ? '✓' : s.status === 'in_progress' ? '✱' : '○'}</span>
+            <div key={i} className={`cl-step ${s.status}${s.status === 'in_progress' && t.status !== 'working' ? ' still' : ''}`}>
+              <span className="cl-mark">{s.status === 'completed' ? '✓' : s.status === 'in_progress' ? (t.status === 'working' ? '✱' : '◌') : '○'}</span>
               {s.step}
             </div>
           ))}

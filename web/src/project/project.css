@@ -251,6 +251,10 @@
 .pjp-cl-step.completed { color: var(--muted); text-decoration: line-through; }
 .pjp-cl-step.completed .mk { background: var(--muted); border-color: var(--muted); color: var(--bg); }
 .pjp-cl-step.in_progress .mk { border-color: var(--accent); border-top-color: transparent; animation: pjp-spin 1.1s linear infinite; }
+.pjp-cl.still .pjp-cl-step.in_progress .mk { border-color: var(--line-strong); border-style: dashed; animation: none; }
+.pjp-cl-note { font-size: var(--fs-xs); color: var(--muted); }
+.cl-step.in_progress.still { font-weight: normal; color: var(--muted); }
+.cl-step.in_progress.still .cl-mark { color: var(--muted); }
 .pjp-prbar { flex: none; display: flex; align-items: center; gap: var(--sp-2); margin: 0 var(--sp-4) var(--sp-2); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-lg); background: var(--green-soft); color: var(--green); text-decoration: none; font-size: var(--fs-sm); }
 .pjp-prbar.merged { background: var(--purple-soft); color: var(--purple); }
 .pjp-prbar.closed { background: var(--red-soft); color: var(--red); }
