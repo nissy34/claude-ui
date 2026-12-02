@@ -15,6 +15,7 @@
     "test:ui": "node scripts/test-ui.mjs",
     "test:resize": "node scripts/test-resize.mjs",
     "test:thread-browser": "node scripts/test-thread-browser.mjs",
+    "test:thread-images": "node scripts/test-thread-images.mjs",
     "test:runner": "node scripts/test-runner.mjs",
     "test:runner-chats": "node scripts/test-runner-chats.mjs",
     "test:self-update": "node scripts/test-self-update.mjs",
