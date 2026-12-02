@@ -5,7 +5,8 @@
 //   none    - no PR for this branch
 //   auth    - gh isn't signed in to the remote's host
 //   odd     - an unexpected error
-// `gh pr view <url>` always answers with that PR (head `multisession`), except in auth mode or for pull/404.
+// `gh pr view <url|number>` always answers with that PR (head `multisession`), except in auth mode or for pull/404;
+// `gh pr view <branch>` finds #1494 for branch `multisession` only.
 // FAKE_GH_ENV_CHECK: if set, `gh` fails unless GH_HOST has this value (checks the chat's env reaches gh).
 const args = process.argv.slice(2);
 const mode = process.env.FAKE_GH_MODE || 'branch';
@@ -17,9 +18,15 @@ const fail = (msg) => {
 if (process.env.FAKE_GH_ENV_CHECK && process.env.GH_HOST !== process.env.FAKE_GH_ENV_CHECK) fail('none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`');
 if (args[0] !== 'pr' || args[1] !== 'view') fail('unknown command');
 if (mode === 'auth') fail('none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`');
-const target = args[2] && !args[2].startsWith('--') ? args[2] : null;
+let target = args[2] && !args[2].startsWith('--') ? args[2] : null;
 if (target && mode !== 'auth') {
   if (target.endsWith('/404')) fail('GraphQL: Could not resolve to a PullRequest with the number of 404.');
+  const BASE = 'https://github-chf01.example.com/hyperscale/hyperscale-ui-streamer/pull/';
+  if (!/^\d+$/.test(target) && !target.includes('/pull/')) {
+    // A branch name: only `multisession` has a PR (#1494).
+    if (target !== 'multisession') fail(`no pull requests found for branch "${target}"`);
+    target = BASE + '1494';
+  } else if (/^\d+$/.test(target)) target = BASE + target;
   const n = Number(target.split('/').pop());
   const u = target.replace(/^https:\/\/([^/]+)\/([^/]+)/, (m, h, o) => `https://${h.toLowerCase()}/${o.toLowerCase()}`);
   const p = { number: n, title: `PR ${n}`, url: u, state: n === 1521 ? 'MERGED' : 'OPEN', isDraft: false, headRefName: 'multisession', baseRefName: 'main', reviewDecision: null, statusCheckRollup: [{ name: 'harness', status: 'IN_PROGRESS' }, { name: 'golangci-lint', conclusion: 'SUCCESS' }], additions: 1, deletions: 1, mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', autoMergeRequest: null };

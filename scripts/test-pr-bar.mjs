@@ -118,6 +118,9 @@ try {
   ];
   const brief = [
     call("update_checklist", { title: "Address review on #1494", steps }),
+    // Mentioning or reading another PR doesn't put it on the bar; checking out #1494 does.
+    "@@say It isn't related: https://github-chf01.example.com/hyperscale/hyperscale-ui-streamer/pull/1493 was replaced.",
+    "@@bash gh pr checkout 1494",
     call("post_message", {
       kind: "progress",
       text: `Pushed the fix to ${PR}.`,
