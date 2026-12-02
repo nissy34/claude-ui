@@ -12,11 +12,13 @@ import SignInsTab from './SignIns.jsx';
 import { GatewaySettings } from './Gateway.jsx';
 import { ClaudeTokenSettings } from './ClaudeToken.jsx';
 import { GitIdentitySettings } from './GitIdentity.jsx';
+import { EnvironmentsTab } from './Environments.jsx';
 import { Button, IconButton, Modal, ModalHead, Segmented, Toggle } from './ui/index.jsx';
 
 const TABS = [
   ['general', 'General'],
   ['chats', 'New chats'],
+  ['environments', 'Environments'],
   ['permissions', 'Permissions'],
   ['mcp', 'MCP servers'],
   ['signins', 'Sign-ins'],
@@ -307,6 +309,7 @@ export default function Settings({ projects, activeCwd, onClose, onError, onKeys
         <div className="modal-body">
           {tab === 'general' && <General prefs={prefs} set={set} onKeys={onKeys} />}
           {tab === 'chats' && <Chats prefs={prefs} set={set} />}
+          {tab === 'environments' && <EnvironmentsTab projects={projects} onError={onError} />}
           {tab === 'permissions' && <Permissions projects={projects} activeCwd={activeCwd} onError={onError} />}
           {tab === 'mcp' && <McpTab projects={projects} activeCwd={activeCwd} onError={onError} />}
           {tab === 'signins' && <SignInsTab onError={onError} />}

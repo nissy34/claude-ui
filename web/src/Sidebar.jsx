@@ -280,7 +280,7 @@ export default function Sidebar({ sessions, activeId, onSelect, onCreate, onNewC
               <span className="gname" title={g.path} onClick={() => toggleGroup(g.path)}>
                 {g.name}
               </span>
-              <IconButton title={`New chat in ${g.name}`} onClick={() => onCreate({ cwd: g.path, kind: 'chat' })}>
+              <IconButton title={`New chat in ${g.name}`} onClick={() => onNewChat(g.path)}>
                 +
               </IconButton>
               <div className="menu-wrap">

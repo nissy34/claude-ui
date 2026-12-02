@@ -119,6 +119,18 @@ export const config = {
   publicUrl: publicUrl(env.CW_PUBLIC_URL),
   inDocker: env.CW_IN_DOCKER === '1' || fs.existsSync('/.dockerenv'),
 };
+// What the New chat page calls this machine (its "This computer"): CW_SERVER_NAME, else the host in
+// CW_PUBLIC_URL (e.g. bamba), else the machine's name outside Docker (in Docker it is the container id).
+config.serverName = serverName();
+function serverName() {
+  if (env.CW_SERVER_NAME?.trim()) return env.CW_SERVER_NAME.trim().slice(0, 40);
+  try {
+    const h = config.publicUrl && new URL(config.publicUrl).hostname;
+    if (h && !/^[\d.]+$|^\[/.test(h) && h !== 'localhost') return h.split('.')[0];
+  } catch {}
+  const h = os.hostname().split('.')[0];
+  return !config.inDocker && h && h !== 'localhost' ? h : '';
+}
 
 // A projects root whose letter case differs from the home folder's (e.g. /users/me/projects
 // with HOME=/Users/me). Inside Docker the disk is case-sensitive, so the folder only exists

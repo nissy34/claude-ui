@@ -1062,3 +1062,22 @@ body.pane-dragging iframe { pointer-events: none; }
 .prbar-menu-link { font-size: var(--fs-sm); color: var(--accent); text-decoration: none; padding: var(--sp-1h) var(--sp-1h) var(--sp-0); border-top: 1px solid var(--line); }
 .chat-prbar { max-width: 768px; width: calc(100% - 48px); margin: 0 auto var(--sp-1h); }
 @media (max-width: 700px) { .chat-prbar { width: calc(100% - 16px); } .prbar-branch { margin-left: 0; } }
+
+/* Environment dialog: network radio row; Settings > Environments list */
+.seg-row { display: flex; gap: var(--sp-1h); flex-wrap: wrap; }
+.env-radio { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border: 1px solid var(--line); border-radius: var(--r-md); font-size: var(--fs-sm); cursor: pointer; }
+.env-radio.on { border-color: var(--accent); background: var(--hover); }
+.env-radio input { margin: 0; accent-color: var(--accent); }
+.envs-tab { display: flex; flex-direction: column; gap: var(--sp-2h); }
+.envs-tab > p { margin: 0; }
+.envs-head { display: flex; align-items: center; }
+.envs-list { padding: var(--sp-1) 0; }
+.envs-row { display: flex; align-items: center; gap: var(--sp-2h); padding: var(--sp-2) var(--sp-3); }
+.envs-row + .envs-row { border-top: 1px solid var(--line); }
+.envs-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.envs-name { font-size: var(--fs-base); }
+.envs-sub { font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* New chat: the branch a worktree starts from (a native select over the chip) */
+.nc-branch { position: relative; }
+.nc-branch select { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }

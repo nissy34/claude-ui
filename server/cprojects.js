@@ -24,7 +24,8 @@ import { changedFiles, createWorktree, isGitRepo, removeWorktree, worktreeMerged
 import { ownsPr, prStatus } from './pr-status.js';
 import { prOpts } from './pr-cache.js';
 import { rawUrl } from './artifacts.js';
-import { cleanEnv, runSetup, sandboxSupport, setupSummary, SETUP_MAX } from './project-env.js';
+import { cleanEnv, runSetup, sandboxSupport, setupSummary, SETUP_MAX, cleanNetwork, cleanDomain, domainAllowed, networkSettings } from './project-env.js';
+export { NETWORK_ACCESS, cleanDomain, domainAllowed, networkSettings } from './project-env.js';
 import { parseEnv, setProjectEnvProvider } from './environments.js';
 import { coordinatorPrompt, threadPrompt, instructionsBlock, memoryBlock } from './cproject-prompts.js';
 import { ProjectMemory, collapseMemoryEvents } from './cproject-memory.js';
@@ -137,68 +138,6 @@ export function mergeSettings(base, patch = {}) {
     thread: { ...base.models.thread, ...(patch.models?.thread || {}) },
   };
   out.policy = { ...base.policy, ...(patch.policy || {}) };
-  return out;
-}
-
-export const NETWORK_ACCESS = ['full', 'limited', 'none'];
-const DOMAIN_RE = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d{1,5})?$/;
-
-/** A domain the user typed or a URL/host a tool asked for, as an allowlist entry ('' if it isn't one). */
-export function cleanDomain(d) {
-  let x = String(d || '').trim().toLowerCase();
-  if (/^[a-z]+:\/\//.test(x)) {
-    try {
-      x = new URL(x).host;
-    } catch {
-      return '';
-    }
-  }
-  x = x.replace(/\/.*$/, '').replace(/\.$/, '');
-  return DOMAIN_RE.test(x) ? x : '';
-}
-
-function cleanNetwork(n) {
-  const access = NETWORK_ACCESS.includes(n?.access) ? n.access : 'full';
-  const list = Array.isArray(n?.allowedDomains) ? n.allowedDomains : String(n?.allowedDomains || '').split(/[\r\n,]+/);
-  const allowedDomains = [...new Set(list.map(cleanDomain).filter(Boolean))].slice(0, 300);
-  return { access, allowedDomains };
-}
-
-/** Whether a host is on an allowlist (exact, or *.example.com for its subdomains). */
-export function domainAllowed(host, list) {
-  host = String(host || '').toLowerCase().replace(/:\d+$/, '');
-  return list.some((d) => {
-    const bare = d.replace(/:\d+$/, '');
-    return bare.startsWith('*.') ? host.endsWith(bare.slice(1)) : host === bare;
-  });
-}
-
-/**
- * The --settings part that enforces a project's network access in a thread. The CLI's sandbox
- * (bubblewrap on Linux, Seatbelt on macOS) keeps commands Claude runs to the allowed domains; a
- * host off the list asks the user (a SandboxNetworkAccess permission card). Only the network
- * layer is used: the filesystem stays as it is today. WebFetch runs in the CLI itself, outside
- * the sandbox, so a PreToolUse hook checks its URL against the same list.
- */
-export function networkSettings(net, hookUrl) {
-  if (!net || net.access === 'full') return { permissions: { allow: ['WebFetch'] } };
-  const none = net.access === 'none';
-  const out = {
-    sandbox: {
-      enabled: true,
-      failIfUnavailable: true, // never quietly run unsandboxed when the user asked for a limit
-      allowUnsandboxedCommands: false,
-      ...(fs.existsSync('/.dockerenv') ? { enableWeakerNestedSandbox: true } : {}),
-      filesystem: { disabled: true },
-      network: none ? { allowedDomains: [], deniedDomains: ['*'] } : { allowedDomains: net.allowedDomains },
-    },
-    permissions: none ? { deny: ['WebFetch', 'WebSearch'] } : { allow: net.allowedDomains.map((d) => `WebFetch(domain:${d.replace(/:\d+$/, '')})`) },
-  };
-  if (!none && hookUrl) {
-    out.hooks = {
-      PreToolUse: [{ matcher: 'WebFetch', hooks: [{ type: 'http', url: hookUrl, headers: { 'x-cw-token': '$CW_INTERNAL_TOKEN', 'x-cw-session': '$CW_SESSION_ID' }, allowedEnvVars: ['CW_INTERNAL_TOKEN', 'CW_SESSION_ID'], timeout: 5 }] }],
-    };
-  }
   return out;
 }
 
@@ -2166,7 +2105,7 @@ export class ProjectEngine {
     const parent = sideOf ? this.store.get(sideOf) : null;
     if (parent && fs.existsSync(parent.meta.cwd)) cwd = parent.meta.cwd; // a side question looks at the parent's own worktree
     else if (cwd && p.settings.policy.worktrees && (await isGitRepo(cwd))) {
-      wt = await createWorktree(cwd, title);
+      wt = await createWorktree(cwd, title, { fresh: true });
       cwd = wt.path;
     }
     if (!cwd) {

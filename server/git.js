@@ -3,9 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 
-function git(cwd, args, { maxBuffer = 20 << 20 } = {}) {
+function git(cwd, args, { maxBuffer = 20 << 20, env, timeout } = {}) {
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, maxBuffer, windowsHide: true }, (err, stdout, stderr) => {
+    execFile('git', args, { cwd, maxBuffer, windowsHide: true, ...(env ? { env } : {}), ...(timeout ? { timeout, killSignal: 'SIGKILL' } : {}) }, (err, stdout, stderr) => {
+      if (timeout && err?.killed) return reject(new Error(`git ${args[0]} took longer than ${Math.round(timeout / 1000)}s`));
       if (err) return reject(new Error((stderr || err.message).trim()));
       resolve(stdout);
     });
@@ -208,7 +209,10 @@ export async function listBranches(cwd) {
     const short = r.replace(/^[^/]+\//, '');
     if (!heads.has(short)) (heads.add(short), branches.push(short));
   }
-  return { git: true, current, branches: branches.slice(0, 200) };
+  // The remote's default branch (origin/HEAD), which a new worktree starts from unless one is picked.
+  const head = (await git(cwd, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']).catch(() => '')).trim();
+  const defaultBranch = head ? head.replace(/^[^/]+\//, '') : '';
+  return { git: true, current, defaultBranch, branches: branches.slice(0, 200) };
 }
 
 const slugify = (name) => (name || 'chat').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30).replace(/^-+|-+$/g, '') || 'chat';
@@ -218,25 +222,96 @@ const slugify = (name) => (name || 'chat').toLowerCase().replace(/[^a-z0-9]+/g, 
  * base: branch to start from (a local branch, or one only on a remote); default is the checked-out commit.
  * Returns { path, branch, repo, base (commit it started at), from (base branch name) }.
  */
-export async function createWorktree(cwd, name, { base, at } = {}) {
+/** Where a worktree starts without fetching: `base` (local, else a remote copy) or HEAD. */
+async function plainStart(top, base) {
+  if (!base) return { start: 'HEAD' };
+  if (await revParse(top, `refs/heads/${base}`)) return { start: base, from: base };
+  const remoteRef = (await git(top, ['for-each-ref', '--format=%(refname:short)', `refs/remotes/*/${base}`]).catch(() => '')).split('\n').filter(Boolean)[0];
+  if (!remoteRef) throw new Error(`No branch called ${base} in ${path.basename(top)}`);
+  return { start: remoteRef, from: remoteRef };
+}
+
+const FETCH_TIMEOUT_MS = Number(process.env.CW_FETCH_TIMEOUT_MS) || 30_000;
+// Never wait for a password or a host-key question: a fetch either works with the saved login or fails.
+const quietGitEnv = () => ({ ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || 'ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new' });
+
+/** The remote a new worktree starts from: origin, else the only/first remote, else none. */
+async function mainRemote(top) {
+  const remotes = (await git(top, ['remote']).catch(() => '')).split('\n').filter(Boolean);
+  return remotes.includes('origin') ? 'origin' : remotes[0] || '';
+}
+
+/** The remote's default branch as a ref ("origin/main"), from origin/HEAD, else asking the remote. */
+async function remoteDefault(top, remote, online) {
+  const head = async () => (await git(top, ['symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`]).catch(() => '')).trim();
+  let ref = await head();
+  if (!ref && online) {
+    await git(top, ['remote', 'set-head', remote, '--auto'], { env: quietGitEnv(), timeout: FETCH_TIMEOUT_MS }).catch(() => {});
+    ref = await head();
+  }
+  if (!ref) for (const b of ['main', 'master']) if (await revParse(top, `refs/remotes/${remote}/${b}`)) return `${remote}/${b}`;
+  return ref;
+}
+
+/**
+ * Where a new worktree's branch starts, brought up to date first: fetches the remote (failing soft
+ * when offline or signed out) and picks the remote's copy of the branch (the default branch when
+ * none is given), unless the local branch already has everything the remote has (it is ahead), so
+ * unpushed work isn't dropped. Returns { start, from, fetched, fetchError }.
+ */
+async function freshStart(top, base) {
+  const remote = await mainRemote(top);
+  let fetched = false;
+  let fetchError = '';
+  if (remote && process.env.CW_WORKTREE_FETCH !== '0') {
+    try {
+      await git(top, ['fetch', '--quiet', '--prune', remote], { env: quietGitEnv(), timeout: FETCH_TIMEOUT_MS });
+      fetched = true;
+    } catch (e) {
+      fetchError = e.message.split('\n').filter(Boolean).pop() || e.message;
+    }
+  }
+  let remoteRef = '';
+  if (remote) {
+    if (!base) remoteRef = await remoteDefault(top, remote, fetched);
+    else if (await revParse(top, `refs/remotes/${remote}/${base}`)) remoteRef = `${remote}/${base}`;
+  }
+  const localName = base || (remoteRef ? remoteRef.slice(remote.length + 1) : '');
+  const local = localName && (await revParse(top, `refs/heads/${localName}`)) ? localName : '';
+  if (base && !local && !remoteRef) {
+    const other = (await git(top, ['for-each-ref', '--format=%(refname:short)', `refs/remotes/*/${base}`]).catch(() => '')).split('\n').filter(Boolean)[0];
+    if (!other) throw new Error(`No branch called ${base} in ${path.basename(top)}`);
+    return { start: other, from: other, fetched, fetchError, remote };
+  }
+  let start = remoteRef || local || 'HEAD';
+  let unpushed = 0;
+  if (remoteRef && local) {
+    const ahead = await git(top, ['merge-base', '--is-ancestor', remoteRef, local]).then(() => true, () => false);
+    if (ahead) start = local;
+    // Diverged: start from the remote (the latest), but say the local branch has commits it lacks.
+    else unpushed = Number((await git(top, ['rev-list', '--count', `${remoteRef}..${local}`]).catch(() => '0')).trim()) || 0;
+  }
+  return { start, from: start === 'HEAD' ? undefined : start, fetched, fetchError, remote, ...(unpushed ? { unpushed: { branch: local, count: unpushed } } : {}) };
+}
+
+/**
+ * A git worktree on a new claude/<name> branch. Without `fresh` it starts from `base` or the
+ * checked-out commit (a child chat continues its parent's work); with `fresh` (New chat, project
+ * threads) it fetches first and starts from the latest remote copy of `base` or the default branch.
+ */
+export async function createWorktree(cwd, name, { base, at, fresh: wantFresh } = {}) {
   if (!(await isGitRepo(cwd))) throw new Error('Worktrees need a git repository');
   const top = (await git(cwd, ['rev-parse', '--show-toplevel'])).trim();
   const id = `${slugify(name)}-${Date.now().toString(36)}`;
   const dir = at && !fs.existsSync(at) ? at : path.join(top, '.claude', 'worktrees', id); // at: reuse a removed worktree's folder
   const branch = `claude/${id}`;
-  let start = 'HEAD';
-  if (base) {
-    if (base.startsWith('-')) throw new Error('Bad branch name');
-    if (await revParse(top, `refs/heads/${base}`)) start = base;
-    else {
-      const remoteRef = (await git(top, ['for-each-ref', '--format=%(refname:short)', `refs/remotes/*/${base}`]).catch(() => '')).split('\n').filter(Boolean)[0];
-      if (!remoteRef) throw new Error(`No branch called ${base} in ${path.basename(top)}`);
-      start = remoteRef;
-    }
-  }
+  if (base?.startsWith('-')) throw new Error('Bad branch name');
+  const fresh = wantFresh && !at ? await freshStart(top, base) : await plainStart(top, base);
+  const start = fresh.start;
   const baseSha = await revParse(top, `${start}^{commit}`);
   fs.mkdirSync(path.dirname(dir), { recursive: true });
-  const args = ['worktree', 'add', '-b', branch, dir];
+  // --no-track: the new branch is Claude's own, not a copy that should push to the default branch.
+  const args = ['worktree', 'add', '--no-track', '-b', branch, dir];
   if (baseSha) args.push(start);
   await git(top, args);
   // Keep worktrees out of the main checkout's status.
@@ -249,7 +324,10 @@ export async function createWorktree(cwd, name, { base, at } = {}) {
       fs.appendFileSync(exclude, '\n.claude/worktrees/\n');
     }
   } catch {}
-  return { path: fs.realpathSync(dir), branch, repo: top, base: baseSha, from: base || (await git(top, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => '')).trim() || undefined };
+  const from = fresh.from || base || (await git(top, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => '')).trim() || undefined;
+  const out = { path: fs.realpathSync(dir), branch, repo: top, base: baseSha, from };
+  if (fresh.remote) Object.assign(out, { fetched: !!fresh.fetched, ...(fresh.fetchError ? { fetchError: fresh.fetchError.slice(0, 300) } : {}), ...(fresh.unpushed ? { unpushed: fresh.unpushed } : {}) });
+  return out;
 }
 
 /** Switches a normal checkout to another branch (fetching it from the remote if it is only there). */

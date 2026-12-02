@@ -8,7 +8,8 @@ import crypto from 'node:crypto';
 import { openPipe, onLines, runner, RunnerProc } from './proc.js';
 import { UPDATE_TOOL } from './self-update.js';
 import { spawn } from 'node:child_process';
-import { sessionExtras } from './environments.js';
+import { sessionExtras, envNetworkSettings, envAlwaysAllowHost } from './environments.js';
+import { setupSummary } from './project-env.js';
 import { fileURLToPath } from 'node:url';
 import { browserAvailable } from './browser.js';
 import { config } from './config.js';
@@ -417,7 +418,7 @@ export class ChatSession {
       if (config.desktopMcp) builtin.notes = { type: 'stdio', command: process.execPath, args: [MCP_NOTES] };
       if (browserAvailable()) builtin.browser = { type: 'stdio', command: process.execPath, args: [MCP_BROWSER] };
       if (Object.keys(builtin).length) args.push('--mcp-config', JSON.stringify({ mcpServers: builtin }));
-      const extra = [proj?.prompt, ARTIFACTS_PROMPT, builtin.sessions ? this.sessionsPrompt() : '', builtin.notes ? globalNotesPrompt() : ''].filter(Boolean).join('\n\n');
+      const extra = [proj?.prompt, envSetupPrompt(m), ARTIFACTS_PROMPT, builtin.sessions ? this.sessionsPrompt() : '', builtin.notes ? globalNotesPrompt() : ''].filter(Boolean).join('\n\n');
       if (extra) args.push('--append-system-prompt', extra);
       // Talking to other chats and looking at the browser page never need a prompt; starting
       // sessions, changing their options, and navigating, clicking and typing still ask.
@@ -431,7 +432,9 @@ export class ChatSession {
       if (proj?.allowed) allowed.push(...proj.allowed);
       if (allowed.length) args.push('--allowedTools', allowed.join(','));
       if (proj?.disallowed?.length) args.push('--disallowedTools', proj.disallowed.join(','));
-      let settings = withAllowRules(proj?.settings, m.allowRules);
+      // A chat in an environment gets its network access (sandbox, WebFetch rules and hook).
+      const envNet = !proj && m.envId ? envNetworkSettings(m, config.internalUrl && process.env.CW_PROJECT_HOOKS !== '0' ? `${config.internalUrl}/internal/env/webfetch` : null) : null;
+      let settings = withAllowRules(proj?.settings || envNet, m.allowRules);
       // Co-Authored-By: Claude <model> on commits (server/git-identity.js), named for this chat's model.
       const attribution = coauthorAttribution(this.attributionModel());
       this.attrCommit = attribution.commit;
@@ -938,7 +941,7 @@ export class ChatSession {
 
   /** Mid-turn (or while Claude waits on a permission or a form), new messages wait in the queue. */
   isBusy() {
-    return this.turns > 0 || this.pending.size > 0;
+    return this.turns > 0 || this.pending.size > 0 || !!this.settingUp;
   }
 
   enqueue({ text, from, images, refs }) {
@@ -1161,6 +1164,11 @@ export class ChatSession {
       if (always && Array.isArray(p.suggestions) && p.suggestions.length) response.updatedPermissions = p.suggestions;
       // A project thread's network card: the project may keep the domain for all its threads.
       if (always) this.store.onAlwaysAllow?.(this, p);
+      // The same in a chat whose environment is Limited: the domain joins the environment.
+      if (always && !this.meta.cproject && this.meta.envId) {
+        const host = envAlwaysAllowHost(this.meta, p);
+        if (host) this.record({ k: 'notice', text: `Added ${host} to the allowed domains of ${this.meta.envName || 'this environment'}` });
+      }
     } else {
       response = { behavior: 'deny', message: message || 'The user denied this action.' };
       if (message === undefined) response.interrupt = false;
@@ -1498,4 +1506,12 @@ export function mainModelWindow(usage, activeModel) {
   if (hit) return hit[1].contextWindow;
   const size = (u) => (u.inputTokens || 0) + (u.cacheReadInputTokens || 0) + (u.cacheCreationInputTokens || 0);
   return entries.sort((a, b) => size(b[1]) - size(a[1]))[0][1].contextWindow;
+}
+
+/** What a chat in an environment is told about the setup script that ran in its folder. */
+function envSetupPrompt(m) {
+  const r = !m.cproject && m.envId ? m.setup : null;
+  if (!r) return '';
+  const head = `Before this chat started, the setup script of the environment "${m.envName || 'environment'}" ran in your working folder: ${setupSummary(r).replace(/^Setup script /, '')}. Its full log is ${r.log}.`;
+  return r.code === 0 ? head : `${head} Check whether it matters for the task, and tell the user if it blocked anything. Last lines:\n${r.tail}`;
 }

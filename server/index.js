@@ -49,6 +49,7 @@ import { createAttention, getBridgeToken } from './attention.js';
 import { createDesktopMcp, getToken as getMcpToken, rotateToken as rotateMcpToken } from './desktop-mcp.js';
 import { ProjectEngine } from './cprojects.js';
 import { mountProjectRoutes } from './cproject-routes.js';
+import { runSetup, setupSummary, sandboxSupport } from './project-env.js';
 import { authStatus, mcpList, pluginList, cliVersion, permissionRules, removePermissionRule } from './claude-admin.js';
 
 if (!config.password && !config.passwordHash) {
@@ -785,7 +786,7 @@ app.post('/api/projects/clone', (req, res) => {
 });
 
 // ---------- environments ----------
-app.get('/api/environments', (req, res) => res.json({ environments: listEnvironments(), favorites: listFavorites() }));
+app.get('/api/environments', (req, res) => res.json({ environments: listEnvironments(), favorites: listFavorites(), sandbox: sandboxSupport(), serverName: config.serverName }));
 app.put(
   '/api/environments-favorites',
   wrap(async (req, res) => res.json({ favorites: setFavorite(req.body?.key, !!req.body?.on) }))
@@ -886,7 +887,12 @@ app.post(
     if (envId && !environment) throw new Error('That environment no longer exists');
     let folders;
     if (environment) {
-      folders = environment.folders.map((f, i) => ({ ...f, worktree: f.worktree || (i === 0 && !!worktree) }));
+      // The branch picked next to the Worktree checkbox is where the main folder's worktree starts.
+      const pickedBranch = typeof req.body?.branch === 'string' && req.body.branch ? req.body.branch : undefined;
+      folders = environment.folders.map((f, i) => {
+        const wt = f.worktree || (i === 0 && !!worktree);
+        return { ...f, worktree: wt, ...(i === 0 && wt && pickedBranch ? { branch: pickedBranch } : {}) };
+      });
       noFolder = !folders.length;
     } else if (!noFolder) {
       folders = [{ path: resolveDir(cwd), worktree: !!worktree, branch: typeof req.body?.branch === 'string' && req.body.branch ? req.body.branch : undefined }];
@@ -905,12 +911,16 @@ app.post(
     if (isScratch(project)) s.meta.noFolder = true;
     if (wt) s.meta.worktree = wt;
     if (ws?.worktrees.length) s.meta.worktrees = ws.worktrees;
+    // Say where each new worktree started, and if the fetch before it failed (offline, signed out).
+    if (s.meta.kind === 'chat') for (const w of ws?.worktrees || []) s.record({ k: w.fetchError || w.unpushed ? 'error' : 'notice', text: worktreeNote(w) });
     if (environment) {
       s.meta.envId = environment.id;
       s.meta.envName = environment.name;
       s.meta.addDirs = ws?.addDirs || [];
     }
     if (parentId && store.get(parentId)) s.meta.parentId = parentId;
+    // An environment's setup script runs in the chat's folder first; messages wait in the queue.
+    if (environment?.setupScript?.trim() && s.meta.kind === 'chat' && !resume && !noFolder) runEnvSetup(s, environment);
     // The first message, typed in the New chat composer.
     if (typeof prompt === 'string' && prompt.trim() && s.meta.kind === 'chat') {
       s.submit({ text: prompt });
@@ -919,6 +929,39 @@ app.post(
     res.json({ session: s.toJSON() });
   })
 );
+
+function worktreeNote(w) {
+  const where = `Worktree ${w.branch} in ${path.basename(w.repo)}, from ${w.from || 'the current commit'}`;
+  if (w.fetchError) return `${where}. Couldn't fetch the latest from the remote first, so it may be behind: ${w.fetchError}`;
+  const note = w.fetched ? `${where} (fetched just now)` : where;
+  return w.unpushed ? `${note}. Your local ${w.unpushed.branch} has ${w.unpushed.count} commit${w.unpushed.count > 1 ? 's' : ''} that aren't on the remote, so they aren't in this worktree.` : note;
+}
+
+/** Runs an environment's setup script for a new chat; the chat holds its messages until it ends. */
+function runEnvSetup(s, environment) {
+  s.settingUp = true;
+  s.meta.setupPending = true; // a restart mid-script tells the chat (sessions.js)
+  s.record({ k: 'notice', text: `Running the setup script of ${environment.name}…` });
+  const logFile = path.join(config.dataDir, 'setup-logs', `${s.id}.log`);
+  Promise.resolve()
+    .then(() => runSetup({ script: environment.setupScript, cwd: s.meta.cwd, env: { ...environment.env }, logFile }))
+    .then((r) => {
+      s.meta.setup = { code: r.code, ms: r.ms, tail: r.tail, log: r.log, timedOut: r.timedOut, at: Date.now() };
+      if (r.code === 0) s.record({ k: 'notice', text: setupSummary(r) });
+      else s.record({ k: 'error', text: `${setupSummary(r)}. Claude starts anyway and is told. Last lines:\n${r.tail}` });
+    })
+    .catch((e) => {
+      s.meta.setup = { code: -1, ms: 0, tail: e.message, log: logFile, at: Date.now() };
+      s.record({ k: 'error', text: `The setup script could not start: ${e.message}` });
+    })
+    .finally(() => {
+      s.settingUp = false;
+      delete s.meta.setupPending;
+      store.save();
+      s.flushInbox();
+      s.broadcastState();
+    });
+}
 
 function getSessionById(id) {
   const s = store.get(id);

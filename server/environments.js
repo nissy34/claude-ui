@@ -1,11 +1,13 @@
 // Local environments: a named set of folders and environment variables a chat can start in.
 // The first folder is the chat's working folder, the rest are passed with --add-dir, and the
 // variables go into the claude process. Each folder can pin a branch and run in its own git
-// worktree. Stored in ~/.claude-web/environments.json, with the picker's starred entries.
+// worktree. Like a Project's threads, an environment also sets network access (Full, Limited,
+// None) and a setup script that runs in the chat's folder before Claude starts. Stored in ~/.claude-web/environments.json, with the picker's starred entries.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { config, PRIVATE_ENV } from './config.js';
+import { cleanNetwork, networkSettings, cleanDomain, domainAllowed, SETUP_MAX } from './project-env.js';
 
 const FILE = path.join(config.dataDir, 'environments.json');
 // Variables the UI server sets itself, which an environment must not override.
@@ -59,10 +61,13 @@ export function getEnvironment(id) {
   return id ? load().find((e) => e.id === id) || null : null;
 }
 
-// Folder rows carry whether each still exists and is a git repo, for the dialog.
+// Folder rows carry whether each still exists and is a git repo, for the dialog. Environments
+// saved before network access existed are Full, like a chat outside any environment.
 function decorate(e) {
   return {
     ...e,
+    network: cleanNetwork(e.network),
+    setupScript: e.setupScript || '',
     folderInfo: e.folders.map((f) => {
       let exists = false;
       try {
@@ -107,7 +112,7 @@ function clean(body, resolveDir) {
     if (branch && (branch.startsWith('-') || /[\s~^:?*[\\]|\.\.|@\{/.test(branch))) throw new Error(`Bad branch name: ${branch}`);
     if (!folders.some((x) => x.path === p)) folders.push({ path: p, ...(branch ? { branch } : {}), ...(f.worktree ? { worktree: true } : {}) });
   }
-  return { name, folders, env: parseEnv(body?.env) };
+  return { name, folders, env: parseEnv(body?.env), network: cleanNetwork(body?.network), setupScript: String(body?.setupScript || '').slice(0, SETUP_MAX) };
 }
 
 export function createEnvironment(body, resolveDir) {
@@ -153,4 +158,40 @@ export function sessionExtras(meta) {
   const addDirs = dirs.filter((p) => p !== meta.cwd && p !== meta.project && fs.existsSync(p));
   const pe = meta?.cproject ? projectEnv(meta) : null;
   return { addDirs, env: { ...(e ? e.env : {}), ...(pe || {}) } };
+}
+
+/** The --settings part for a chat in an environment: its network access (see networkSettings). */
+export function envNetworkSettings(meta, hookUrl) {
+  const e = getEnvironment(meta?.envId);
+  const net = e && cleanNetwork(e.network);
+  // Full leaves the chat as it was before environments had network access: WebFetch asks as usual.
+  return net && net.access !== 'full' ? networkSettings(net, hookUrl) : null;
+}
+
+/** PreToolUse hook for WebFetch in a chat whose environment is Limited or None. */
+export function envWebfetchHook(meta, input) {
+  const e = getEnvironment(meta?.envId);
+  const net = e && cleanNetwork(e.network);
+  if (!net || net.access === 'full') return {};
+  let host = '';
+  try {
+    host = new URL(String(input?.tool_input?.url || '')).host;
+  } catch {}
+  const decide = (permissionDecision, permissionDecisionReason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } });
+  if (net.access === 'none') return decide('deny', `The environment "${e.name}" has no network access.`);
+  if (host && domainAllowed(host, net.allowedDomains)) return decide('allow', `${host} is on the allowed domains of "${e.name}".`);
+  return decide('ask', `${host || 'This address'} is not on the allowed domains of "${e.name}".`);
+}
+
+/** "Always allow" on a network card in a Limited environment's chat: the domain joins the environment. Returns the host added. */
+export function envAlwaysAllowHost(meta, perm) {
+  const e = getEnvironment(meta?.envId);
+  const net = e && cleanNetwork(e.network);
+  if (net?.access !== 'limited') return null;
+  const host = cleanDomain(perm.tool === 'SandboxNetworkAccess' ? perm.input?.host : perm.tool === 'WebFetch' ? perm.input?.url : '');
+  if (!host || net.allowedDomains.includes(host)) return null;
+  e.network = { ...net, allowedDomains: [...net.allowedDomains, host] };
+  e.updatedAt = Date.now();
+  save();
+  return host;
 }

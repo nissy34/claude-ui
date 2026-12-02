@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PROJECT_FROM } from './cprojects.js';
 import { collapseMemoryEvents } from './cproject-memory.js';
+import { envWebfetchHook } from './environments.js';
 
 export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
   // ---- internal: tool calls from the project MCP server (x-cw-session names the caller) ----
@@ -37,6 +38,18 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
       out = s ? engine.webfetchHook(s, req.body || {}) : {};
     } catch (e) {
       console.warn('webfetch hook:', e.message);
+    }
+    res.json(out);
+  });
+
+  // The same hook for chats in a Limited or None environment (environments.js envNetworkSettings).
+  app.post('/internal/env/webfetch', (req, res) => {
+    const s = store.get(req.headers['x-cw-session']);
+    let out = {};
+    try {
+      out = s && !s.meta.cproject ? envWebfetchHook(s.meta, req.body || {}) : {};
+    } catch (e) {
+      console.warn('env webfetch hook:', e.message);
     }
     res.json(out);
   });
