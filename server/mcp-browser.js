@@ -9,7 +9,7 @@ const TOOLS = [
   {
     name: 'navigate',
     description:
-      "Open a URL in the built-in browser (a headless Chromium on the user's server, shown live in the user's Browser panel). Use it to check web apps you build or run: start the dev server with Bash in the background, then open http://localhost:<port>. Returns the page title, its visible text and a numbered list of interactive elements.",
+      "Open a URL in the built-in browser (a headless Chromium on the user's server, shown live in the user's Browser panel). Use it to check web apps you build or run: start the dev server with Bash in the background, then open http://localhost:<port>. Returns the page title, its visible text and a numbered list of interactive elements. The user sees this tab live (Browser panel in a chat, the ◎ Browser button in a project thread) and can click and type into it, so when a page needs them (sign-in, MFA, a CAPTCHA) leave it open and ask them to finish that step in the Browser panel, then snapshot.",
     inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
   },
   { name: 'snapshot', description: 'Get the current page: URL, title, visible text and numbered interactive elements (use the numbers as ref in click/type).', inputSchema: { type: 'object', properties: {} } },
