@@ -1669,6 +1669,8 @@ export class Project {
       tokens: t.tokens || 0,
       context: s ? { used: s.meta.contextTokens || 0, window: s.meta.contextWindow, compactWindow: s.meta.compactWindow, model: s.meta.activeModel || s.meta.model } : null,
       reminder: t.reminder,
+      // Followed in Teams (/teams in the thread): its replies to you also go to its own Teams thread.
+      teams: s?.meta.teamsFollow ? { url: s.meta.teamsUrl || null } : null,
       error: t.error,
       model: s?.meta.model || t.model,
       effort: s?.meta.effort || t.effort,
@@ -1716,6 +1718,8 @@ export class Project {
       unread: !!this.settings.unread,
       icon: this.settings.icon || null,
       color: this.settings.color || projectColor(this.id),
+      // The project chat followed in Teams (/teams there): the coordinator's posts go to the project's Teams thread.
+      teams: coord?.meta.teamsFollow ? { url: coord.meta.teamsUrl || null } : null,
     };
   }
 

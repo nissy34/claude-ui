@@ -16,6 +16,7 @@ import { askWhy } from '../chat/askWhy.js';
 import QuoteReply, { QuoteMark } from '../chat/QuoteReply.jsx';
 import { withQuote } from '../chat/quote.js';
 import { parseSlash, useSlashMenu } from '../chat/SlashMenu.jsx';
+import { TEAMS_COMMAND, teamsCommand, followSession } from '../chat/teams.js';
 
 // Passages in a thread that select-to-reply can quote: Claude's posts and the user's own bubbles.
 const THREAD_QUOTABLE = '.pjp-thread .md, .pjp-thread .pjp-bubble';
@@ -349,6 +350,11 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
       if (s) onSelect(s.id, s);
       return true;
     }
+    const teams = teamsCommand(v, commands.some((x) => x.name === 'teams' && !x.local));
+    if (teams !== null) {
+      await followSession(threadId, teams);
+      return true;
+    }
     return false;
   };
   const send = async () => {
@@ -464,6 +470,8 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
               >
                 Ask why something went wrong…
               </button>
+              <button onClick={() => (setMenu(false), followSession(threadId, !t.teams).catch(onError))}>{t.teams ? 'Stop following in Teams' : 'Follow in Teams'}</button>
+              {t.teams?.url && <button onClick={() => (setMenu(false), window.open(t.teams.url, '_blank', 'noopener'))}>Open its Teams thread ↗</button>}
               <button onClick={remind}>{t.reminder ? 'Change reminder…' : 'Remind me…'}</button>
               {t.reminder && <button onClick={() => (setMenu(false), act('remind', {}))}>Clear reminder</button>}
               <button onClick={() => (setMenu(false), act('fork').then((r) => r?.thread && openThread(r.thread.id)))}>Fork</button>
@@ -683,6 +691,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
 const THREAD_LOCAL_COMMANDS = [
   { name: 'btw', description: 'Ask a side question without adding it to this thread (opens a side thread)', argumentHint: '<question>', local: true },
   { name: 'claude-ui:why', description: "Ask why something here didn't work as expected, in a read-only helper chat that sees claude-ui's code, logs and this thread", argumentHint: '<what went wrong>', local: true },
+  { ...TEAMS_COMMAND, description: "Follow this thread in Teams: its replies to you go to its own Teams thread (/teams off stops)", local: true },
 ];
 // /clear would wipe the thread's brief and context without the project knowing: open the thread as a full chat for that.
 const THREAD_HIDDEN_COMMANDS = new Set(['btw', 'clear']);

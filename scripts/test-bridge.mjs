@@ -700,6 +700,84 @@ async function main() {
     await until(() => /✅ <b>Done<\/b>/.test(wthread().body.content), 15_000, 'card done');
     check(true, 'when it finishes, the card says Done');
     check(!chan.find((x) => x.id === q1).replies.some((m) => /214 tests/.test(txt(m))), "nothing about the chat's steps lands at the top level");
+    console.log('/teams: follow a chat in its own Teams thread, or stop');
+    const { WebSocket: WS } = await import('ws');
+    const webSend = async (id, text) => {
+      const ws = new WS(`ws://127.0.0.1:${port}/ws?id=${id}`, { headers: { cookie, origin: base } });
+      await new Promise((r, j) => (ws.once('open', r), ws.once('error', j)));
+      ws.send(JSON.stringify({ t: 'send', text }));
+      await sleep(300);
+      ws.close();
+    };
+    const sess = async (id) => (await api('/api/sessions')).sessions.find((x) => x.id === id);
+    const idle = (id) => until(async () => (await sess(id))?.state === 'idle', 20_000, 'chat idle');
+    // Asked in plain words: the chat follows itself with the ui tool (no Teams MCP needed).
+    const { session: fw } = await api('/api/sessions', { method: 'POST', body: { cwd: repo, kind: 'chat', name: 'Deploy notes', prompt: 'keep me posted in Teams\n@@call ui__follow_in_teams {}\n@@say Wrote the deploy notes.' } });
+    const froot = await until(() => chan.find((m) => m.bot && m.subject === 'Deploy notes' && !m.deletedDateTime), 20_000, 'followed chat thread');
+    const fthread = () => chan.find((x) => x.id === froot.id);
+    await until(() => fthread().replies.some((m) => /🔔 Following <b>Deploy notes<\/b>/.test(txt(m))), 15_000, 'following note');
+    check(true, 'follow_in_teams from the chat opens its Teams thread with a "Following" note');
+    await until(() => fthread().replies.some((m) => /Wrote the deploy notes\./.test(txt(m))), 20_000, 'followed result');
+    check(true, "the chat's result is posted in its thread");
+    await idle(fw.id);
+    const s1 = await until(async () => ((await sess(fw.id))?.teamsUrl ? sess(fw.id) : null), 10_000, 'teams url');
+    check(s1.teamsFollow && s1.teamsUrl === froot.webUrl, "the web UI learns the thread's link (Open its Teams thread)", s1);
+    // /teams off from the web UI.
+    const off = await api(`/api/sessions/${fw.id}/teams`, { method: 'POST', body: { on: false } });
+    check(!off.following && /Stopped following this chat in Teams/.test(off.text), '/teams off answers in the chat', off);
+    await until(() => fthread().replies.some((m) => /🔕 Stopped following/.test(txt(m))), 15_000, 'stopped note');
+    check(true, 'and says so in its Teams thread');
+    const countIn = (re) => fthread().replies.filter((m) => re.test(txt(m))).length;
+    await webSend(fw.id, '@@say Second note, quietly.');
+    await sleep(800);
+    await idle(fw.id);
+    await sleep(1500);
+    check(!countIn(/Second note, quietly/), 'after /teams off a finished turn is not posted (even while away)', fthread().replies.map(txt).slice(-3));
+    // Asking the Assistant about it links the thread but does not turn updates back on.
+    const q5 = chanSay(`how are the deploy notes?<br>@@call assistant__open_thread {"chat":"${fw.id}"}<br>@@say It wrote them.`);
+    await until(() => chan.find((x) => x.id === q5).replies.some((m) => /It wrote them\./.test(txt(m))), 20_000, 'assistant answer');
+    const s2 = await sess(fw.id);
+    check(s2.teamsOff && !s2.teamsThread && !s2.teamsFollow, 'asking the Assistant about a stopped chat keeps it stopped', s2);
+    await webSend(fw.id, '@@say Third note, still quiet.');
+    await sleep(800);
+    await idle(fw.id);
+    await sleep(1500);
+    check(!countIn(/Third note, still quiet/), 'so its next result is not posted either');
+    // Writing in its thread still gets an answer there.
+    chanSay('which environment?<br>@@say Staging.', froot.id);
+    await until(() => fthread().replies.some((m) => /Staging\./.test(txt(m))), 20_000, 'answer while stopped');
+    check(true, 'a message written in its thread is still answered there');
+    // "Keep me posted" to the Assistant turns it back on.
+    const q6 = chanSay(`keep me posted on the deploy notes<br>@@call assistant__follow_in_teams {"chat":"${fw.id}"}<br>@@say Following it again.`);
+    await until(() => fthread().replies.filter((m) => /🔔 Following <b>Deploy notes<\/b>/.test(txt(m))).length === 2, 20_000, 'following again');
+    check(fthread().replies.some((m) => /through the Assistant/.test(txt(m))), 'the Assistant follows it again, and its thread says so');
+    await until(() => chan.find((x) => x.id === q6).replies.some((m) => /Following it again\./.test(txt(m)) && m.body.content.includes(froot.webUrl)), 20_000, 'assistant link');
+    check(true, "the Assistant's answer links the chat's thread");
+    await webSend(fw.id, '@@say Fourth note, posted.');
+    await until(() => countIn(/Fourth note, posted/), 20_000, 'posted again');
+    check(true, 'its results are posted again');
+
+    console.log('/teams in a project: the project chat, and a thread of its own');
+    const proj = (await api('/api/cprojects')).projects.find((x) => x.name === 'Demo');
+    const pf = await api(`/api/cprojects/${proj.id}/teams`, { method: 'POST', body: { on: true } });
+    check(pf.following && pf.target.type === 'project', '/teams in the project chat follows the project', pf);
+    await until(() => pt.replies.some((m) => /🔔 Following <b>Demo<\/b>/.test(txt(m))) || chan.find((x) => x.id === pt.id).replies.some((m) => /🔔 Following <b>Demo<\/b>/.test(txt(m))), 15_000, 'project following note');
+    check(true, "the project's Teams thread says it is followed");
+    check((await api('/api/cprojects')).projects.find((x) => x.id === proj.id).teams, 'the project list shows it as followed (⋯ menu says Stop following)');
+    const brief = `@@sleep 2500\n@@call project__post_message {"kind":"result","text":"Docs pass done: 3 pages fixed."}`;
+    await api(`/api/cprojects/${proj.id}/messages`, { method: 'POST', body: { text: `@@call project__start_thread ${JSON.stringify({ title: 'Docs pass', brief })}` } });
+    const dt = await until(async () => (await api(`/api/cprojects/${proj.id}`)).project.threads?.find((t) => t.title === 'Docs pass'), 20_000, 'project thread');
+    const tf = await api(`/api/sessions/${dt.id}/teams`, { method: 'POST', body: { on: true } });
+    check(tf.target.type === 'chat' && tf.target.name === 'Demo · Docs pass', 'a project thread gets a Teams thread of its own', tf.target);
+    const droot = await until(() => chan.find((m) => m.bot && m.subject === 'Demo · Docs pass'), 15_000, 'project thread in Teams');
+    await until(() => chan.find((x) => x.id === droot.id).replies.some((m) => /Docs pass done: 3 pages fixed\./.test(txt(m))), 25_000, 'thread reply in Teams');
+    check(true, "the thread's reply to you is posted in its own Teams thread");
+    const feed = (await api(`/api/cprojects/${proj.id}`)).project.feed;
+    check(feed.some((e) => e.type === 'notice' && /Following "Docs pass" in Teams/.test(e.body.text)), 'the project page shows a notice for it', feed.filter((e) => e.type === 'notice'));
+    await api(`/api/cprojects/${proj.id}/teams`, { method: 'POST', body: { on: false } });
+    await until(() => chan.find((x) => x.id === pt.id).replies.some((m) => /🔕 Stopped following <b>Demo<\/b>/.test(txt(m))), 15_000, 'project stopped');
+    check(true, '/teams off in the project chat stops it');
+
     // Archiving the chat in Claude UI removes its thread.
     await api(`/api/sessions/${web.id}`, { method: 'PATCH', body: { archived: true } });
     await until(() => wthread().deletedDateTime, 15_000, 'thread deleted');

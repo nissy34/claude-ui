@@ -464,6 +464,18 @@ app.post('/internal/notify', (req, res) => {
   res.json({ ok: true, note: config.bridgeApi ? 'Sent to the user. It reaches their phone if the Teams bridge is running.' : 'Recorded in this chat; no bridge is enabled on this server.' });
 });
 
+// follow_in_teams from the built-in ui MCP: the chat asked (in plain words) to keep you posted in Teams.
+app.post(
+  '/internal/teams-follow',
+  wrap(async (req, res) => {
+    const s = store.get(req.headers['x-cw-session']);
+    if (!s) throw new Error('No such session');
+    const r = attention.follow(s, req.body?.on !== false, 'the chat');
+    s.record({ k: 'notice', text: r.text });
+    res.json({ ok: true, following: r.following, connected: r.connected, note: r.following ? `Done: ${r.text} Tell the user in one line.` : `Done: ${r.text}` });
+  })
+);
+
 app.post(
   '/internal/artifacts/publish',
   wrap(async (req, res) => {
@@ -1007,6 +1019,27 @@ app.post(
     const { session, reused } = openDiagnosis(store, target, question);
     store.changed?.();
     res.json({ session: session.toJSON(), reused });
+  })
+);
+
+// /teams, /teams off and the ⋯ menu's "Follow in Teams": follow a chat (a project thread, or the
+// project chat through its coordinator) in its Teams thread.
+app.post(
+  '/api/sessions/:id/teams',
+  wrap(async (req, res) => {
+    const s = getSession(req);
+    const r = attention.follow(s, req.body?.on !== false);
+    s.record({ k: 'notice', text: r.text });
+    res.json(r);
+  })
+);
+// The project chat followed in Teams (the sidebar's ⋯ menu): its coordinator's posts go to the project's Teams thread.
+app.post(
+  '/api/cprojects/:id/teams',
+  wrap(async (req, res) => {
+    const p = engine.projects.get(req.params.id);
+    if (!p) throw new Error('No such project');
+    res.json(attention.follow(store.get(p.coordinatorId), req.body?.on !== false));
   })
 );
 

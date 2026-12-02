@@ -70,6 +70,13 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { chat: str('Chat id or name.'), project: str('Or: a project name or id.') } },
   },
   {
+    name: 'follow_in_teams',
+    description:
+      "Keep the user posted on one chat (or a project) in Teams, or stop. Following posts the chat's results to its own Teams thread even while they use the web UI; stopping keeps the thread (replies there still reach the chat) but nothing is posted on its own. " +
+      'Use when they ask, in any words: "keep me posted on X", "follow X", "turn updates for X back on" (on), or "stop updating me on X" (on: false). Asking about a chat, or open_thread, never turns updates back on for a chat they stopped; only this does.',
+    inputSchema: { type: 'object', properties: { chat: str('Chat id or name.'), project: str('Or: a project name or id (its coordinator\'s posts).'), on: { type: 'boolean', description: 'true (default) to follow, false to stop.' } } },
+  },
+  {
     name: 'stop_chat',
     description: 'Stop what a chat is doing. Only when the user asks.',
     inputSchema: { type: 'object', properties: { chat: str('Chat id or name.') }, required: ['chat'] },
