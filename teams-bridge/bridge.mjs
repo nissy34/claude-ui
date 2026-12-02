@@ -199,14 +199,15 @@ const opening = new Map(); // topic -> promise of its root, so two messages at o
  * status card ("Working: Bash: npm test", "Needs you", "Done") that is edited in place as the chat
  * works. Opening a chat's thread tells Claude UI to report that chat's turns.
  */
-async function ensureRoot(target, status) {
+async function ensureRoot(target, status, quiet = false) {
   const key = topicKey(target);
   if (st.topics[key]) return st.topics[key];
   if (opening.has(key)) return opening.get(key);
   const p = (async () => {
     if (target.type === 'chat') {
       try {
-        const r = await ui('POST', '/api/bridge/act', { action: 'link', chat: target.id });
+        // quiet: opened for periodic updates only, which must not turn on its result reports.
+        const r = await ui('POST', '/api/bridge/act', { action: 'link', chat: target.id, ...(quiet ? { quiet: true } : {}) });
         status = status || r.status;
         target = { ...target, name: r.target?.name || target.name };
       } catch (e) {
@@ -403,6 +404,7 @@ async function onEvent(ev) {
   if (ev.type === 'ask') return onAsk(ev.item);
   if (ev.type === 'resolved') return onResolved(ev);
   if (ev.type === 'thread') return onThread(ev);
+  if (ev.type === 'update') return onUpdate(ev);
   if (ev.type === 'archived') return chan && removeThread({ type: 'chat', id: ev.session.id });
   if (ev.type === 'status') return chan && setRootStatus({ type: 'chat', id: ev.session.id, name: ev.session.name }, ev.status);
   // You wrote to it from Teams and wait for its answer: that answer is posted even while you use the web UI.
@@ -460,6 +462,22 @@ async function onFollow(ev) {
   const id = await post(`${TAG} 🔔 Following <b>${esc(t.name)}</b>${ev.by === 'the Assistant' ? ' (through the Assistant)' : ''}. ${what} come here, even while you use the web UI. Reply here to write to it. Say "stop updating me" here, or /teams off in Claude UI, to stop.`, { kind: 'target', target: t, thread: chan ? t : undefined });
   const url = chan ? threadUrl(st.topics[topicKey(t)]) : st.sent[id]?.url;
   if (url) await ui('POST', '/api/bridge/act', { action: 'teams_url', ...(t.type === 'project' ? { project: t.id } : { chat: t.id }), url }).catch(() => {});
+}
+
+/**
+ * A periodic status update (/teams update every 15m): what the chat (or project) is running and what
+ * not, posted in its thread. It never rings the phone, and opening its thread for it doesn't turn on
+ * the chat's result reports.
+ */
+async function onUpdate(ev) {
+  const t = ev.target;
+  if (chan) {
+    await ensureRoot(t, ev.status, true);
+    if (ev.status) await setRootStatus(t, ev.status);
+  }
+  const every = ev.every >= 60 && ev.every % 60 === 0 ? `${ev.every / 60} h` : `${ev.every} min`;
+  const lines = String(ev.text || '').split('\n').map((l) => esc(l)).join('<br>');
+  await post(`${TAG} ⏱ <b>${esc(ev.name || t.name)}</b> · update (every ${every}):<br>${lines}`, { kind: 'target', target: t, thread: chan ? t : undefined });
 }
 
 /** The thread links waiting to go under the Assistant's next reply. */

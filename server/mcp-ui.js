@@ -72,12 +72,20 @@ const TOOLS = [
       properties: { on: { type: 'boolean', description: 'true (default) to follow, false to stop.' } },
     },
   },
+  {
+    name: 'teams_updates',
+    description:
+      "Send the user a periodic status update about this chat in Microsoft Teams (through their Teams bridge): every N minutes, what you are running and what not, in this chat's Teams thread (in a project chat: every thread's state and open decisions). Separate from follow_in_teams, which posts results. " +
+      'Use only when the user asks, in any words: "update me every 30 minutes", "send me a status every hour in Teams" (every_minutes), or "stop the periodic updates" (every_minutes: 0). Same as the user typing /teams update every 30m or /teams update off.',
+    inputSchema: { type: 'object', properties: { every_minutes: { type: 'number', description: 'Minutes between updates (5 to 1440; default 15). 0 stops them.' } } },
+  },
 ];
 
 serve('ui', TOOLS, (name, a = {}) => {
   if (name === 'publish_artifact') return call('POST', '/internal/artifacts/publish', a);
   if (name === 'notify_user') return call('POST', '/internal/notify', a);
   if (name === 'follow_in_teams') return call('POST', '/internal/teams-follow', a);
+  if (name === 'teams_updates') return call('POST', '/internal/teams-updates', a);
   if (name !== 'update_plan') throw new Error(`Unknown tool ${name}`);
   const steps = Array.isArray(a.steps) ? a.steps : [];
   if (!steps.length) throw new Error('steps is required: a list of {step, status}.');

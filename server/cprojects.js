@@ -1671,6 +1671,7 @@ export class Project {
       reminder: t.reminder,
       // Followed in Teams (/teams in the thread): its replies to you also go to its own Teams thread.
       teams: s?.meta.teamsFollow ? { url: s.meta.teamsUrl || null } : null,
+      teamsEvery: s?.meta.teamsEvery || 0,
       error: t.error,
       model: s?.meta.model || t.model,
       effort: s?.meta.effort || t.effort,
@@ -1720,6 +1721,7 @@ export class Project {
       color: this.settings.color || projectColor(this.id),
       // The project chat followed in Teams (/teams there): the coordinator's posts go to the project's Teams thread.
       teams: coord?.meta.teamsFollow ? { url: coord.meta.teamsUrl || null } : null,
+      teamsEvery: coord?.meta.teamsEvery || 0, // periodic Teams status updates, minutes
     };
   }
 

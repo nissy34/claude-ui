@@ -16,7 +16,7 @@ import { askWhy } from '../chat/askWhy.js';
 import QuoteReply, { QuoteMark } from '../chat/QuoteReply.jsx';
 import { withQuote } from '../chat/quote.js';
 import { parseSlash, useSlashMenu } from '../chat/SlashMenu.jsx';
-import { TEAMS_COMMAND, teamsCommand, followSession } from '../chat/teams.js';
+import { TEAMS_COMMAND, teamsCommand, teamsUpdateCommand, followSession, updatesSession, askUpdateEvery } from '../chat/teams.js';
 import Permission from '../chat/Permission.jsx';
 
 // Passages in a thread that select-to-reply can quote: Claude's posts and the user's own bubbles.
@@ -366,7 +366,13 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
       if (s) onSelect(s.id, s);
       return true;
     }
-    const teams = teamsCommand(v, commands.some((x) => x.name === 'teams' && !x.local));
+    const own = commands.some((x) => x.name === 'teams' && !x.local);
+    const every = teamsUpdateCommand(v, own);
+    if (every !== null) {
+      await updatesSession(threadId, every);
+      return true;
+    }
+    const teams = teamsCommand(v, own);
     if (teams !== null) {
       await followSession(threadId, teams);
       return true;
@@ -487,6 +493,20 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
                 Ask why something went wrong…
               </button>
               <button onClick={() => (setMenu(false), followSession(threadId, !t.teams).catch(onError))}>{t.teams ? 'Stop following in Teams' : 'Follow in Teams'}</button>
+              <button
+                onClick={async () => {
+                  setMenu(false);
+                  try {
+                    if (t.teamsEvery) return await updatesSession(threadId, 0);
+                    const n = await askUpdateEvery(promptDialog);
+                    if (n) await updatesSession(threadId, n);
+                  } catch (e) {
+                    onError(e);
+                  }
+                }}
+              >
+                {t.teamsEvery ? `Stop Teams updates (every ${t.teamsEvery} min)` : 'Teams status updates…'}
+              </button>
               {t.teams?.url && <button onClick={() => (setMenu(false), window.open(t.teams.url, '_blank', 'noopener'))}>Open its Teams thread ↗</button>}
               <button onClick={remind}>{t.reminder ? 'Change reminder…' : 'Remind me…'}</button>
               {t.reminder && <button onClick={() => (setMenu(false), act('remind', {}))}>Clear reminder</button>}

@@ -224,6 +224,123 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
     return { ok: true, following: !!on, target, connected, text, url: s.meta.teamsUrl || null };
   }
 
+  // ---------- periodic status updates in Teams (/teams update every 15m) ----------
+  const UPDATE_TICK_MS = Number(process.env.CW_TEAMS_UPDATE_TICK_MS) || 30_000;
+  const MINUTE_MS = Number(process.env.CW_TEAMS_UPDATE_MINUTE_MS) || 60_000; // tests shorten a "minute"
+  const lastUpdate = new Map(); // session id -> { at, key } of the last periodic update
+  /** Minutes from "15", "15m", "1h", "every 30 minutes"; null when there is no number. */
+  function minutesOf(v) {
+    if (typeof v === 'number') return v;
+    const m = /(\d+(?:\.\d+)?)\s*(h|hr|hrs|hours?|m|min|mins|minutes?)?/i.exec(String(v || ''));
+    if (!m) return null;
+    return Math.round(Number(m[1]) * (/^h/i.test(m[2] || '') ? 60 : 1));
+  }
+  /**
+   * Turn a chat's periodic Teams status update on (every N minutes) or off (0). Separate from
+   * following: it works with result updates on or off. Each interval its Teams thread (for the
+   * project chat, the project's) gets what is running and what isn't; once nothing is running it says
+   * so once and stays quiet until something starts.
+   */
+  function updateEvery(s, minutes, by = 'you') {
+    if (!config.bridgeApi) throw new Error('The Teams bridge is turned off on this server (CW_BRIDGE_API=0).');
+    if (!s || s.meta.kind !== 'chat') throw new Error('Only chats can send Teams updates.');
+    if (s.meta.assistant) throw new Error('The Assistant has no status updates of its own.');
+    let n = minutes === 0 || minutes === false ? 0 : minutesOf(minutes);
+    if (n == null || !Number.isFinite(n)) n = 15;
+    if (n) n = Math.min(Math.max(n, 5), 24 * 60);
+    const target = teamsTarget(s);
+    if (n) s.meta.teamsEvery = n;
+    else delete s.meta.teamsEvery;
+    lastUpdate.delete(s.id);
+    store.save();
+    store.changed?.();
+    const p = engine?.projectOf(s);
+    if (p) engine.changed(p);
+    const title = p?.state.threads[s.id]?.title;
+    const who = target.type === 'project' ? 'the project' : title ? `"${title}"` : 'this chat';
+    const every = n % 60 === 0 && n >= 60 ? `${n / 60} hour${n === 60 ? '' : 's'}` : `${n} minutes`;
+    const text = n
+      ? `Teams updates for ${who} every ${every}${by === 'the Assistant' ? ' (through the Assistant)' : ''}: what's running and what isn't. When nothing is running it says so once, then waits for something to start. /teams update off stops them.`
+      : `Stopped the periodic Teams updates for ${who}.${s.meta.teamsFollow ? ' Results still go to Teams (/teams off stops those).' : ''}`;
+    if (p) p.append({ type: 'notice', ...(title ? { thread: s.id } : {}), body: { text } });
+    // The first update goes out now, so you see what it looks like.
+    if (n) setTimeout(() => sendUpdate(s, true), 500);
+    return { ok: true, every: n, target, text };
+  }
+
+  const ago = (ts) => {
+    const m = Math.round((Date.now() - ts) / 60000);
+    return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
+  };
+  /** What a chat (or the project behind a project chat) is doing, as a few short lines and an idle flag. */
+  function statusSnapshot(s) {
+    const p = engine?.projectOf(s);
+    if (p && p.coordinatorId === s.id) {
+      const threads = Object.values(p.state.threads).map((t) => ({ t, sum: p.threadSummary(t), sess: store.get(t.id) }));
+      const by = (st) => threads.filter((x) => x.sum.status === st);
+      const lines = [];
+      for (const x of by('working')) lines.push(`🔄 ${x.t.title}: ${x.sess ? chatStatus(x.sess).line || 'working' : 'working'}${x.sum.progress ? ` (${x.sum.progress.done}/${x.sum.progress.total})` : ''}`);
+      for (const x of by('waiting')) lines.push(`✋ ${x.t.title}: waiting on you`);
+      for (const x of by('review')) lines.push(`👀 ${x.t.title}: ready for review`);
+      for (const x of [...by('queued'), ...by('landing')]) lines.push(`⏳ ${x.t.title}: ${x.sum.statusLabel.toLowerCase()}`);
+      const decisions = Object.values(p.state.decisions || {}).filter((d) => !d.answer);
+      for (const d of decisions) lines.push(`❓ Decision: ${clip(d.question, 140)}`);
+      const coord = store.get(p.coordinatorId);
+      if (coord?.turns > 0) lines.unshift('🔄 Coordinator: working');
+      const done = by('resolved').length;
+      const idle = !lines.length;
+      const rest = threads.length - by('working').length - by('waiting').length - by('review').length - by('queued').length - by('landing').length - done;
+      lines.push(`${idle ? '💤 Nothing running. ' : ''}${threads.length} thread${threads.length === 1 ? '' : 's'}: ${done} resolved${rest > 0 ? `, ${rest} idle or snoozed` : ''}.${p.state.paused ? ' The project is paused.' : ''}`);
+      return { lines, idle: idle && !p.state.paused, key: lines.join('\n') };
+    }
+    const st = chatStatus(s);
+    const tasks = (s.tasksSummary?.() || []).filter((t) => t.status === 'running');
+    const lines = [];
+    if (st.state === 'waiting') lines.push(`✋ Needs you: ${st.line}`);
+    else if (s.turns > 0) lines.push(`🔄 Working: ${st.line || 'thinking'}`);
+    else lines.push(`💤 Idle since ${ago(s.meta.lastActivity || Date.now())}${st.line ? `. Last: ${st.line}` : ''}`);
+    if (tasks.length) lines.push(`⏳ ${tasks.length} background task${tasks.length === 1 ? '' : 's'} running: ${tasks.slice(0, 3).map((t) => clip(t.description || t.title || t.id, 60)).join(', ')}`);
+    if (p) {
+      const t = p.state.threads[s.id];
+      const steps = t?.checklist?.steps || [];
+      if (steps.length) lines.push(`☑️ ${steps.filter((x) => x.status === 'completed').length}/${steps.length} steps${steps.find((x) => x.status === 'in_progress') ? `, now: ${clip(steps.find((x) => x.status === 'in_progress').step, 100)}` : ''}`);
+    }
+    const idle = st.state !== 'waiting' && !(s.turns > 0) && !tasks.length;
+    return { lines, idle, key: idle ? 'idle' : lines.join('\n') };
+  }
+
+  /** Post one periodic update, unless it would only repeat "nothing running". */
+  function sendUpdate(s, force = false) {
+    if (!s?.meta.teamsEvery || s.meta.archived) return;
+    const snap = statusSnapshot(s);
+    const last = lastUpdate.get(s.id);
+    lastUpdate.set(s.id, { at: Date.now(), key: snap.key });
+    if (!force && snap.idle && last?.idleSent) return lastUpdate.set(s.id, { at: Date.now(), key: snap.key, idleSent: true });
+    if (snap.idle) lastUpdate.get(s.id).idleSent = true;
+    const target = teamsTarget(s);
+    const p = engine?.projectOf(s);
+    const title = p?.state.threads[s.id]?.title;
+    push({ type: 'update', target, session: sessionInfo(s), name: title || target.name, every: s.meta.teamsEvery, idle: snap.idle, text: snap.lines.join('\n'), ...(target.type === 'chat' && !s.meta.cproject ? { status: chatStatus(s) } : {}) });
+  }
+  if (config.bridgeApi)
+    setInterval(() => {
+      for (const s of store.sessions.values()) {
+        if (!s.meta.teamsEvery) continue;
+        const last = lastUpdate.get(s.id);
+        if (!last) {
+          lastUpdate.set(s.id, { at: Date.now(), key: '' }); // after a restart: wait one interval
+          continue;
+        }
+        if (Date.now() - last.at >= s.meta.teamsEvery * MINUTE_MS) {
+          try {
+            sendUpdate(s);
+          } catch (e) {
+            console.error('[teams] periodic update failed:', e.message);
+          }
+        }
+      }
+    }, UPDATE_TICK_MS).unref?.();
+
   function permItem(s, p) {
     const base = { id: `perm:${s.id}:${p.reqId}`, session: sessionInfo(s), ts: p.ts };
     if (p.tool === 'AskUserQuestion') {
@@ -626,7 +743,7 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
         // The bridge opened a Teams thread for this chat: from now on its turns are reported there.
         const s = chatOf(a.chat);
         // Not when you turned following off: then only what you ask there, and what needs you, goes to it.
-        if (!s.meta.cproject && !s.meta.teamsThread && !s.meta.teamsOff) {
+        if (!a.quiet && !s.meta.cproject && !s.meta.teamsThread && !s.meta.teamsOff) {
           s.meta.teamsThread = true;
           store.save();
         }
@@ -776,6 +893,12 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
             : "The chat's thread is linked under your reply in Teams. Don't paste a link yourself.",
         };
       }
+      case 'teams_updates': {
+        const s = a.project ? store.get(project(a.project).coordinatorId) : chatOf(a.chat);
+        const r = updateEvery(s, a.every_minutes ?? 15, 'the Assistant');
+        if (r.every) push({ type: 'thread', target: r.target, via: 'assistant' });
+        return { ...r, note: r.every ? "Done. Its thread is linked under your reply; don't paste a link yourself." : 'Stopped.' };
+      }
       case 'follow_in_teams': {
         const on = a.on !== false;
         if (a.project) {
@@ -901,6 +1024,7 @@ export function createAttention({ store, engine, resolveDir, listProjects, deskt
     assistant,
     assistantTool,
     follow,
+    updateEvery,
     /** A chat was archived or deleted: its Teams thread goes away. */
     archived(s) {
       if (s?.meta?.kind !== 'chat') return;
