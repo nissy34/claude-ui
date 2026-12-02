@@ -15,9 +15,13 @@ fi
 : "${HOME:?HOME must be set to your home folder path on the host}"
 mkdir -p "$HOME"
 
-# Your uid/gid: PUID/PGID if set, otherwise the owner of the mounted ~/.claude.
-uid=${PUID:-$(stat -c %u "$HOME/.claude" 2>/dev/null || echo 1000)}
-gid=${PGID:-$(stat -c %g "$HOME/.claude" 2>/dev/null || echo "$uid")}
+# Your uid/gid: PUID/PGID if set, otherwise the owner of the mounted ~/.claude (the updater
+# has no ~/.claude, so it uses its checkout: it must run as the same user as the web server,
+# which talks to it over a socket only that user can open).
+own="$HOME/.claude"
+[ -e "$own" ] || own=${CW_UPDATER_REPO:-/deploy}
+uid=${PUID:-$(stat -c %u "$own" 2>/dev/null || echo 1000)}
+gid=${PGID:-$(stat -c %g "$own" 2>/dev/null || echo "$uid")}
 
 if [ "$uid" = 0 ]; then
   exec "$@"

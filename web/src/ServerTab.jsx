@@ -24,6 +24,8 @@ export default function ServerTab({ onError }) {
   const [runner, setRunner] = useState(false);
   const [run, setRun] = useState(null);
   const logRef = useRef(null);
+  const runningRef = useRef(false);
+  runningRef.current = run?.status === 'running';
 
   useEffect(() => {
     let alive = true;
@@ -37,7 +39,13 @@ export default function ServerTab({ onError }) {
           setUpd(r);
           if (r.running) setRun((cur) => (cur && cur.id !== r.running.id ? cur : r.running));
         })
-        .catch((e) => alive && e.status && e.status !== 503 && setUpd(e.status === 501 ? null : { error: e.message }));
+        .catch((e) => {
+          if (!alive) return;
+          if (e.status === 501) return setUpd(null);
+          // While an update runs, the server and updater restart: keep what we know. Otherwise
+          // say why there is nothing to show, instead of "Loading…" for ever.
+          setUpd((cur) => (cur && !cur.error && (cur.running || runningRef.current) ? cur : { error: e.message || 'the server did not answer' }));
+        });
     };
     load();
     const t = setInterval(load, 3000);
@@ -145,7 +153,14 @@ export default function ServerTab({ onError }) {
           Self-update needs the updater service from <code>docker-compose.yml</code>. Without it, update with <code>scripts/deploy.sh</code> on the server.
         </p>
       ) : upd.error ? (
-        <p className="muted set-note">The updater isn't answering: {upd.error}</p>
+        <div className="set-note">
+          <div style={{ color: 'var(--red)' }}>The updater isn't answering: {upd.error}</div>
+          {!/scripts\/deploy\.sh/.test(upd.error) && (
+            <div className="muted" style={{ marginTop: 6 }}>
+              Update by hand meanwhile: <code>git pull &amp;&amp; scripts/deploy.sh</code> in the checkout on the server.
+            </div>
+          )}
+        </div>
       ) : (
         <>
           <p className="muted set-note">
