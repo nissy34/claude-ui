@@ -28,7 +28,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 console.log("The thread prompt tells Claude about the Browser button");
 const prompt = threadPrompt({ name: "P" }, { title: "T" });
-check(/◎ Browser button/.test(prompt) && /MFA/.test(prompt), "threadPrompt mentions the Browser button and sign-in hand-off");
+check(/Browser button \(globe icon\)/.test(prompt) && /MFA/.test(prompt), "threadPrompt mentions the Browser button and sign-in hand-off");
 
 // A local "sign-in" page standing in for an SSO screen.
 const site = http.createServer((req, res) => {

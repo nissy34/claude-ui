@@ -10,7 +10,7 @@ import { projectAction } from './useProject.js';
 import { ProjectUsageRing } from './ProjectUsage.jsx';
 import PrBar from '../chat/PrBar.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
-import BrowserView from '../chat/BrowserView.jsx';
+import BrowserView, { BrowserIcon } from '../chat/BrowserView.jsx';
 
 const short = (ts) => {
   const s = (Date.now() - ts) / 1000;
@@ -366,7 +366,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
             aria-pressed={showBrowser}
             onClick={() => setShowBrowser((v) => !v)}
           >
-            ◎
+            <BrowserIcon />
           </IconButton>
         )}
         <IconButton size="sm" title={t.status === 'resolved' ? 'Reopen' : 'Resolve'} className={t.status === 'resolved' ? 'on' : ''} onClick={() => act(t.status === 'resolved' ? 'reopen' : 'resolve')}>
@@ -401,7 +401,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
       )}
       {!showBrowser && browserPage && (
         <button className="pjp-browser-bar" onClick={() => setShowBrowser(true)} title="Open the thread's browser to watch it, or to finish a sign-in or MFA step yourself">
-          ◎ Browser open: <span className="mono">{browserPage}</span>
+          <BrowserIcon /> Browser open: <span className="mono">{browserPage}</span>
           <span className="spacer" />
           <span className="linklike">Show</span>
         </button>
