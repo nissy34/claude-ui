@@ -58,6 +58,25 @@ export function repoLabels(prs) {
   return out;
 }
 
+/** A PR's repo as shown on a card: its name, or owner/repo when asked ("" for a URL that isn't a PR). */
+export function repoName(url, full = false) {
+  const base = String(url || "").split("/pull/");
+  if (base.length < 2) return "";
+  const parts = base[0].split("/");
+  return full ? parts.slice(-2).join("/") : parts[parts.length - 1];
+}
+
+/**
+ * Repo labels that are always set: the repo's name, or owner/repo where two repos in the list share a
+ * name. For places with room to name the repo even when every PR is in one (the Details PR cards).
+ */
+export function repoLabelsAlways(prs) {
+  const labels = repoLabels(prs);
+  const out = new Map();
+  for (const pr of prs) out.set(pr.url, labels.get(pr.url) || repoName(pr.url));
+  return out;
+}
+
 const DISMISS_KEY = "prbar-dismissed";
 const dismissed = () => {
   try {
