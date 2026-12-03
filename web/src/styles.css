@@ -938,10 +938,9 @@ a.autolink:hover { text-decoration-color: currentColor; }
 }
 
 /* Edit environment: branch picker per folder */
-.env-folder .ef-branch { position: relative; flex: none; display: inline-flex; align-items: center; gap: var(--sp-1); font-size: var(--fs-sm); color: var(--muted); padding: var(--sp-0) var(--sp-1); border-radius: var(--r-sm); max-width: 180px; }
-.env-folder .ef-branch:hover { background: var(--hover); color: var(--text); }
+.env-folder .ef-branch { position: relative; flex: none; background: none; border: 0; display: inline-flex; align-items: center; gap: var(--sp-1); font-size: var(--fs-sm); color: var(--muted); padding: var(--sp-0) var(--sp-1); border-radius: var(--r-sm); max-width: 180px; }
+.env-folder .ef-branch:hover, .env-folder .ef-branch.open { background: var(--hover); color: var(--text); }
 .env-folder .ef-branch .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.env-folder .ef-branch select { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; font-size: 16px; }
 .env-folder .checkbox { flex: none; font-size: var(--fs-sm); }
 .btn.danger.soft { background: var(--red-soft); border-color: transparent; }
 .btn.danger.soft:hover { background: color-mix(in srgb, var(--red) 18%, transparent); }
@@ -1084,5 +1083,11 @@ body.pane-dragging iframe { pointer-events: none; }
 .envs-sub { font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* New chat: the branch a worktree starts from (a native select over the chip) */
-.nc-branch { position: relative; }
-.nc-branch select { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+.bp { min-width: 0; display: inline-flex; }
+.pop.bp-pop { padding: 0 var(--sp-1) var(--sp-1); min-width: 0; }
+.bp-pop .np-search { flex: none; -webkit-appearance: none; appearance: none; }
+.bp-list { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.pop .bp-row { flex: none; }
+.pop .bp-row.active { background: var(--hover); }
+.bp-row .bp-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: var(--fs-sm); }
+@media (pointer: coarse) { .bp-pop .np-search { font-size: 16px; } .pop .bp-row { padding-top: var(--sp-2h); padding-bottom: var(--sp-2h); } }
