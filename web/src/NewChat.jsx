@@ -3,6 +3,7 @@ import { api } from './api.js';
 import { getPrefs } from './prefs.js';
 import { Button, Checkbox, IconButton, Menu, Modal, ModalHead, useDismiss } from './ui/index.jsx';
 import { promptDialog } from './ui/dialogs.jsx';
+import BranchPicker from './BranchPicker.jsx';
 import { EnvironmentDialog, ClonePanel, FolderIcon, EnvIcon, GitIcon, envSummary } from './Environments.jsx';
 
 // What a new chat starts in: "No folder", a folder path, or "env:<id>". Remembered per browser.
@@ -284,23 +285,24 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
               Worktree
             </Checkbox>
             {wtOn && (
-              <label className="np-chip nc-branch" title="The worktree's new branch starts from this branch, fetched from the remote first">
+              <BranchPicker
+                className="np-chip nc-branch"
+                value={baseBranch}
+                onChange={setBaseBranch}
+                label="Branch the worktree starts from"
+                title="The worktree's new branch starts from this branch, fetched from the remote first"
+                options={[
+                  { value: '', label: branches?.defaultBranch || 'Default branch', hint: branches?.defaultBranch ? 'Default branch' : "The remote's default branch" },
+                  ...(baseBranch && !(branches?.branches || []).includes(baseBranch) ? [{ value: baseBranch, label: baseBranch }] : []),
+                  ...(branches?.branches || [])
+                    .filter((b) => b !== branches?.defaultBranch)
+                    .map((b) => ({ value: b, label: b, hint: b === branches?.current ? 'Checked out' : undefined })),
+                ]}
+              >
                 <BranchIcon />
                 <span className="ellipsis">from {baseBranch || branches?.defaultBranch || 'main branch'}</span>
                 <Chev dir="down" />
-                <select value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)} aria-label="Branch the worktree starts from">
-                  <option value="">{branches?.defaultBranch ? `${branches.defaultBranch} (default)` : 'Default branch'}</option>
-                  {baseBranch && !(branches?.branches || []).includes(baseBranch) && <option value={baseBranch}>{baseBranch}</option>}
-                  {(branches?.branches || [])
-                    .filter((b) => b !== branches?.defaultBranch)
-                    .map((b) => (
-                      <option key={b} value={b}>
-                        {b}
-                        {b === branches?.current ? ' (checked out)' : ''}
-                      </option>
-                    ))}
-                </select>
-              </label>
+              </BranchPicker>
             )}
             <span className="spacer" />
             {historyDir && (

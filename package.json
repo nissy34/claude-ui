@@ -34,7 +34,8 @@
     "test:pr-bar": "node scripts/test-pr-bar.mjs",
     "test:diagnose": "node scripts/test-diagnose.mjs",
     "test:project-env": "node scripts/test-project-env.mjs",
-    "test:worktrees": "node scripts/test-worktrees.mjs"
+    "test:worktrees": "node scripts/test-worktrees.mjs",
+    "test:branch-picker": "node scripts/test-branch-picker.mjs"
   },
   "engines": {
     "node": ">=20.6"

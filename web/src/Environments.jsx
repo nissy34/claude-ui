@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import { Button, Checkbox, IconButton, Modal, ModalHead } from './ui/index.jsx';
 import { confirmDialog } from './ui/dialogs.jsx';
+import BranchPicker from './BranchPicker.jsx';
 
 export const FolderIcon = () => (
   <svg className="pl-ico" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
@@ -247,22 +248,24 @@ function FolderRow({ f, main, canMakeMain, onChange, onMakeMain, onRemove }) {
         <span className="ef-git muted">Missing</span>
       ) : git ? (
         <>
-          <label className="ef-branch" title={f.branch ? `Starts on ${f.branch}` : 'Uses whatever branch is checked out'}>
+          <BranchPicker
+            className="ef-branch"
+            value={f.branch}
+            onChange={(v) => onChange({ branch: v })}
+            label={`Branch for ${base(f.path)}`}
+            title={f.branch ? `Starts on ${f.branch}` : 'Uses whatever branch is checked out'}
+            options={[
+              { value: '', label: 'Current', hint: info?.current ? `Whatever is checked out, now ${info.current}` : 'Whatever is checked out' },
+              ...(f.branch && !branches.includes(f.branch) ? [{ value: f.branch, label: f.branch }] : []),
+              ...branches.map((b) => ({ value: b, label: b })),
+            ]}
+          >
             {shown && <span className="mono">{shown}</span>}
             <span className="ef-branch-kind">{f.branch ? '' : 'Current'}</span>
             <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
               <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            <select value={f.branch} onChange={(e) => onChange({ branch: e.target.value })} aria-label={`Branch for ${base(f.path)}`}>
-              <option value="">Current{info?.current ? ` (${info.current})` : ''}</option>
-              {f.branch && !branches.includes(f.branch) && <option value={f.branch}>{f.branch}</option>}
-              {branches.map((b) => (
-                <option key={b} value={b}>
-                  {b}
-                </option>
-              ))}
-            </select>
-          </label>
+          </BranchPicker>
           <Checkbox checked={f.worktree} onChange={(v) => onChange({ worktree: v })} title="Each chat gets its own copy of this repository on a new branch">
             Worktree
           </Checkbox>
