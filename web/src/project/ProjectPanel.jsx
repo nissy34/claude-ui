@@ -757,8 +757,9 @@ function useThreadCommands(projectId, threadId, status) {
     };
   }, [projectId, threadId, status]);
   return useMemo(() => {
-    // A /teams of the thread's own wins; ours is then /claude-ui:teams (as in a chat).
-    const local = list.some((c) => c.name === 'teams') ? THREAD_LOCAL_COMMANDS.map((l) => (l.name === 'teams' ? { ...l, name: 'claude-ui:teams' } : l)) : THREAD_LOCAL_COMMANDS;
+    // A /teams or /reload-mcp of the thread's own wins; ours is then /claude-ui:<name> (as in a chat).
+    const own = new Set(list.filter((c) => c.name === 'teams' || c.name === 'reload-mcp').map((c) => c.name));
+    const local = THREAD_LOCAL_COMMANDS.map((l) => (own.has(l.name) ? { ...l, name: `claude-ui:${l.name}` } : l));
     return [...local, ...list.filter((c) => !THREAD_HIDDEN_COMMANDS.has(c.name) && !local.some((l) => l.name === c.name))];
   }, [list]);
 }

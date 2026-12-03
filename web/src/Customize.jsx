@@ -317,7 +317,7 @@ export function McpTab({ projects, activeCwd, onError }) {
           onDone={(r) => {
             setAdding(false);
             setEditing(null);
-            if (r?.applied) setApplied(appliedText(r.applied, editing ? 'update' : 'add'));
+            if (r && 'applied' in r) setApplied(appliedText(r.applied, editing ? 'update' : 'add'));
             load();
           }}
         />

@@ -183,17 +183,19 @@ export const mcpAuthMethods = {
     }
   },
 
-  async mcpReloadNow(name, { reconnect = true } = {}) {
+  async mcpReloadNow(name, { reconnect = true, why = '' } = {}) {
     if (!this.proc) return { running: false };
     const before = await this.mcpStatus().catch(() => this.mcpServerList());
-    const has = name && before.some((s) => s.name === name);
+    // Built-in (--mcp-config) servers aren't the user's to reload.
+    const has = name && before.some((s) => s.name === name && s.scope !== 'dynamic');
     if (name && has) {
       await this.control({ subtype: 'mcp_reconnect', serverName: name }, 60_000);
       return { running: true, servers: await this.settleMcp(await this.mcpStatus().catch(() => this.mcpServerList())) };
     }
     if (this.isBusy?.()) {
       const p = this.mcpReloadPending;
-      this.mcpReloadPending = { reconnect: !name && (reconnect || !!p?.reconnect) };
+      // Keep the strongest request: a queued Reload all still reconnects; any /reload-mcp still answers.
+      this.mcpReloadPending = { reconnect: (!name && reconnect) || !!p?.reconnect, why: p && p.why !== why ? '' : why };
       return { running: true, deferred: true };
     }
     this.mcpReloadPending = null;

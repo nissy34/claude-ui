@@ -777,7 +777,11 @@ export class ChatSession {
         }
         if (this.turns === 0 && this.envStale) setTimeout(() => this.envStale && !this.isBusy() && this.dropStaleProcess(), 100);
         // MCP servers changed in Settings (or /reload-mcp) while this turn ran: reload them now.
-        if (this.turns === 0 && this.mcpReloadPending) setTimeout(() => this.mcpReloadPending && !this.isBusy() && this.reloadMcp(null, this.mcpReloadPending), 150);
+        if (this.turns === 0 && this.mcpReloadPending)
+          setTimeout(() => {
+            if (!this.mcpReloadPending || this.isBusy()) return;
+            this.reloadMcp(null, this.mcpReloadPending).catch((e) => this.mcpNotice(`Could not reload MCP servers: ${e.message}`, 'error'));
+          }, 150);
         if (this.turns === 0 && this.failoverResume) {
           const kind = this.failoverResume;
           const failed = !!msg.is_error && !this.interrupted;
@@ -1274,7 +1278,7 @@ export class ChatSession {
    * Those only leave a notice where something changed for this chat; /reload-mcp always answers.
    */
   async reloadMcp(name, { reconnect = true, why = '' } = {}) {
-    const r = await this.mcpReload(name || null, { reconnect });
+    const r = await this.mcpReload(name || null, { reconnect, why });
     if (!r.running || r.deferred) return r;
     const fromSettings = why === 'settings';
     const user = (r.servers || []).filter((s) => s.scope !== 'dynamic');
