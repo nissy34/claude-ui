@@ -398,6 +398,7 @@ export class ChatSession {
     if (this.proc && this.envStale && !this.isBusy()) this.dropStaleProcess();
     if (this.proc) return;
     this.envStale = false;
+    this.mcpReloadPending = null; // a new process reads the MCP config fresh
     const m = this.meta;
     const args = [
       '--output-format', 'stream-json',
@@ -775,6 +776,12 @@ export class ChatSession {
           }, 200);
         }
         if (this.turns === 0 && this.envStale) setTimeout(() => this.envStale && !this.isBusy() && this.dropStaleProcess(), 100);
+        // MCP servers changed in Settings (or /reload-mcp) while this turn ran: reload them now.
+        if (this.turns === 0 && this.mcpReloadPending)
+          setTimeout(() => {
+            if (!this.mcpReloadPending || this.isBusy()) return;
+            this.reloadMcp(null, this.mcpReloadPending).catch((e) => this.mcpNotice(`Could not reload MCP servers: ${e.message}`, 'error'));
+          }, 150);
         if (this.turns === 0 && this.failoverResume) {
           const kind = this.failoverResume;
           const failed = !!msg.is_error && !this.interrupted;
@@ -1264,6 +1271,33 @@ export class ChatSession {
   }
   onMcpSignedIn(name) {
     this.record({ k: 'notice', text: `Signed in to ${name}` });
+  }
+  /**
+   * Reload MCP servers without restarting Claude (mcpReload in mcp-admin.js) and say so in the chat.
+   * why 'settings': a change saved or reloaded in Settings > MCP servers, applied to every open chat.
+   * Those only leave a notice where something changed for this chat; /reload-mcp always answers.
+   */
+  async reloadMcp(name, { reconnect = true, why = '' } = {}) {
+    const r = await this.mcpReload(name || null, { reconnect, why });
+    if (!r.running || r.deferred) return r;
+    const fromSettings = why === 'settings';
+    const user = (r.servers || []).filter((s) => s.scope !== 'dynamic');
+    const mine = user.filter((s) => !name || s.name === name);
+    const bad = mine.filter((s) => !['connected', 'disabled'].includes(s.status));
+    const tail = bad.length ? ` Not connected: ${bad.map((s) => `${s.name} (${s.status})`).join(', ')}.` : '';
+    const changes = [r.added?.length && `added ${r.added.join(', ')}`, r.removed?.length && `removed ${r.removed.join(', ')}`].filter(Boolean).join('; ');
+    let text;
+    if (name && !mine.length) text = fromSettings ? '' : `MCP server ${name} isn't set up for this chat, so there was nothing to reload.`;
+    else if (fromSettings) text = name ? `MCP server ${name} updated from Settings.${tail}` : changes ? `MCP servers updated from Settings: ${changes}.${tail}` : bad.length ? `MCP servers reloaded from Settings.${tail}` : '';
+    else text = `Reloaded ${name ? `MCP server ${name}` : `${mine.length} MCP server${mine.length === 1 ? '' : 's'}`} (the conversation continues)${changes ? `: ${changes}` : ''}.${tail}`;
+    if (text) this.mcpNotice(text);
+    return r;
+  }
+
+  /** A notice row in the chat, and on the project page for a thread or coordinator (it shows project events). */
+  mcpNotice(text, k = 'notice') {
+    this.record({ k, text });
+    this.store.projectNotice?.(this, text);
   }
 
   async setMode(mode) {

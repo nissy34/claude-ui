@@ -1962,6 +1962,13 @@ export class ProjectEngine {
     store.onRecord = (s, ev) => this.projectOf(s)?.onRecord(s, ev);
     store.onSignal = (s, kind, info) => this.projectOf(s)?.onSignal(s, kind, info);
     store.projectLaunch = (s) => this.projectOf(s)?.launchConfig(s) || null;
+    // A notice about a thread (or the coordinator) that the project page shows, e.g. MCP servers reloaded.
+    store.projectNotice = (s, text) => {
+      const p = this.projectOf(s);
+      if (!p) return false;
+      p.append({ type: 'notice', ...(p.state.threads[s.id] ? { thread: s.id } : {}), body: { text } });
+      return true;
+    };
     // A thread's other folders (it can edit them too): their repos' PRs count as the thread's.
     store.projectDirs = (s) => (this.projectOf(s)?.settings.folders || []).map((f) => f.path).filter((d) => d && d !== s.meta.cwd && fs.existsSync(d));
     store.onAlwaysAllow = (s, perm) => this.alwaysAllowHost(s, perm);
@@ -2797,7 +2804,7 @@ export function openSteps(checklist) {
  * Commands that act on the session itself (its context, model, settings, the terminal UI) rather
  * than doing work: the coordinator can't hand these to a thread.
  */
-const SESSION_COMMANDS = new Set(['clear', 'compact', 'autocompact', 'model', 'effort', 'mode', 'permissions', 'config', 'context', 'cost', 'usage', 'rename', 'color', 'focus', 'fast', 'output-style', 'mcp', 'doctor', 'reload-plugins', 'reload-skills', 'login', 'logout', 'resume', 'exit', 'btw', 'claude-ui:why', 'why']);
+const SESSION_COMMANDS = new Set(['clear', 'compact', 'autocompact', 'model', 'effort', 'mode', 'permissions', 'config', 'context', 'cost', 'usage', 'rename', 'color', 'focus', 'fast', 'output-style', 'mcp', 'doctor', 'reload-plugins', 'reload-skills', 'login', 'logout', 'resume', 'exit', 'btw', 'claude-ui:why', 'why', 'reload-mcp', 'claude-ui:reload-mcp']);
 
 /** A start_thread / message_thread `command`: "/name args" on one line, or null. */
 function handedCommand(cmd) {

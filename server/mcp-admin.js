@@ -162,6 +162,73 @@ export const mcpAuthMethods = {
     await this.mcpStatus().catch(() => {});
   },
 
+  /**
+   * Pick up MCP config changes in the running Claude, without restarting it (the conversation stays).
+   * Verified with CLI 2.1.335: mcp_reconnect re-reads that server's config (a changed command, URL,
+   * env or password applies); reload_plugins re-reads the config and connects new servers and drops
+   * removed ones, but leaves existing ones as they are. Servers from --mcp-config (scope "dynamic",
+   * our built-in ones) are untouched by both.
+   *  - name: reconnect that server, or load it if this Claude doesn't have it yet.
+   *  - no name: reload_plugins, then reconnect every server it already had (reconnect: false skips that).
+   * reload_plugins changes the tool list, so mid-turn it waits for the turn to end (mcpReloadPending).
+   * Returns { running, deferred, servers }.
+   */
+  async mcpReload(name, opts = {}) {
+    try {
+      return await this.mcpReloadNow(name, opts);
+    } catch (e) {
+      // Claude stopped meanwhile: the next start reads the config fresh anyway.
+      if (!this.proc || /not running|process exited/.test(e.message)) return { running: false };
+      throw e;
+    }
+  },
+
+  async mcpReloadNow(name, { reconnect = true, why = '' } = {}) {
+    if (!this.proc) return { running: false };
+    const before = await this.mcpStatus().catch(() => this.mcpServerList());
+    // Built-in (--mcp-config) servers aren't the user's to reload.
+    const has = name && before.some((s) => s.name === name && s.scope !== 'dynamic');
+    if (name && has) {
+      await this.control({ subtype: 'mcp_reconnect', serverName: name }, 60_000);
+      return { running: true, servers: await this.settleMcp(await this.mcpStatus().catch(() => this.mcpServerList())) };
+    }
+    if (this.isBusy?.()) {
+      const p = this.mcpReloadPending;
+      // Keep the strongest request: a queued Reload all still reconnects; any /reload-mcp still answers.
+      this.mcpReloadPending = { reconnect: (!name && reconnect) || !!p?.reconnect, why: p && p.why !== why ? '' : why };
+      return { running: true, deferred: true };
+    }
+    this.mcpReloadPending = null;
+    await this.control({ subtype: 'reload_plugins' }, 120_000);
+    let servers = await this.mcpStatus().catch(() => this.mcpServerList());
+    if (!name && reconnect) {
+      const had = new Set(before.map((s) => s.name));
+      const again = servers.filter((s) => had.has(s.name) && s.scope !== 'dynamic' && !['disabled', 'needs-auth'].includes(s.status));
+      await Promise.all(again.map((s) => this.control({ subtype: 'mcp_reconnect', serverName: s.name }, 60_000).catch(() => {})));
+      if (again.length) servers = await this.mcpStatus().catch(() => this.mcpServerList());
+    }
+    servers = await this.settleMcp(servers);
+    const was = new Set(before.map((s) => s.name));
+    const now = new Set(servers.map((s) => s.name));
+    return { running: true, servers, added: [...now].filter((n) => !was.has(n)), removed: [...was].filter((n) => !now.has(n)) };
+  },
+
+  /** Servers just added connect in the background: wait a little (8 s at most) so the answer says how it went. */
+  async settleMcp(servers) {
+    for (let i = 0; i < 16 && servers.some((s) => s.status === 'pending' && s.scope !== 'dynamic'); i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      servers = await this.mcpStatus().catch(() => servers);
+    }
+    return servers;
+  },
+
+  /** A server turned on or off for a folder in Settings: tell the running Claude. */
+  async mcpSetEnabled(name, enabled) {
+    if (!this.proc) return { running: false };
+    await this.control({ subtype: 'mcp_toggle', serverName: name, enabled: !!enabled }, 60_000);
+    return { running: true, servers: await this.mcpStatus().catch(() => this.mcpServerList()) };
+  },
+
   // Claude reconnects a configured server after sign-in by itself; nudge it if it hasn't yet.
   refreshMcpSoon(name, reconnect) {
     const check = async (tries) => {

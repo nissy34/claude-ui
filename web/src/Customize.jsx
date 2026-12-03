@@ -173,11 +173,11 @@ function ServerForm({ cwd, edit, onDone, onError }) {
     }
     setBusy(true);
     try {
-      await api(`/api/claude/mcp-servers/${edit ? 'update' : 'add'}`, {
+      const r = await api(`/api/claude/mcp-servers/${edit ? 'update' : 'add'}`, {
         method: 'POST',
         body: { cwd, name: f.name.trim(), scope: f.scope, server },
       });
-      onDone();
+      onDone(r);
     } catch (err) {
       onError(err);
     } finally {
@@ -261,6 +261,18 @@ function ServerForm({ cwd, edit, onDone, onError }) {
   );
 }
 
+/** One line on what a save or reload did to the chats that are open. */
+function appliedText(a, action) {
+  if (!a || typeof a.chats !== 'number') return '';
+  const n = (k) => `${k} open chat${k === 1 ? '' : 's'}`;
+  const parts = [];
+  if (a.chats) parts.push(`${action === 'reload' ? 'Reloaded' : 'Applied'} in ${n(a.chats)}`);
+  if (a.deferred) parts.push(`${n(a.deferred)} will pick it up when ${a.deferred === 1 ? 'its turn ends' : 'their turns end'}`);
+  if (a.failed) parts.push(`${n(a.failed)} could not reload (see the chat)`);
+  if (!parts.length) return action === 'reload' ? 'No chats are running right now. New chats load the current servers.' : '';
+  return parts.join('. ') + '.';
+}
+
 export function McpTab({ projects, activeCwd, onError }) {
   const [cwd, setCwd] = useState(activeCwd || '');
   const [data, setData] = useState(null);
@@ -275,15 +287,21 @@ export function McpTab({ projects, activeCwd, onError }) {
     load();
   }, [cwd]); // eslint-disable-line react-hooks/exhaustive-deps
   const [busy, run] = useAction(onError, load);
+  // What the last save or reload did to open chats ("Reloaded in 3 open chats").
+  const [applied, setApplied] = useState('');
   const post = (action, body) =>
     api(`/api/claude/mcp-servers/${action}`, {
       method: 'POST',
       body: { cwd, ...body },
-    });
+    }).then((r) => (setApplied(appliedText(r?.applied || r, action)), r));
+  const reload = (name) => run(name ? `reload:${name}` : 'reload', () => post('reload', { name }));
   return (
     <>
       <div className="tab-top">
         <ProjectPicker projects={projects} value={cwd} onChange={setCwd} />
+        <Button size="sm" disabled={busy === 'reload' || !data?.servers.length} title="Reload every MCP server in open chats and threads, without restarting them" onClick={() => reload()}>
+          {busy === 'reload' ? 'Reloading…' : '↻ Reload all'}
+        </Button>
         {!adding && !editing && (
           <Button variant="primary" size="sm" onClick={() => setAdding(true)}>
             + Add server
@@ -296,14 +314,20 @@ export function McpTab({ projects, activeCwd, onError }) {
           cwd={cwd}
           edit={editing}
           onError={onError}
-          onDone={() => {
+          onDone={(r) => {
             setAdding(false);
             setEditing(null);
+            if (r && 'applied' in r) setApplied(appliedText(r.applied, editing ? 'update' : 'add'));
             load();
           }}
         />
       )}
-      <p className="muted set-note">{RESTART_NOTE} Every chat also gets the built-in sessions and browser servers.</p>
+      <p className="muted set-note">Changes apply to new chats, and to open chats and threads right away: they reload their MCP servers and the conversation goes on. Every chat also gets the built-in sessions and browser servers.</p>
+      {applied && (
+        <p className="muted set-note" role="status" data-testid="mcp-applied">
+          {applied}
+        </p>
+      )}
       {!data && <div className="muted">Checking servers… (they are health-checked, which can take a few seconds)</div>}
       {data?.servers.length === 0 && <div className="empty-box">No MCP servers yet.</div>}
       <div className="item-list">
@@ -320,6 +344,9 @@ export function McpTab({ projects, activeCwd, onError }) {
               <div className="item-sub">{s.status}</div>
             </div>
             <Toggle value={s.enabled} disabled={!cwd || busy === s.name} onChange={(v) => run(s.name, () => post('toggle', { name: s.name, enabled: v }))} />
+            <IconButton title={`Reload ${s.name} in open chats and threads (picks up its current settings without restarting them)`} aria-label={`Reload ${s.name}`} disabled={busy === `reload:${s.name}` || s.enabled === false} onClick={() => reload(s.name)}>
+              ↻
+            </IconButton>
             <IconButton
               
               title="Edit: command, URL, username and password, environment, headers"
