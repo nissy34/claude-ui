@@ -25,6 +25,7 @@ import { promptDialog } from '../ui/dialogs.jsx';
 import { askWhy } from './askWhy.js';
 import { deleteChat } from './deleteChat.js';
 import { TEAMS_COMMAND, teamsCommand, teamsUpdateCommand, followSession, updatesSession, askUpdateEvery, ownCommand } from './teams.js';
+import { RELOAD_MCP_COMMAND, reloadMcpCommand, reloadMcp } from './reloadMcp.js';
 import { copyText } from '../ui/clipboard.js';
 import { useGatewayMode, useOAuthTokenMode } from '../Gateway.jsx';
 
@@ -669,7 +670,8 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
     // this chat in Teams. Namespaced like a plugin command, so it never hides a /why of the user's own.
     const why = meta.diagnose || meta.assistant ? [] : [{ name: 'claude-ui:why', description: "Ask why something here didn't work as expected, in a read-only helper chat that sees claude-ui's code, logs and this chat", argumentHint: '<what went wrong>' }];
     const teams = meta.diagnose || meta.assistant ? [] : [{ ...TEAMS_COMMAND, name: ownCommand(meta, 'teams') ? 'claude-ui:teams' : 'teams' }];
-    return [{ name: 'btw', description: 'Ask a side question without adding it to the conversation (Ctrl/⌘ ;)', argumentHint: '<question>' }, ...why, ...teams, ...list];
+    const reload = meta.diagnose || meta.assistant ? [] : [{ ...RELOAD_MCP_COMMAND, name: ownCommand(meta, 'reload-mcp') ? 'claude-ui:reload-mcp' : 'reload-mcp' }];
+    return [{ name: 'btw', description: 'Ask a side question without adding it to the conversation (Ctrl/⌘ ;)', argumentHint: '<question>' }, ...why, ...teams, ...reload, ...list];
   }, [meta.commandInfo, meta.commands, meta.diagnose, meta.assistant]);
   const chatList = useMemo(() => sessions.filter((x) => x.kind === 'chat'), [sessions]);
   const mentionable = useMemo(() => sessions.filter((x) => x.kind === 'chat' && x.id !== session.id && !x.archived).sort((a, b) => b.lastActivity - a.lastActivity), [sessions, session.id]);
@@ -720,6 +722,11 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
     const teams = !meta.diagnose && !meta.assistant ? teamsCommand(text, ownCommand(meta, 'teams')) : null;
     if (teams !== null && !images?.length) {
       followInTeams(teams);
+      return true;
+    }
+    const reload = !meta.diagnose && !meta.assistant ? reloadMcpCommand(text, ownCommand(meta, 'reload-mcp')) : null;
+    if (reload !== null && !images?.length) {
+      reloadMcp(session.id, reload).catch(onError);
       return true;
     }
     // A pasted localhost sign-in address goes to the waiting MCP sign-in, not to Claude.

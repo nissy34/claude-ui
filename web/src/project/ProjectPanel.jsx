@@ -17,6 +17,7 @@ import QuoteReply, { QuoteMark } from '../chat/QuoteReply.jsx';
 import { withQuote } from '../chat/quote.js';
 import { parseSlash, useSlashMenu } from '../chat/SlashMenu.jsx';
 import { TEAMS_COMMAND, teamsCommand, teamsUpdateCommand, followSession, updatesSession, askUpdateEvery } from '../chat/teams.js';
+import { RELOAD_MCP_COMMAND, reloadMcpCommand, reloadMcp } from '../chat/reloadMcp.js';
 import Permission from '../chat/Permission.jsx';
 
 // Passages in a thread that select-to-reply can quote: Claude's posts and the user's own bubbles.
@@ -377,6 +378,11 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
       await followSession(threadId, teams);
       return true;
     }
+    const reload = reloadMcpCommand(v, commands.some((x) => x.name === 'reload-mcp' && !x.local));
+    if (reload !== null) {
+      await reloadMcp(threadId, reload);
+      return true;
+    }
     return false;
   };
   const send = async () => {
@@ -733,6 +739,7 @@ const THREAD_LOCAL_COMMANDS = [
   { name: 'btw', description: 'Ask a side question without adding it to this thread (opens a side thread)', argumentHint: '<question>', local: true },
   { name: 'claude-ui:why', description: "Ask why something here didn't work as expected, in a read-only helper chat that sees claude-ui's code, logs and this thread", argumentHint: '<what went wrong>', local: true },
   { ...TEAMS_COMMAND, description: "Follow this thread in Teams: its replies to you go to its own Teams thread (/teams off stops)", local: true },
+  { ...RELOAD_MCP_COMMAND, local: true },
 ];
 // /clear would wipe the thread's brief and context without the project knowing: open the thread as a full chat for that.
 const THREAD_HIDDEN_COMMANDS = new Set(['btw', 'clear']);

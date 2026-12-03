@@ -1123,6 +1123,19 @@ app.get('/api/sessions/:id/tasks/:task/output', wrap(async (req, res) => res.jso
 app.post('/api/sessions/:id/tasks/:task/stop', wrap(async (req, res) => (await chatSession(req).stopTask(req.params.task), res.json({ ok: true }))));
 app.delete('/api/sessions/:id/tasks/:task', wrap(async (req, res) => (chatSession(req).dismissTask(req.params.task), res.json({ ok: true }))));
 app.post('/api/sessions/:id/mcp/status', wrap(async (req, res) => res.json({ servers: await chatOf(req).mcpStatus({ start: !!req.body?.start }) })));
+// /reload-mcp [server] in a chat or thread: reload without restarting Claude (the conversation stays).
+app.post(
+  '/api/sessions/:id/mcp/reload',
+  wrap(async (req, res) => {
+    const s = chatOf(req);
+    const name = req.body?.name ? String(req.body.name).slice(0, 200) : null;
+    if (s.meta.diagnose || s.meta.assistant) throw new Error('This chat has only its own built-in tools');
+    const r = await s.reloadMcp(name);
+    if (!r.running) s.mcpNotice('Claude isn’t running here right now. It loads the current MCP servers when it starts again.');
+    else if (r.deferred) s.mcpNotice('MCP servers will reload when this turn ends.');
+    res.json({ running: !!r.running, deferred: !!r.deferred, servers: s.mcpServerList() });
+  })
+);
 app.post(
   '/api/signin-page',
   wrap(async (req, res) => {
@@ -1443,11 +1456,56 @@ app.post(
   wrap(async (req, res) => {
     const b = req.body || {};
     const cwd = optCwd(b.cwd);
-    const fn = { add: admin.mcpAdd, update: admin.mcpUpdate, remove: admin.mcpRemove, toggle: admin.mcpToggle }[req.params.action];
+    const act = req.params.action;
+    // Reload: one server (name) or all, in every open chat and thread, without restarting them.
+    if (act === 'reload') return res.json(await applyMcpChange({ action: 'reload', name: b.name ? String(b.name) : null }));
+    const fn = { add: admin.mcpAdd, update: admin.mcpUpdate, remove: admin.mcpRemove, toggle: admin.mcpToggle }[act];
     if (!fn) throw new Error('Unknown action');
-    res.json(await fn(cwd || config.projectsRoot, b));
+    const out = await fn(cwd || config.projectsRoot, b);
+    // Saved: open chats and threads pick the change up now (their conversations go on).
+    const applied = await applyMcpChange({ action: act, name: b.name, enabled: b.enabled, cwd: cwd || config.projectsRoot }).catch(() => null);
+    res.json({ ...out, applied });
   })
 );
+
+/**
+ * Apply an MCP config change to every running Claude (chats, threads, coordinators and the
+ * Settings helpers) without restarting it. See mcpReload in mcp-admin.js for what the CLI does.
+ *  add/remove: reload (new servers connect, removed ones close; nothing else is touched)
+ *  update: reconnect that server, which reads its new config (or loads it where it's new)
+ *  toggle: on/off for the chats in that folder
+ *  reload: the Reload buttons: one server, or reload + reconnect all
+ * Returns { chats, deferred }: how many chats took it, and how many wait for their turn to end.
+ */
+async function applyMcpChange({ action, name, enabled, cwd }) {
+  const chats = [...store.sessions.values()].filter((s) => s.meta.kind === 'chat' && s.proc && !s.meta.diagnose && !s.meta.assistant);
+  const hosts = [...chats, ...McpAdmin.all().filter((a) => a.proc)];
+  const out = { chats: 0, deferred: 0, failed: 0 };
+  await Promise.all(
+    hosts.map(async (h) => {
+      const isChat = chats.includes(h);
+      try {
+        let r;
+        if (action === 'toggle') {
+          if ((h.meta?.cwd ?? h.cwd) !== cwd) return;
+          r = await h.mcpSetEnabled(name, enabled);
+          if (isChat) h.mcpNotice(`MCP server ${name} turned ${enabled ? 'on' : 'off'} from Settings.`);
+        } else {
+          const one = action === 'update' || (action === 'reload' && name) ? name : null;
+          const opts = { reconnect: action === 'reload' };
+          r = isChat ? await h.reloadMcp(one, { ...opts, why: 'settings' }) : await h.mcpReload(one, opts);
+        }
+        if (isChat && r?.running) r.deferred ? out.deferred++ : out.chats++;
+      } catch (e) {
+        if (isChat) {
+          out.failed++;
+          h.mcpNotice(`Could not reload MCP servers: ${e.message}`, 'error');
+        }
+      }
+    })
+  );
+  return out;
+}
 app.get('/api/claude/plugins-full', wrap(async (req, res) => res.json(await admin.plugins())));
 app.post('/api/claude/plugins/config', wrap(async (req, res) => res.json(await admin.pluginConfigGet(req.body || {}))));
 app.post('/api/claude/plugins/config/save', wrap(async (req, res) => res.json(await admin.pluginConfigSet(req.body || {}))));
