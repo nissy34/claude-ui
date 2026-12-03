@@ -7,6 +7,7 @@ import { useResizable } from './ui/resizable.jsx';
 import { deleteChat } from './chat/deleteChat.js';
 import { ProjectList } from './project/ProjectView.jsx';
 import { PrIcon } from './project/ProjectPanel.jsx';
+import { repoName } from './chat/PrBar.jsx';
 
 function dotState(s) {
   if (s.kind === 'chat') {
@@ -40,7 +41,7 @@ function RowPr({ pr }) {
       href={pr.url}
       target="_blank"
       rel="noreferrer"
-      title={`PR #${pr.number} · ${PR_WORDS[pr.state] || pr.state}${checks}${pr.title ? `\n${pr.title}` : ''}`}
+      title={`${repoName(pr.url, true) || 'PR '}#${pr.number} · ${PR_WORDS[pr.state] || pr.state}${checks}${pr.title ? `\n${pr.title}` : ''}`}
       onClick={(e) => e.stopPropagation()}
     >
       <PrIcon merged={pr.state === 'MERGED'} />

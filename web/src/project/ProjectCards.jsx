@@ -3,6 +3,7 @@ import { api, timeAgo } from '../api.js';
 import { renderMarkdown } from '../chat/markdown.js';
 import { Button, Card, Pill, Spinner, Textarea } from '../ui/index.jsx';
 import { promptDialog } from '../ui/dialogs.jsx';
+import { repoLabels } from '../chat/PrBar.jsx';
 
 const threadPrs = (t) => (t?.prs?.length ? t.prs : t?.pr?.url ? [t.pr] : []);
 import { STATUS_LABEL, STATUS_TONE, projectAction } from './useProject.js';
@@ -69,9 +70,9 @@ export function ThreadCard({ projectId, thread, onOpen, onError, compact, action
       <div className="pj-thread-meta">
         <Progress progress={t.progress} />
         {t.pendingPermissions > 0 && <Pill tone="accent">Permission needed</Pill>}
-        {threadPrs(t).map((pr) => (
+        {threadPrs(t).map((pr, _, prs) => (
           <a key={pr.url} className="pill blue" href={pr.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
-            PR #{pr.number} {pr.state === 'MERGED' ? 'merged' : pr.summary?.fail ? `· ${pr.summary.fail} failing` : ''}
+            PR {repoLabels(prs).get(pr.url) || ''}#{pr.number} {pr.state === 'MERGED' ? 'merged' : pr.summary?.fail ? `· ${pr.summary.fail} failing` : ''}
           </a>
         ))}
         {t.sideOf && <Pill>Side question</Pill>}

@@ -280,6 +280,21 @@ try {
       await page.evaluate(() => localStorage.removeItem("prbar-dismissed"));
       await page.reload();
       await page.locator(".chat-prbar .prbar").waitFor({ timeout: 20_000 });
+      // The Details panel's PR card names the PR's repo, like the bar does.
+      const railBtn = page.locator('button[title="Session details"]');
+      if ((await railBtn.getAttribute("aria-pressed")) !== "true") await railBtn.click();
+      const cardTitle = page.locator(".pr-card .pr-repo").first();
+      await cardTitle.waitFor({ timeout: 15_000 });
+      check(
+        (await cardTitle.innerText()) === "hyperscale-ui-streamer" &&
+          (await page.locator(".pr-card .pr-title").first().getAttribute("title")).startsWith("hyperscale-ui-streamer#1494"),
+        "chat: Details PR card names the repo",
+        await cardTitle.innerText(),
+      );
+      if (shots)
+        await page.locator(".pr-card").first().screenshot({
+          path: path.join(shots, `details-card-desktop-light.png`),
+        });
       if (shots)
         await page.screenshot({
           path: path.join(shots, `chat-desktop-light.png`),
