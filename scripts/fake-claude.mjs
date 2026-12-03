@@ -110,7 +110,8 @@ async function postToolUse(toolName, input, response) {
   }
 }
 
-// FAKE_CLAUDE_COMMANDS=<json list of {name, description, builtin}>: the slash commands it lists.
+// FAKE_CLAUDE_COMMANDS=<json list of {name, description, builtin, local}>: the slash commands it lists
+// (local: the CLI answers it itself, without echoing the prompt).
 const fakeCommands = process.env.FAKE_CLAUDE_COMMANDS ? JSON.parse(process.env.FAKE_CLAUDE_COMMANDS) : [];
 out({ type: 'system', subtype: 'init', session_id: sessionId, model: arg('--model') || 'fake-model', permissionMode: arg('--permission-mode') || 'default', tools: [], mcp_servers: Object.keys(servers).map((n) => ({ name: n, status: 'connected' })), slash_commands: fakeCommands.map((c) => c.name), claude_code_version: 'fake' });
 
@@ -281,6 +282,13 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     const text = typeof c === 'string' ? c : (c || []).filter((x) => x.type === 'text').map((x) => x.text).join('\n');
     const images = Array.isArray(c) ? c.filter((x) => x.type === 'image').length : 0;
     note({ prompt: text.slice(0, 20000), ...(images ? { images } : {}) });
+    // A command marked local (like /mcp) is answered by the CLI itself: no echo of the prompt
+    // (so no user_uuid), no model call, just a result.
+    const local = fakeCommands.find((x) => x.local && new RegExp(`^/${x.name}(\\s|$)`).test(text.trim()));
+    if (local) {
+      setTimeout(() => out({ type: 'result', subtype: 'success', is_error: false, result: `${local.name} handled locally`, duration_ms: 5, num_turns: 0, total_cost_usd: 0, session_id: sessionId }), 100);
+      return;
+    }
     out({ type: 'user', message: m.message, uuid: crypto.randomUUID(), session_id: sessionId, parent_tool_use_id: null });
     queue.push(text);
     drain();
