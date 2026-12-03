@@ -57,6 +57,7 @@ const env = {
     { name: "clear", description: "Clear the conversation", builtin: true },
     { name: "model", description: "Set the model", builtin: true },
     { name: "context", description: "Show context usage", builtin: true },
+    { name: "mcp", description: "Manage MCP servers", builtin: true, local: true },
   ]),
 };
 for (const k of ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET", "CW_BROWSER"]) delete env[k];
@@ -137,6 +138,19 @@ try {
   check(after[1] === "/ship", "then the command, alone", after[1]?.slice(0, 200));
   check(after[2]?.includes("then this"), "then what came after it", after[2]?.slice(0, 200));
   await idle(t.id);
+
+  // A command the CLI answers itself (/mcp) reports no user message for its turn. Its wake must still
+  // be settled when the turn ends, or every later message to the thread waits behind it.
+  n = threadPrompts().length;
+  await api(`/api/cprojects/${pid}/threads/${t.id}/message`, { method: "POST", body: { text: "/mcp" } });
+  p = await until(() => threadPrompts()[n], 15_000, "thread gets /mcp");
+  check(p.prompt === "/mcp", "a local command reaches the CLI unwrapped", p.prompt.slice(0, 200));
+  await idle(t.id);
+  await api(`/api/cprojects/${pid}/threads/${t.id}/message`, { method: "POST", body: { text: "after mcp" } });
+  p = await until(() => threadPrompts()[n + 1], 5_000, "the next message after /mcp").catch(() => null);
+  check(p?.prompt.includes("after mcp"), "the next message is delivered right after a local command's turn ends", p?.prompt.slice(0, 200));
+  await idle(t.id);
+  check((await api(`/api/cprojects/${pid}`)).project.threads.find((x) => x.id === t.id).status !== "queued", "the thread isn't left showing as queued");
 
   const cleared = await api(`/api/cprojects/${pid}/threads/${t.id}/message`, { method: "POST", body: { text: "/clear" } }).then(() => null, (e) => e.message);
   check(cleared && cleared.includes("full chat"), "/clear is refused in the project view (it would erase the thread's task)", cleared);

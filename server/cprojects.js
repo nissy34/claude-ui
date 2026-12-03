@@ -66,6 +66,9 @@ const projectColor = (id) => PROJECT_COLORS[[...String(id)].reduce((n, c) => (n 
 /** Errors that mean the server's CLI is signed out (same test as the chat view's "Log in again" card). */
 export const AUTH_RE = /oauth|authenticat|\/login|not logged in|invalid api key|credentials/i;
 const STUCK_MS = Number(process.env.CW_PROJECT_STUCK_MS) || 20 * 60_000;
+// A wake still marked in flight while its session sits idle this long is settled (safety net: normally
+// the turn's own end settles it, see onRecord 'result').
+const INFLIGHT_STALE_MS = Number(process.env.CW_PROJECT_INFLIGHT_STALE_MS) || 60_000;
 
 export const DEFAULT_SETTINGS = {
   name: 'Untitled project',
@@ -1099,7 +1102,12 @@ export class Project {
       this.append({ type: 'queue.dropped', body: { session: sid, events: items.map((q) => q.e) } });
       return false;
     }
-    if (this.state.inflight[sid] || s.isBusy() || s.inbox.length) return false;
+    if (s.isBusy() || s.inbox.length) return false;
+    if (this.state.inflight[sid]) {
+      if (!this.settleStaleWake(sid, s)) return this.state.inflight[sid].at + INFLIGHT_STALE_MS;
+      if (this.state.inflight[sid]) return false;
+      return Date.now() + 50; // settled (delivered or requeued): try again on the next pump
+    }
     if (this.setups.has(sid)) return false; // its first wake waits for the setup script (pumped again when it ends)
     if (s.meta.worktreeRemoved && this.state.threads[sid]) {
       // Its worktree was removed after its branch merged: give it a fresh one before it works again,
@@ -1142,6 +1150,21 @@ export class Project {
       if (!ready) return Math.min(last + BATCH_QUIET_MS, first + BATCH_MAX_MS);
     }
     return this.deliver(sid, s, items);
+  }
+
+  /**
+   * Safety net for a wake that stays in flight while its session is idle (no turn ever confirmed it).
+   * Left alone it would block every later delivery to the session. Returns false while it is still
+   * young; once stale, it is marked delivered if the session got it, otherwise handed back to the queue.
+   */
+  settleStaleWake(sid, s) {
+    const inf = this.state.inflight[sid];
+    if (!inf || Date.now() - inf.at < INFLIGHT_STALE_MS) return false;
+    // A wake sent unwrapped (a slash command) has no id in the transcript; one with an id does if it arrived.
+    const unwrapped = inf.events.some((id) => this.isThreadCommand(sid, this.byId.get(id), s) || this.byId.get(id)?.body?.command);
+    if (unwrapped || s.transcriptHas?.(inf.wake)) this.append({ type: 'wake.delivered', body: { session: sid, wake: inf.wake, stale: true } });
+    else this.append({ type: 'wake.requeued', body: { session: sid, wake: inf.wake, reason: 'never confirmed by the session' } });
+    return true;
   }
 
   /**
@@ -1552,6 +1575,11 @@ export class Project {
         // A turn that fails because the CLI is signed out: keep what it was handed and pause, so
         // nothing is lost and nothing retries in a loop until the user logs in and resumes.
         if (failed && AUTH_RE.test(ev.text)) this.authFailed(sid, ev.text);
+        // The turn's wake is settled when the turn ends, even if the CLI never echoed the prompt
+        // (a command it handles itself, like /mcp, reports no user_uuid). A wake is only sent to an
+        // idle session, so a wake still in flight here is the one this turn ran.
+        const inf = this.state.inflight[sid];
+        if (inf) this.append({ type: 'wake.delivered', body: { session: sid, wake: inf.wake, atTurnEnd: true } });
         this.append({ type: 'turn.ended', body: { session: sid, cost: ev.cost || 0, tokens: ev.tokens || 0, isError: !!ev.isError, interrupted: ev.text === 'Interrupted' } });
         if (failed && !AUTH_RE.test(ev.text) && !(s.failoverResume || failoverEngaged())) this.append({ type: 'turn.failed', body: { session: sid, text: clipText(ev.text, 500) } });
         this.afterTurn(s, ev);
