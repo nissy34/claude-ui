@@ -984,7 +984,14 @@ app.post(
     } else if (!noFolder) {
       // A terminal for a project thread may start in the thread's own folder (its home folder is in the data dir).
       const parentDir = parentId && store.get(parentId)?.meta.cwd;
-      const dir = parentDir && typeof cwd === 'string' && fs.existsSync(cwd) && fs.realpathSync(cwd) === fs.realpathSync(parentDir) ? fs.realpathSync(cwd) : resolveDir(cwd);
+      const same = (a, b) => {
+        try {
+          return fs.realpathSync(a) === fs.realpathSync(b);
+        } catch {
+          return false;
+        }
+      };
+      const dir = parentDir && typeof cwd === 'string' && path.isAbsolute(cwd) && same(cwd, parentDir) ? fs.realpathSync(cwd) : resolveDir(cwd);
       folders = [{ path: dir, worktree: !!worktree, branch: typeof req.body?.branch === 'string' && req.body.branch ? req.body.branch : undefined }];
     }
     const label = name || (typeof prompt === 'string' && prompt.trim() ? prompt.trim().slice(0, 40) : 'chat');
@@ -1387,7 +1394,13 @@ app.get(
   '/api/files',
   wrap(async (req, res) => {
     const s = getSessionById(req.query.session);
-    res.json({ files: await searchFiles(s.meta.cwd, String(req.query.q || '')) });
+    const q = String(req.query.q || '');
+    if (!s.meta.home) return res.json({ files: await searchFiles(s.meta.cwd, q) });
+    // A project thread in a home folder: its worktrees, else the project's folders, as absolute paths.
+    const roots = [...worktreesOf(s.meta).map((w) => w.path), ...(store.projectDirs?.(s) || [])].filter((d, i, all) => d && fs.existsSync(d) && all.indexOf(d) === i && !all.slice(0, i).some((x) => d.startsWith(x + path.sep)));
+    const files = [];
+    for (const r of roots.slice(0, 6)) for (const f of await searchFiles(r, q).catch(() => [])) files.push(path.join(r, f));
+    res.json({ files: files.slice(0, 30) });
   })
 );
 

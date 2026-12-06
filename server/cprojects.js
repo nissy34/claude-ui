@@ -37,6 +37,10 @@ import { NOTE_KINDS, NOTE_MAX_CHARS, NOTES_PER_HOUR, MEMORY_FILE_FOR, cleanFiles
 const ROOT = path.join(config.dataDir, 'cprojects');
 fs.mkdirSync(ROOT, { recursive: true });
 
+// The edit hook may make a worktree (a fetch, up to 30 s) and wait for the setup script: generous,
+// since a timed-out PreToolUse hook doesn't block the edit.
+const EDIT_HOOK_TIMEOUT_S = 150;
+
 export const STATUS_ORDER = ['waiting', 'review', 'working', 'queued', 'landing', 'snoozed', 'idle', 'resolved'];
 export const STATUS_LABEL = { resolved: 'Resolved', snoozed: 'Snoozed', waiting: 'Waiting on you', working: 'Working', queued: 'Queued', landing: 'Landing', review: 'Ready for review', idle: 'Idle' };
 export const PROACTIVITY = ['quiet', 'normal', 'chatty'];
@@ -779,10 +783,26 @@ export class Project {
     return this.liveOf(sid).busy;
   }
 
-  /** Same repository: the folder the two threads' worktrees came from. */
-  repoOf(sid) {
+  /**
+   * The repositories a thread works in: the folders its worktrees came from. A home-folder thread
+   * has only the ones it got by editing (none yet: null, which matches any repo).
+   */
+  reposOf(sid) {
     const s = this.session(sid);
-    return s?.meta.worktree?.repo || s?.meta.project || s?.meta.cwd || null;
+    if (!s) return null;
+    if (s.meta.home) {
+      const list = this.engine.liveWorktrees(s).map((w) => w.repo).filter(Boolean);
+      return list.length ? list : null;
+    }
+    const r = s.meta.worktree?.repo || s.meta.project || s.meta.cwd || null;
+    return r ? [r, ...this.engine.liveWorktrees(s).map((w) => w.repo).filter((x) => x && x !== r)] : null;
+  }
+
+  /** Whether two threads may touch the same repository (unknown counts as yes). */
+  sameRepo(a, b) {
+    const ra = this.reposOf(a);
+    const rb = this.reposOf(b);
+    return !ra || !rb || ra.some((x) => rb.includes(x));
   }
 
   /**
@@ -795,14 +815,15 @@ export class Project {
     const others = this.openThreads().filter((t) => t.id !== fromSid);
     if (note.kind === 'warning') return [...others.map((t) => t.id), ...(this.state.coordinator ? [this.state.coordinator] : [])];
     if (!note.files.length && !note.repo) return [];
-    const repo = fromSid ? this.repoOf(fromSid) : null;
     const named = note.repo ? String(note.repo).toLowerCase() : null;
     return others
       .filter((t) => this.isRunning(t.id))
       .filter((t) => {
-        const r = this.repoOf(t.id);
-        if (named) return !!r && (r.toLowerCase() === named || path.basename(r).toLowerCase() === path.basename(named));
-        return !repo || !r || r === repo;
+        if (named) {
+          const rs = this.reposOf(t.id);
+          return !!rs && rs.some((r) => r.toLowerCase() === named || path.basename(r).toLowerCase() === path.basename(named));
+        }
+        return !fromSid || this.sameRepo(fromSid, t.id);
       })
       .filter((t) => noteMatchesThread(note, t))
       .map((t) => t.id);
@@ -940,7 +961,7 @@ export class Project {
     const mine = new Set(a.changedFiles);
     for (const b of this.openThreads()) {
       if (b.id === tid || !b.changedFiles?.length) continue;
-      if (this.repoOf(b.id) !== this.repoOf(tid)) continue;
+      if (!this.sameRepo(b.id, tid)) continue;
       const both = b.changedFiles.filter((f) => mine.has(f));
       if (!both.length) continue;
       const key = `overlap:${[tid, b.id].sort().join('+')}:${both.join(',')}`;
@@ -1886,8 +1907,13 @@ export class Project {
   }
 
   /** The other folders a thread gets its own worktree in on first edit: git repos, with the edit hook installed. */
+  /** Whether threads get the edit hook (it makes their worktrees): needs the engine's internal URL and project hooks on. */
+  editHookOn() {
+    return !!config.internalUrl && process.env.CW_PROJECT_HOOKS !== '0';
+  }
+
   sharedRepos(home = false) {
-    if (!this.settings.policy.worktrees || !config.internalUrl || process.env.CW_PROJECT_HOOKS === '0') return [];
+    if (!this.settings.policy.worktrees || !this.editHookOn()) return [];
     const tops = this.topsCache?.list;
     return this.settings.folders
       .slice(home ? 0 : 1)
@@ -1900,12 +1926,16 @@ export class Project {
     const m = s.meta;
     const isCoord = m.id === this.state.coordinator;
     const t = this.state.threads[m.id];
-    const role = isCoord ? coordinatorPrompt(this.settings) : threadPrompt({ ...this.settings, viewDataUrl: this.viewDataUrl() }, { title: t?.title || m.name, branch: t?.branch || m.worktree?.branch, cwd: m.worktree && !m.worktreeRemoved ? m.cwd : null, home: !!m.home, homeDir: m.home ? m.cwd : null, sharedRepos: this.sharedRepos(!!m.home), plainFolders: this.settings.folders.map((f) => f.path).filter((d) => d && fs.existsSync(d) && !this.sharedRepos(true).includes(d)), worktrees: this.engine.liveWorktrees(s).filter((w) => w.path !== m.cwd).map((w) => ({ repo: path.basename(w.repo || w.path), path: w.path })), libraryDir: path.join(this.libraryDir, slug(t?.title || m.name)) });
+    const role = isCoord ? coordinatorPrompt(this.settings) : threadPrompt({ ...this.settings, viewDataUrl: this.viewDataUrl() }, { title: t?.title || m.name, branch: t?.branch || m.worktree?.branch, cwd: m.worktree && !m.worktreeRemoved ? m.cwd : null, home: !!m.home, side: !!t?.sideOf, homeDir: m.home ? m.cwd : null, sharedRepos: this.sharedRepos(!!m.home), plainFolders: this.settings.folders.map((f) => f.path).filter((d) => d && fs.existsSync(d) && !this.sharedRepos(true).includes(d)), worktrees: this.engine.liveWorktrees(s).filter((w) => w.path !== m.cwd).map((w) => ({ repo: path.basename(w.repo || w.path), path: w.path })), libraryDir: path.join(this.libraryDir, slug(t?.title || m.name)) });
     const prompt = [role, setupBlock(this.settings, m, isCoord), instructionsBlock(this.settings), memoryBlock(this.memory.index())].filter(Boolean).join('\n\n');
     const addDirs = [this.libraryDir];
     for (const f of this.settings.folders.slice(isCoord || m.home ? 0 : 1)) if (f.path && f.path !== m.cwd && fs.existsSync(f.path)) addDirs.push(f.path);
     // Worktrees it got in other repos (inside those folders, but named so they're working folders on their own too).
-    if (!isCoord) for (const w of this.engine.liveWorktrees(s)) if (w.path !== m.cwd && !addDirs.includes(w.path)) addDirs.push(w.path);
+    if (!isCoord) {
+      // A side question also sees its parent thread's worktrees.
+      const parent = t?.sideOf ? this.session(t.sideOf) : null;
+      for (const w of [...this.engine.liveWorktrees(s), ...(parent ? this.engine.liveWorktrees(parent) : [])]) if (w.path !== m.cwd && !addDirs.includes(w.path)) addDirs.push(w.path);
+    }
     const cfg = { prompt, addDirs, role: isCoord ? 'coordinator' : 'thread' };
     if (isCoord) {
       // The coordinator directs work and does none itself: no built-in tools at all (no files,
@@ -1937,7 +1967,7 @@ export class Project {
                   ...(net.hooks?.PreToolUse || []),
                   {
                     matcher: HOOK_MATCHER,
-                    hooks: [{ type: 'http', url: `${config.internalUrl}/internal/cproject/edit`, headers: { 'x-cw-token': '$CW_INTERNAL_TOKEN', 'x-cw-session': '$CW_SESSION_ID' }, allowedEnvVars: ['CW_INTERNAL_TOKEN', 'CW_SESSION_ID'], timeout: 90 }],
+                    hooks: [{ type: 'http', url: `${config.internalUrl}/internal/cproject/edit`, headers: { 'x-cw-token': '$CW_INTERNAL_TOKEN', 'x-cw-session': '$CW_SESSION_ID' }, allowedEnvVars: ['CW_INTERNAL_TOKEN', 'CW_SESSION_ID'], timeout: EDIT_HOOK_TIMEOUT_S }],
                   },
                 ],
               }
@@ -2233,7 +2263,7 @@ export class ProjectEngine {
     let branch = null;
     const parent = sideOf ? this.store.get(sideOf) : null;
     if (parent && fs.existsSync(parent.meta.cwd)) cwd = parent.meta.cwd; // a side question looks at the parent's own worktree
-    else if (p.settings.policy.worktrees && (await this.folderTops(p)).some((f) => f.top)) {
+    else if (p.settings.policy.worktrees && p.editHookOn() && (await this.folderTops(p)).some((f) => f.top)) {
       // Every repo is equal: the thread starts in an empty home folder of its own, reads the project's
       // folders as they are, and gets a worktree in a repo the first time it edits it (editHook), all
       // on this one branch name.
@@ -2259,7 +2289,7 @@ export class ProjectEngine {
     });
     Object.assign(s.meta, { cproject: p.id, role: 'thread', customName: true, project: folder || cwd, hidden: true });
     if (wt) s.meta.worktree = wt;
-    if (home) s.meta.home = true;
+    if (home || (parent && parent.meta.home)) s.meta.home = true; // a side question reads like its home-folder parent
     if (src) src.forkInto(s);
     this.store.save();
     // A side question shares its parent's folder, which was set up already. A home folder has no
@@ -2535,6 +2565,7 @@ export class ProjectEngine {
   }
 
   async editDecision(p, s, input, paths, deny) {
+    const started = Date.now();
     const folders = await this.folderTops(p);
     // A side question works in its parent's folders and makes no worktrees of its own.
     const side = p.state.threads[s.id]?.sideOf ? this.store.get(p.state.threads[s.id].sideOf) : null;
@@ -2561,7 +2592,9 @@ export class ProjectEngine {
     // The setup script in the new worktree: wait up to a minute so the redo builds on a set-up folder.
     let setupNote = '';
     if (created && r.setup) {
-      const done = await Promise.race([r.setup, new Promise((res) => setTimeout(() => res(null), Number(process.env.CW_WORKTREE_SETUP_WAIT_MS) || 60_000).unref?.())]);
+      // Answer well inside the hook's timeout (EDIT_HOOK_TIMEOUT_S): a hook that times out lets the edit through.
+      const budget = Math.min(Number(process.env.CW_WORKTREE_SETUP_WAIT_MS) || 60_000, EDIT_HOOK_TIMEOUT_S * 1000 - 20_000 - (Date.now() - started));
+      const done = budget > 0 ? await Promise.race([r.setup, new Promise((res) => setTimeout(() => res(null), budget).unref?.())]) : null;
       setupNote = !done ? ` The project setup script is still running there (log: ${path.join(p.file('setup-logs'), `${s.id}-${slug(name)}.log`)}); check the log before you build or test.` : done.code === 0 ? ` The project setup script ran there: ${setupSummary(done).replace(/^Setup script /, '')}.` : ` The project setup script failed there (${setupSummary(done).replace(/^Setup script /, '')}; log: ${done.log}). Check whether it matters for your task. Last lines:\n${clipText(done.tail || '', 600)}`;
     }
     const head = created ? `You now have your own worktree of ${name} at ${wt.path}, on branch ${wt.branch}${wt.from ? ` (from ${wt.from})` : ''}.` : `Your worktree of ${name} is ${wt.path} (branch ${wt.branch}).`;
@@ -2875,7 +2908,7 @@ export class ProjectEngine {
         const command = handedCommand(a.command);
         const tt = await this.startThread(p, { title: a.title, brief: a.brief, cites, model: a.model, effort: a.effort, dependsOn: a.depends_on, command });
         p.handedTo(info, tt.id);
-        return { ok: true, thread_id: tt.id, status: STATUS_LABEL.working, branch: tt.meta.worktree?.branch || null, note: 'Started. Its results, blockers and questions reach you as events; no need to poll.' };
+        return { ok: true, thread_id: tt.id, status: STATUS_LABEL.working, branch: p.state.threads[tt.id]?.branch || tt.meta.worktree?.branch || null, note: 'Started. Its results, blockers and questions reach you as events; no need to poll.' };
       }
       case 'suggest_thread': {
         const title = clipText(String(a.title || '').trim().split('\n')[0], 80);

@@ -44,8 +44,9 @@ How you work:
 function workBlock(p, t) {
   const own = (t.worktrees || []).map((w) => `${w.repo}: ${w.path}`);
   const ownLine = own.length ? `\nYour worktrees so far: ${own.join('; ')}.` : '';
-  const lazy = (list) =>
-    `The first time you edit one of those repos (a file edit, or a command that writes there such as git commit or npm install), the edit is refused and you get your own git worktree of that repo, on branch ${t.branch || '(a new branch)'}, with its path in the refusal message (and how the project's setup script went there, if it has one). Redo the edit there, and from then on read, build, test, commit, push and open that repo's pull request from your worktree. Other threads do the same in parallel, each in their own worktrees. Use the same branch name in every repo, one pull request per repo you changed, and say in each which PRs belong together.`;
+  if (t.side) return `This is a side question in the folders of the thread it was asked from. Read the project's folders (${[...(t.sharedRepos || []), ...(t.plainFolders || [])].join(', ')}) and that thread's worktrees, but don't change them.${ownLine}`;
+  const lazy = () =>
+    `The first time you edit one of those repos (a file edit, or a command that writes there such as git commit or npm install), the edit is refused and you get your own git worktree of that repo, on branch ${t.branch || '(a new branch)'}, with its path in the refusal message${t.home ? " (and how the project's setup script went there, if it has one)" : ''}. Redo the edit there, and from then on read, build, test, commit, push and open that repo's pull request from your worktree. Other threads do the same in parallel, each in their own worktrees. Use the same branch name in every repo, one pull request per repo you changed, and say in each which PRs belong together.`;
   if (t.home) {
     const plain = (t.plainFolders || []).length ? ` Folders that aren't git repos (${t.plainFolders.join(', ')}) have no worktrees: change them in place, carefully, since other threads use them too.` : '';
     return `Your own working folder is ${t.homeDir}: an empty home folder for scratch files, not a repo. The project's repos are shared checkouts that every thread reads: ${(t.sharedRepos || []).join(', ') || '(none)'}. Read them freely to understand the code. ${lazy()}${plain}${ownLine}`;
