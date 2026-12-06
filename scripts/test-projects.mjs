@@ -192,7 +192,9 @@ async function main() {
   }, 10_000, 'decision card');
   const dec = project.decisions.find((x) => !x.answer);
   const C = project.threads.find((t) => t.title === 'Thread C');
-  check(project.threads.find((t) => t.id === C.id).status === 'waiting', 'thread with an open card is Waiting on you');
+  check(project.threads.find((t) => t.id === C.id).needsYou, 'thread with an open card needs you');
+  const cWait = await until(async () => (await detail(id)).threads.find((t) => t.id === C.id)?.status === 'waiting', 8000, 'C waiting');
+  check(cWait, 'thread with an open card is Waiting on you once its turn ends');
   check(project.attention >= 1, 'project badge counts it');
   await api(`/api/cprojects/${id}/decisions/${dec.id}`, { method: 'POST', body: { choice: 1 } });
   await until(() => {
@@ -338,12 +340,83 @@ async function main() {
   await rotation();
   await aboutLabel();
   await noDoubleAsk();
+  await decisionsFromChat();
 
   await stop();
   console.log(`\n${passes} passed, ${failures} failed`);
   if (!process.env.KEEP) fs.rmSync(tmp, { recursive: true, force: true });
   else console.log(`kept ${tmp}`);
   process.exit(failures ? 1 : 0);
+}
+
+// A card the user answers in words in the project chat: the coordinator closes it (answer_decision), and a
+// thread that keeps working with an open card shows Working plus needsYou, not "Waiting on you".
+async function decisionsFromChat() {
+  console.log('Decisions closed from the chat; working with an open card');
+  const opts = [{ label: 'Red', consequence: 'x' }, { label: 'Blue', consequence: 'y' }];
+  const brief = [call('request_decision', { question: 'Which colour for the logo?', options: opts, recommended: 1 }), '@@sleep 3000', call('post_message', { kind: 'progress', text: 'kept going on Blue' })].join('\n');
+  const { project: r } = await api('/api/cprojects', { method: 'POST', body: { name: 'Chat answers', folders: [repo], prompt: `logo\n${call('start_thread', { title: 'Pick logo colour', brief, new: true })}\n${call('post_message', { text: 'on it' })}` } });
+  let d = await until(async () => {
+    const x = await detail(r.id);
+    return x.decisions.some((c) => c.thread && !c.answer) && x;
+  }, 12_000, 'thread card');
+  const dec = d.decisions.find((c) => c.thread && !c.answer);
+  const T = d.threads.find((t) => t.id === dec.thread);
+  check(T.status === 'working' && T.needsYou === true, 'a busy thread with an open card shows Working, with needsYou set', { status: T.status, needsYou: T.needsYou });
+  const list = (await api('/api/cprojects')).projects?.find((x) => x.id === r.id);
+  if (list) check(list.attention >= 1, 'the project still counts the thread as needing you', list.attention);
+  d = await until(async () => {
+    const x = await detail(r.id);
+    return x.threads.find((t) => t.id === T.id)?.status === 'waiting' && x;
+  }, 12_000, 'idle thread with open card waits');
+  check(d.threads.find((t) => t.id === T.id).needsYou, 'once its turn ends, the open card makes it Waiting on you');
+
+  // The user answers in words; the coordinator closes the card citing that message.
+  await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: 'Blue please, keep the outline thin' } });
+  const said = await until(async () => (await detail(r.id)).feed.find((e) => e.type === 'user.message' && e.body.text === 'Blue please, keep the outline thin'), 8000, 'user message');
+  await until(async () => (await detail(r.id)).feed.some((e) => e.type === 'chat.post' && e.ts > said.ts), 10_000, 'coordinator answered the message');
+  // Without the user's words, it is refused.
+  await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: [call('answer_decision', { decision_id: dec.id, choice: 0, cite_ids: [dec.eventId] }), call('post_message', { text: 'tried' })].join('\n') } });
+  const refused = await until(() => fakeLog().find((l) => l.call === 'project__answer_decision' && l.input?.choice === 0), 10_000, 'refused answer');
+  check(/cite_ids is required/.test(refused.result || ''), 'answer_decision without a cited user message is refused', refused.result);
+  check(!(await detail(r.id)).decisions.find((c) => c.id === dec.id).answer, 'the card stays open after the refusal');
+  await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: [call('answer_decision', { decision_id: dec.id, choice: 1, note: 'keep the outline thin', cite_ids: [said.id] }), call('post_message', { text: 'Blue it is' })].join('\n') } });
+  d = await until(async () => {
+    const x = await detail(r.id);
+    return x.decisions.find((c) => c.id === dec.id)?.answer && x;
+  }, 10_000, 'card closed from chat');
+  const ans = d.decisions.find((c) => c.id === dec.id).answer;
+  check(ans.label === 'Blue' && ans.by?.kind === 'coordinator' && ans.note === 'keep the outline thin', 'the coordinator closed the card with the option the user named', ans);
+  const wake = await until(() => fakeLog().find((l) => l.prompt?.includes('Your decision card "Which colour for the logo?" was answered')), 10_000, 'thread hears the answer');
+  check(wake.prompt.includes('closed the card for them') && wake.prompt.includes('Blue please, keep the outline thin'), "the thread's wake carries the user's own words", wake.prompt.slice(0, 1500));
+  d = await until(async () => {
+    const x = await detail(r.id);
+    const t = x.threads.find((t) => t.id === T.id);
+    return t && !t.needsYou && t.status !== 'waiting' && x;
+  }, 10_000, 'thread no longer waits');
+  check(true, 'with the card closed, the thread no longer needs you');
+  const ud = await until(async () => {
+    const m = await api(`/api/cprojects/${r.id}/memory/user-decisions`, { allowError: true });
+    return m.content?.includes('Which colour for the logo?') && m;
+  }, 8000, 'decision in memory');
+  check(ud.content.includes('said in the project chat'), 'the decision is saved to memory as said in the chat', ud.content);
+
+  // Handed over with message_thread in the same turn: the answer does not wake the thread a second time.
+  await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: `${call('message_thread', { thread_id: T.id, text: call('request_decision', { question: 'Which font for the logo?', options: opts, recommended: 0 }) })}\n${call('post_message', { text: 'asked' })}` } });
+  const dec2 = (await until(async () => (await detail(r.id)).decisions.find((c) => c.question === 'Which font for the logo?' && !c.answer), 10_000, 'second card'));
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === T.id)?.status === 'waiting', 10_000, 'second card waits');
+  await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: 'Red font is fine' } });
+  const said2 = await until(async () => (await detail(r.id)).feed.find((e) => e.type === 'user.message' && e.body.text === 'Red font is fine'), 8000, 'second user message');
+  await until(async () => (await detail(r.id)).feed.some((e) => e.type === 'chat.post' && e.ts > said2.ts), 10_000, 'coordinator answered');
+  await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: [call('message_thread', { thread_id: T.id, text: 'The user picked Red for the font.', cite_ids: [said2.id] }), call('answer_decision', { decision_id: dec2.id, choice: 0, cite_ids: [said2.id] }), call('post_message', { text: 'Red it is' })].join('\n') } });
+  d = await until(async () => {
+    const x = await detail(r.id);
+    return x.decisions.find((c) => c.id === dec2.id)?.answer && x;
+  }, 10_000, 'second card closed');
+  const ev2 = d.feed.find((e) => e.type === 'decision.answered' && e.body.id === dec2.id);
+  check(ev2?.body.relayed === true, 'answer_decision after message_thread marks the answer as already passed on', ev2?.body);
+  await sleep(1500);
+  check(!fakeLog().some((l) => l.prompt?.includes('Your decision card "Which font for the logo?" was answered')), 'the thread gets no second wake for it');
 }
 
 const fakeLog = () =>

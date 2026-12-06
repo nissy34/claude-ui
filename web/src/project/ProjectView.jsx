@@ -7,7 +7,7 @@ import { confirmDialog, promptDialog } from '../ui/dialogs.jsx';
 import { useResizable } from '../ui/resizable.jsx';
 import { ProjectSettingsModal } from './ProjectSettings.jsx';
 import { ProjectUsageRing } from './ProjectUsage.jsx';
-import ProjectPanel, { PrChip, StatusIcon, threadPrs } from './ProjectPanel.jsx';
+import ProjectPanel, { PrChip, StatusIcon, needsYou, threadPrs } from './ProjectPanel.jsx';
 import { repoLabels } from '../chat/PrBar.jsx';
 import ThreadSide, { useThreadSide } from './ThreadSide.jsx';
 import { STATUS_LABEL, STATUS_ORDER, useProject } from './useProject.js';
@@ -71,7 +71,7 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
         <Spinner /> Loading project…
       </div>
     );
-  const waiting = project.threads.filter((t) => t.status === 'waiting').length;
+  const waiting = project.threads.filter(needsYou).length;
   const thread = threadId ? project.threads.find((t) => t.id === threadId) : null;
   const sideOpen = !!(side.side && thread);
   // Three columns need a wide window; below that the project chat steps aside while the panel is open.
@@ -702,7 +702,7 @@ export function ThreadBar({ session, onSelect, onError, view = 'log', setView })
         <button className="linklike" onClick={back}>
           ◂ {project.name}
         </button>
-        <StatusPill status={t.status} stuck={t.stuck} />
+        <StatusPill status={t.status} stuck={t.stuck} needsYou={t.needsYou} />
         {t.progress && (
           <button className="linklike small" onClick={() => setOpen((o) => !o)}>
             {t.checklist?.title || 'Checklist'} {t.progress.done}/{t.progress.total} {open ? '▾' : '▸'}
