@@ -40,7 +40,8 @@
     "test:thread-worktrees": "node scripts/test-thread-worktrees.mjs",
     "test:branch-picker": "node scripts/test-branch-picker.mjs",
     "test:mcp-reload": "node scripts/test-mcp-reload.mjs",
-    "test:folder-picker": "node scripts/test-folder-picker.mjs"
+    "test:folder-picker": "node scripts/test-folder-picker.mjs",
+    "test:mermaid": "node scripts/test-mermaid.mjs"
   },
   "engines": {
     "node": ">=20.6"
@@ -64,6 +65,7 @@
     "dompurify": "^3.4.17",
     "highlight.js": "^11.12.0",
     "marked": "^15.0.12",
+    "mermaid": "^11.17.2",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "vite": "^6.0.7"
