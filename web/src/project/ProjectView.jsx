@@ -16,7 +16,7 @@ import { STATUS_LABEL, STATUS_ORDER, useProject } from './useProject.js';
 import { useGatewayMode, useOAuthTokenMode } from '../Gateway.jsx';
 import { ImageThumbs, AttachImageButton, TextWithImages, usePastedImages } from './pastedImages.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
-import QuoteReply, { QuoteMark } from '../chat/QuoteReply.jsx';
+import QuoteReply, { QuoteCard } from '../chat/QuoteReply.jsx';
 import { withQuote } from '../chat/quote.js';
 import { parseSlash, useSlashMenu } from '../chat/SlashMenu.jsx';
 import { TEAMS_COMMAND, teamsCommand, teamsUpdateCommand, updatesProject, askUpdateEvery } from '../chat/teams.js';
@@ -355,27 +355,15 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
       </div>
       <QuoteReply
         listRef={listRef}
-        onSend={(t) => {
-          stick.current = true;
-          post(t).catch(onError);
-        }}
         onQuote={(q) => {
           setQuote(q);
           taRef.current?.focus(); // inside the tap, so phones open the keyboard
         }}
       />
       <div className="pj-composer2">
-        {quote && (
-          <div className="quote-chip">
-            <QuoteMark />
-            <span className="qc-text">{quote}</span>
-            <button onClick={() => setQuote(null)} aria-label="Remove quote" title="Remove quote">
-              ✕
-            </button>
-          </div>
-        )}
         <div className="pj-composer-box">
           {slash.menu}
+          {quote && <QuoteCard text={quote} onRemove={() => setQuote(null)} />}
           <ImageThumbs images={images} />
           <textarea
             ref={taRef}

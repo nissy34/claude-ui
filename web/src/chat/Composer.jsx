@@ -6,7 +6,7 @@ import { needsSignIn } from './McpAuth.jsx';
 import { findModel, useModels } from '../models.js';
 import ModelMenu from './ModelMenu.jsx';
 import { withQuote } from './quote.js';
-import { QuoteMark } from './QuoteReply.jsx';
+import { QuoteCard } from './QuoteReply.jsx';
 import { Button, Menu, useDismiss } from '../ui/index.jsx';
 import MentionInput from './MentionInput.jsx';
 import { chatToken } from './mentions.jsx';
@@ -559,13 +559,7 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
           </div>
         )}
         {quote && (
-          <div className="quote-chip">
-            <QuoteMark />
-            <span className="qc-text">{quote}</span>
-            <button onClick={onClearQuote} aria-label="Remove quote" title="Remove quote">
-              ✕
-            </button>
-          </div>
+          <QuoteCard text={quote} onRemove={onClearQuote} />
         )}
         {/^!\s*\S/.test(text) && <div className="shell-hint">Shell command: runs in the chat's folder, and Claude sees the output with your next message.</div>}
         <MentionInput

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Select-to-reply in a project thread and in the project chat: select part of Claude's message and a
-// popover (mouse) or a Reply pill (touch) quotes it; the message reaches Claude with the passage as a
-// Markdown blockquote and the sent bubble shows it set apart. Uses the fake CLI.
+// Select-to-reply in a project thread, the project chat and a normal chat: select part of Claude's
+// message and a Reply button appears; pressing it puts the passage in the message box as a quote card
+// and sends nothing. The message the user then sends reaches Claude with the passage as a Markdown
+// blockquote and the sent bubble shows it set apart. Uses the fake CLI.
 // Run: npm run build && node scripts/test-thread-quote.mjs   (SHOTS=<dir> saves screenshots)
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -138,34 +139,28 @@ try {
     const before = prompts().length;
     await selectIn(page, ".pjp-thread .pjp-msg .md", PASSAGE, phone);
 
-    if (!phone) {
-      // Mouse: the popover by the selection, with a reply box that sends straight away.
-      const pop = page.locator(".qr-pop");
-      await pop.waitFor({ timeout: 5_000 });
-      check((await pop.locator(".qr-quote").innerText()).includes(PASSAGE), "the popover shows the selected passage");
-      await page.keyboard.type("why a time limit?");
-      if (shots) await page.screenshot({ path: path.join(shots, `thread-${label}-popover.png`) });
-      await page.keyboard.press("Enter");
-      await pop.waitFor({ state: "detached", timeout: 5_000 });
-      const p = await until(() => prompts().slice(before).find((x) => x.sessionId && x.prompt.includes("why a time limit?")), 20_000, "thread gets the reply");
-      check(quoted(p), "the thread's Claude gets the passage as a blockquote", p.prompt.slice(0, 400));
-    } else {
-      // Touch: a Reply pill under the selection moves the passage above the message box.
-      const pill = page.locator(".qr-pill button");
-      await pill.waitFor({ timeout: 5_000 });
-      if (shots) await page.screenshot({ path: path.join(shots, `thread-${label}-pill.png`) });
-      await pill.tap();
-      const chip = page.locator(".pjp-composer .quote-chip");
-      await chip.waitFor({ timeout: 5_000 });
-      check((await chip.innerText()).includes(PASSAGE), "the quote chip sits above the thread's message box");
-      check(await page.locator(".pjp-composer textarea").evaluate((el) => el === document.activeElement), "the message box has focus (keyboard opens)");
-      await page.locator(".pjp-composer textarea").fill("why a time limit?");
-      if (shots) await page.screenshot({ path: path.join(shots, `thread-${label}-chip.png`) });
-      await page.locator(".pjp-composer .pjp-send").tap();
-      await chip.waitFor({ state: "detached", timeout: 5_000 });
-      const p = await until(() => prompts().slice(before).find((x) => x.sessionId && x.prompt.includes("why a time limit?")), 20_000, "thread gets the reply");
-      check(quoted(p), "the thread's Claude gets the passage as a blockquote", p.prompt.slice(0, 400));
-    }
+    // A Reply button by the selection (under it on touch) puts the passage in the message box as a card.
+    const pill = page.locator(".qr-pill button");
+    await pill.waitFor({ timeout: 5_000 });
+    check((await pill.innerText()).trim() === "Reply", "a Reply button appears by the selection");
+    check((await page.locator(".qr-pop").count()) === 0, "no popover with its own reply box");
+    if (shots) await page.screenshot({ path: path.join(shots, `thread-${label}-pill.png`) });
+    if (phone) await pill.tap();
+    else await pill.click();
+    const card = page.locator(".pjp-composer .quote-card");
+    await card.waitFor({ timeout: 5_000 });
+    check((await card.locator(".qc-text").innerText()).includes(PASSAGE), "the quote card sits in the thread's message box");
+    check((await card.locator(".qc-tag").innerText()).trim() === "Reply", "the card is labelled Reply");
+    check(await page.locator(".pjp-composer textarea").evaluate((el) => el === document.activeElement), "the message box has focus");
+    await sleep(1200);
+    check(prompts().length === before, "pressing Reply sends nothing", prompts().slice(before));
+    await page.locator(".pjp-composer textarea").fill("why a time limit?");
+    if (shots) await page.screenshot({ path: path.join(shots, `thread-${label}-card.png`) });
+    if (phone) await page.locator(".pjp-composer .pjp-send").tap();
+    else await page.keyboard.press("Enter");
+    await card.waitFor({ state: "detached", timeout: 5_000 });
+    const p = await until(() => prompts().slice(before).find((x) => x.sessionId && x.prompt.includes("why a time limit?")), 20_000, "thread gets the reply");
+    check(quoted(p), "the thread's Claude gets the passage as a blockquote", p.prompt.slice(0, 400));
     const bq = page.locator(".pjp-thread .pjp-msg.user .bubble-quote").last();
     await bq.waitFor({ timeout: 10_000 });
     check((await bq.innerText()).includes(PASSAGE), "the sent bubble shows the quote set apart, not raw '>' lines");
@@ -174,7 +169,7 @@ try {
     await ctx.close();
   }
 
-  console.log("thread, desktop: quote into the message box instead");
+  console.log("thread, desktop: remove the quote card");
   {
     const ctx = await browser.newContext({ viewport: { width: 1400, height: 860 } });
     await ctx.addCookies([{ name: cookie.split("=")[0], value: cookie.split("=").slice(1).join("="), url: base }]);
@@ -182,13 +177,15 @@ try {
     await page.goto(`${base}/#p=${project.id}&t=${t.id}`);
     await page.locator(".pjp-thread .pjp-msg .md").first().waitFor({ timeout: 15_000 });
     await selectIn(page, ".pjp-thread .pjp-msg .md", PASSAGE, false);
-    await page.locator(".qr-pop .qr-btn").first().click();
-    const chip = page.locator(".pjp-composer .quote-chip");
+    await page.locator(".qr-pill button").click();
+    const chip = page.locator(".pjp-composer .quote-card");
     await chip.waitFor({ timeout: 5_000 });
-    check(true, "the quote button puts the passage above the thread's message box");
-    await chip.locator("button").click();
+    await page.locator(".pjp-composer textarea").fill("draft");
+    await chip.hover();
+    await chip.locator(".qc-x").click();
     await chip.waitFor({ state: "detached", timeout: 5_000 });
     check(true, "✕ removes the quote");
+    check((await page.locator(".pjp-composer textarea").inputValue()) === "draft", "what was typed stays");
     await ctx.close();
   }
 
@@ -206,10 +203,12 @@ try {
     const before = prompts().length;
     await selectIn(page, sel, PASSAGE, phone);
     if (phone) await page.locator(".qr-pill button").tap();
-    else await page.locator(".qr-pop .qr-btn").first().click();
-    const chip = page.locator(".pj-composer2 .quote-chip");
+    else await page.locator(".qr-pill button").click();
+    const chip = page.locator(".pj-composer-box .quote-card");
     await chip.waitFor({ timeout: 5_000 });
-    check(true, "the quote chip sits above the project chat box");
+    check(true, "the quote card sits in the project chat box");
+    await sleep(1200);
+    check(prompts().length === before, "pressing Reply sends nothing");
     await page.locator(".pj-composer-box textarea").fill("when does it land?");
     if (shots) await page.screenshot({ path: path.join(shots, `chat-${label}-chip.png`) });
     await page.locator(".pj-composer-box .pjp-send").click();
@@ -218,6 +217,45 @@ try {
     const bq = page.locator(".pj-chat .msg.user .bubble-quote").last();
     await bq.waitFor({ timeout: 10_000 });
     check((await bq.innerText()).includes(PASSAGE), "the sent bubble shows the quote");
+    await ctx.close();
+  }
+
+  for (const [label, vp, phone] of [
+    ["desktop", { width: 1400, height: 860 }, false],
+    ["phone", { width: 390, height: 844 }, true],
+  ]) {
+    console.log(`normal chat, ${label}`);
+    const ctx = await browser.newContext({ viewport: vp, isMobile: phone, hasTouch: phone, deviceScaleFactor: shots ? 2 : 1 });
+    await ctx.addCookies([{ name: cookie.split("=")[0], value: cookie.split("=").slice(1).join("="), url: base }]);
+    const page = await ctx.newPage();
+    const { session } = await api("/api/sessions", { method: "POST", body: { cwd: repo, kind: "chat", name: `Quote ${label}` } });
+    await page.goto(`${base}/#s=${session.id}`);
+    const box = page.locator(".composer [contenteditable][data-placeholder]").first();
+    await box.waitFor({ timeout: 10_000 });
+    await box.click();
+    await page.keyboard.type(`@@sayjson ${JSON.stringify(`Here is the plan. ${PASSAGE} forever.`)}`);
+    if (phone) await page.locator("button.send").click();
+    else await page.keyboard.press("Enter");
+    const sel = ".msg.assistant .md";
+    await page.locator(sel).filter({ hasText: PASSAGE }).first().waitFor({ timeout: 15_000 });
+    const before = prompts().length;
+    await selectIn(page, sel, PASSAGE, phone);
+    const pill = page.locator(".qr-pill button");
+    await pill.waitFor({ timeout: 5_000 });
+    if (phone) await pill.tap();
+    else await pill.click();
+    const card = page.locator(".composer .quote-card");
+    await card.waitFor({ timeout: 5_000 });
+    check((await card.innerText()).includes(PASSAGE), "the quote card sits in the chat's message box");
+    await sleep(1200);
+    check(prompts().length === before, "pressing Reply sends nothing");
+    await box.click();
+    await page.keyboard.type("and after that?");
+    if (shots) await page.screenshot({ path: path.join(shots, `normal-${label}-card.png`) });
+    if (phone) await page.locator("button.send").click();
+    else await page.keyboard.press("Enter");
+    const p = await until(() => prompts().slice(before).find((x) => x.prompt.includes("and after that?")), 20_000, "chat gets the message");
+    check(quoted(p), "the chat's Claude gets the passage as a blockquote", p.prompt.slice(0, 400));
     await ctx.close();
   }
 } catch (e) {
