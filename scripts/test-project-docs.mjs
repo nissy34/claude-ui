@@ -90,6 +90,9 @@ try {
   fs.writeFileSync(path.join(dir, "dry-run.css"), "body { background: rgb(1, 2, 3); }\n");
   fs.writeFileSync(path.join(dir, "atp-dry-run.html"), '<!doctype html><link rel="stylesheet" href="dry-run.css"><h1 id="h">Dry run on 5 flows</h1>');
   fs.writeFileSync(path.join(lib.root, "run.log"), "step 1 ok\nstep 2 ok\n");
+  // Pages that follow the theme (color-scheme: light dark, no background) and pages that don't.
+  fs.writeFileSync(path.join(lib.root, "themed.html"), '<!doctype html><style>:root{color-scheme:light dark}</style><h1 id="h">Themed page</h1>');
+  fs.writeFileSync(path.join(lib.root, "plain.html"), '<!doctype html><h1 id="h">Plain page</h1>');
 
   console.log("Library URLs");
   const files = (await api(`/api/cprojects/${project.id}/library`)).files;
@@ -153,6 +156,32 @@ try {
     const logText = await until(async () => { const x = await panel.locator(".art-text").innerText(); return x.includes("step 2") && x; }, 5_000, "log text").catch(() => panel.locator(".art-text").innerText());
     check(logText.includes("step 2 ok"), `${label}: a log file shows as text`, logText);
     if (!phone) check((await page.locator(".pj-left").count()) === 0, `${label}: the project chat steps aside for the panel`);
+
+    // Text stays readable: what the page paints behind its text contrasts with the text, in either theme.
+    for (const name of ["themed.html", "plain.html"]) {
+      if (phone) await panel.locator('button[title="Close panel"]').click();
+      await ctxTab.locator(".pjp-ctx-row", { hasText: name }).click();
+      await page.frameLocator(".side-panel.pj-docs iframe.art-frame").locator("#h").waitFor({ timeout: 10_000 });
+      await page.waitForTimeout(300);
+      // Just the heading's box, so only the heading text and what's painted behind it count.
+      const fb = await panel.locator("iframe.art-frame").boundingBox();
+      const hb = await page.frameLocator(".side-panel.pj-docs iframe.art-frame").locator("#h").evaluate((el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, width: Math.min(r.width, 300), height: r.height }; });
+      const shot = await page.screenshot({ clip: { x: fb.x + hb.x, y: fb.y + hb.y, width: hb.width, height: hb.height } });
+      const { width, height, px } = await page.evaluate(async (b64) => {
+        const img = new Image();
+        img.src = "data:image/png;base64," + b64;
+        await img.decode();
+        const c = document.createElement("canvas");
+        c.width = img.width; c.height = img.height;
+        const g = c.getContext("2d");
+        g.drawImage(img, 0, 0);
+        return { width: img.width, height: img.height, px: Array.from(g.getImageData(0, 0, img.width, img.height).data) };
+      }, shot.toString("base64"));
+      let lo = 255, hi = 0;
+      for (let i = 0; i < px.length; i += 4) { const l = (px[i] + px[i + 1] + px[i + 2]) / 3; lo = Math.min(lo, l); hi = Math.max(hi, l); }
+      check(hi - lo > 150, `${label}: ${name} text is readable (contrast ${Math.round(hi - lo)})`, { width, height, lo, hi });
+      if (shots) await page.screenshot({ path: path.join(shots, `${label}-${name}.png`) });
+    }
 
     await panel.locator('button[title="Close panel"]').click();
     await page.waitForTimeout(200);

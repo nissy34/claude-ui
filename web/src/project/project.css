@@ -369,7 +369,7 @@ a.pjp-ctx-del { text-decoration: none; }
 .pjp-view-bar { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-4); border-bottom: 1px solid var(--line); }
 .pjp-view-bar .spacer { flex: 1; }
 .pjp-view-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pjp-view-frame { flex: 1; width: 100%; border: 0; background: #fff; min-height: 300px; }
+.pjp-view-frame { flex: 1; width: 100%; border: 0; background: Canvas; min-height: 300px; } /* see .art-frame */
 .pjp-pick-list { display: flex; flex-direction: column; gap: 4px; margin-top: var(--sp-3); max-height: 50vh; overflow: auto; }
 .pjp-pick { display: flex; flex-direction: column; align-items: flex-start; text-align: left; border: 1px solid var(--line); background: none; color: var(--text); border-radius: var(--r-md, 8px); padding: 8px 10px; cursor: pointer; }
 .pjp-pick:hover { background: var(--bg-hover, rgba(127,127,127,.12)); }
