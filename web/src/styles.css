@@ -325,6 +325,9 @@ button.mention:hover { border-color: var(--line-strong); background: var(--hover
 
 /* side panel (changes / file) */
 .side-panel { width: var(--panel-w, min(46%, 640px)); max-width: calc(100% - 320px); flex: none; position: relative; border-left: 1px solid var(--line); background: var(--bg); display: flex; flex-direction: column; min-height: 0; }
+.changes-roots .chip { height: 28px; font-family: var(--mono); }
+.changes-roots { display: flex; flex-wrap: wrap; gap: var(--sp-1h); padding: var(--sp-2) var(--sp-3h) 0; }
+.panel-empty .changes-roots { justify-content: center; padding: 0 0 var(--sp-2); }
 .changes-summary { display: flex; align-items: center; gap: var(--sp-2h); padding: var(--sp-2h) var(--sp-3h); font-size: var(--fs-sm); color: var(--muted); border-bottom: 1px solid var(--line); }
 .change-file { border-bottom: 1px solid var(--line); }
 .change-head { display: flex; align-items: center; gap: var(--sp-2); width: 100%; background: none; border: 0; padding: var(--sp-2) var(--sp-3h); text-align: left; font-size: var(--fs-md); }
@@ -371,7 +374,7 @@ mark.dw { background: color-mix(in srgb, var(--green) 28%, transparent); color: 
 .changes-filter { display: flex; gap: var(--sp-2); align-items: center; padding: var(--sp-2) var(--sp-3h); border-bottom: 1px solid var(--line); }
 .changes-filter input { flex: 1; min-width: 0; }
 .changes-filter .chip { white-space: nowrap; height: 28px; }
-.changes-filter .chip.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); color: var(--accent-hover); }
+.changes-filter .chip.on, .changes-roots .chip.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); color: var(--accent-hover); }
 .changes-body.side { display: grid; grid-template-columns: minmax(180px, 28%) 1fr; align-items: start; }
 .changes-body.side .file-list { position: sticky; top: 0; max-height: calc(var(--app-h, 100vh) - 200px); overflow-y: auto; border-right: 1px solid var(--line); border-bottom: 0; }
 .changes-files { min-width: 0; }

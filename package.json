@@ -37,6 +37,7 @@
     "test:diagnose": "node scripts/test-diagnose.mjs",
     "test:project-env": "node scripts/test-project-env.mjs",
     "test:worktrees": "node scripts/test-worktrees.mjs",
+    "test:thread-worktrees": "node scripts/test-thread-worktrees.mjs",
     "test:branch-picker": "node scripts/test-branch-picker.mjs",
     "test:mcp-reload": "node scripts/test-mcp-reload.mjs",
     "test:folder-picker": "node scripts/test-folder-picker.mjs"

@@ -70,11 +70,11 @@ const distDir = path.resolve(__dirname, '..', 'dist');
 const app = express();
 if (config.trustProxy) app.set('trust proxy', 'loopback, linklocal, uniquelocal');
 app.disable('x-powered-by');
-// Library uploads (base64 in JSON) may be bigger than everything else.
+// Library uploads (base64 in JSON) and the edit hook (a Write's whole file) may be bigger than everything else.
 const jsonSmall = express.json({ limit: '1mb' });
 const jsonBig = express.json({ limit: '40mb' });
 // The project hook (after every tool call of a thread) needs no body, which can be a large tool result.
-app.use((req, res, next) => (req.path === '/internal/cproject/hook' ? next() : req.method === 'POST' && /^\/api\/cprojects\/[^/]+\/library$/.test(req.path) ? jsonBig(req, res, next) : jsonSmall(req, res, next)));
+app.use((req, res, next) => (req.path === '/internal/cproject/hook' ? next() : req.method === 'POST' && (/^\/api\/cprojects\/[^/]+\/library$/.test(req.path) || req.path === '/internal/cproject/edit') ? jsonBig(req, res, next) : jsonSmall(req, res, next)));
 app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -994,7 +994,17 @@ app.post(
       });
       noFolder = !folders.length;
     } else if (!noFolder) {
-      folders = [{ path: resolveDir(cwd), worktree: !!worktree, branch: typeof req.body?.branch === 'string' && req.body.branch ? req.body.branch : undefined }];
+      // A terminal for a project thread may start in the thread's own folder (its home folder is in the data dir).
+      const parentDir = parentId && store.get(parentId)?.meta.cwd;
+      const same = (a, b) => {
+        try {
+          return fs.realpathSync(a) === fs.realpathSync(b);
+        } catch {
+          return false;
+        }
+      };
+      const dir = parentDir && typeof cwd === 'string' && path.isAbsolute(cwd) && same(cwd, parentDir) ? fs.realpathSync(cwd) : resolveDir(cwd);
+      folders = [{ path: dir, worktree: !!worktree, branch: typeof req.body?.branch === 'string' && req.body.branch ? req.body.branch : undefined }];
     }
     const label = name || (typeof prompt === 'string' && prompt.trim() ? prompt.trim().slice(0, 40) : 'chat');
     const ws = noFolder ? null : await prepareWorkspace(folders, label);
@@ -1323,13 +1333,38 @@ onSignedIn((name, from) => {
   }
 });
 
+/** The folders whose changes a chat shows: its own, then its other worktrees (other repos). */
+function workRoots(s) {
+  // A project thread in a home folder: only the worktrees it got (the home folder itself has no repo).
+  const out = s.meta.home ? [] : [{ path: s.meta.cwd, name: path.basename(s.meta.worktree?.repo || s.meta.project || s.meta.cwd), branch: s.meta.worktree?.branch }];
+  for (const w of worktreesOf(s.meta)) {
+    if (!w.path || w.path === s.meta.cwd || (w === s.meta.worktree && s.meta.worktreeRemoved) || !fs.existsSync(w.path)) continue;
+    out.push({ path: w.path, name: path.basename(w.repo || w.path), branch: w.branch });
+  }
+  return out.length ? out : [{ path: s.meta.cwd, name: 'home', home: true }];
+}
+
+/** ?root=<repo name> (from `roots`); none is the chat's own folder. A repo that is gone is an error, not another repo. */
+function pickRoot(roots, name) {
+  if (!name) return roots[0];
+  const r = roots.find((x) => x.name === String(name));
+  if (!r) throw new Error(`No worktree of ${String(name).slice(0, 80)} in this chat any more`);
+  return r;
+}
+
 app.get(
   '/api/sessions/:id/changes',
   wrap(async (req, res) => {
     const s = getSession(req);
-    const data = await getChanges(s.meta.cwd, { base: typeof req.query.base === 'string' ? req.query.base : undefined, ignoreWs: req.query.ws === '0' });
+    // A chat with worktrees in several repos (a project thread that changed other folders, an
+    // environment with several worktree folders): ?root=N picks one; `roots` lists them.
+    const roots = workRoots(s);
+    const root = pickRoot(roots, req.query.root);
+    const data = await getChanges(root.path, { base: typeof req.query.base === 'string' ? req.query.base : undefined, ignoreWs: req.query.ws === '0' });
     // Files Claude wrote in this chat, relative to the folder, for "Claude's edits only".
-    if (data.git) data.claude = writtenPaths(s);
+    if (data.git) data.claude = writtenPaths(s, root.path);
+    if (root.home) data.home = true; // a thread that hasn't changed any repo yet
+    if (roots.length > 1) data.roots = roots.map((r) => ({ name: r.name, branch: r.branch || null }));
     res.json(data);
   })
 );
@@ -1382,7 +1417,13 @@ app.get(
   '/api/files',
   wrap(async (req, res) => {
     const s = getSessionById(req.query.session);
-    res.json({ files: await searchFiles(s.meta.cwd, String(req.query.q || '')) });
+    const q = String(req.query.q || '');
+    if (!s.meta.home) return res.json({ files: await searchFiles(s.meta.cwd, q) });
+    // A project thread in a home folder: its worktrees, else the project's folders, as absolute paths.
+    const roots = [...worktreesOf(s.meta).map((w) => w.path), ...(store.projectDirs?.(s) || [])].filter((d, i, all) => d && fs.existsSync(d) && all.indexOf(d) === i && !all.slice(0, i).some((x) => d.startsWith(x + path.sep)));
+    const files = [];
+    for (const r of roots.slice(0, 6)) for (const f of await searchFiles(r, q).catch(() => [])) files.push(path.join(r, f));
+    res.json({ files: files.slice(0, 30) });
   })
 );
 
@@ -1390,7 +1431,8 @@ app.get(
   '/api/file',
   wrap(async (req, res) => {
     const s = getSessionById(req.query.session);
-    res.json(readFileSafe(s.meta.cwd, String(req.query.path || '')));
+    const root = pickRoot(workRoots(s), req.query.root);
+    res.json(readFileSafe(root.path, String(req.query.path || '')));
   })
 );
 

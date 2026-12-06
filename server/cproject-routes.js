@@ -31,6 +31,18 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
     res.json(out);
   });
 
+  // PreToolUse hook for edits: the first edit in a shared repo folder makes the thread a worktree there.
+  app.post('/internal/cproject/edit', async (req, res) => {
+    const s = store.get(req.headers['x-cw-session']);
+    let out = {};
+    try {
+      out = s ? await engine.editHook(s, req.body || {}) : {};
+    } catch (e) {
+      console.warn('edit hook:', e.message);
+    }
+    res.json(out);
+  });
+
   // PreToolUse hook for WebFetch in Limited projects (cprojects.js networkSettings).
   app.post('/internal/cproject/webfetch', (req, res) => {
     const s = store.get(req.headers['x-cw-session']);

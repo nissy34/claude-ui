@@ -96,7 +96,8 @@ try {
   const res = await fetch(base + "/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "pw" }) });
   cookie = res.headers.get("set-cookie").split(";")[0];
 
-  const brief = [call("post_message", { kind: "question", text: "The sign-in page needs your MFA. Open Browser in this thread and finish it." }), "@@sleep 300"].join("\n");
+  // Its first edit in the repo gets it a worktree there (the edit hook); the fake CLI redoes the write in it.
+  const brief = [`@@write ${repo}/README.md # app\n`, call("post_message", { kind: "question", text: "The sign-in page needs your MFA. Open Browser in this thread and finish it." }), "@@sleep 300"].join("\n");
   const { project } = await api("/api/cprojects", {
     method: "POST",
     body: { name: "Change requests", folders: [repo], prompt: `file the CR\n${call("start_thread", { title: "File the change request", brief, new: true })}\n${call("post_message", { text: "on it" })}` },
@@ -104,7 +105,8 @@ try {
   const t = await until(async () => (await api(`/api/cprojects/${project.id}`)).project.threads[0], 30_000, "thread");
 
   // Something for the Changes tab to show: an uncommitted edit in the thread's folder.
-  const cwd = (await api(`/api/cprojects/${project.id}`)).project.threads[0].cwd || repo;
+  const wtRoot = path.join(repo, ".claude", "worktrees");
+  const cwd = await until(async () => fs.existsSync(wtRoot) && fs.readdirSync(wtRoot).length && path.join(wtRoot, fs.readdirSync(wtRoot)[0]), 15_000, "the thread's worktree");
   fs.writeFileSync(path.join(cwd, "README.md"), "# app\n\nFiled the change request.\n");
   fs.writeFileSync(path.join(cwd, "cr.md"), "CR-1042: rotate the signing key\n");
 

@@ -13,6 +13,11 @@ function git(cwd, args, { maxBuffer = 20 << 20, env, timeout } = {}) {
   });
 }
 
+/** The top folder of the git repo `cwd` is in, or null. */
+export async function gitTop(cwd) {
+  return (await git(cwd, ['rev-parse', '--show-toplevel']).catch(() => '')).trim() || null;
+}
+
 export async function isGitRepo(cwd) {
   try {
     return (await git(cwd, ['rev-parse', '--is-inside-work-tree'])).trim() === 'true';
@@ -299,20 +304,25 @@ async function freshStart(top, base) {
  * checked-out commit (a child chat continues its parent's work); with `fresh` (New chat, project
  * threads) it fetches first and starts from the latest remote copy of `base` or the default branch.
  */
-export async function createWorktree(cwd, name, { base, at, fresh: wantFresh } = {}) {
+export async function createWorktree(cwd, name, { base, at, fresh: wantFresh, branch: wanted } = {}) {
   if (!(await isGitRepo(cwd))) throw new Error('Worktrees need a git repository');
   const top = (await git(cwd, ['rev-parse', '--show-toplevel'])).trim();
-  const id = `${slugify(name)}-${Date.now().toString(36)}`;
-  const dir = at && !fs.existsSync(at) ? at : path.join(top, '.claude', 'worktrees', id); // at: reuse a removed worktree's folder
-  const branch = `claude/${id}`;
+  if (wanted && (!SAFE_REF.test(wanted) || wanted.includes('..') || !wanted.includes('/'))) throw new Error('Bad branch name');
+  // `branch`: a set name (a project thread uses one name in every repo it changes), else claude/<slug>-<id>.
+  const id = wanted ? wanted.split('/').pop() : `${slugify(name)}-${Date.now().toString(36)}`;
+  let dir = at && !fs.existsSync(at) ? at : path.join(top, '.claude', 'worktrees', id); // at: reuse a removed worktree's folder
+  if (!at && fs.existsSync(dir)) dir = `${dir}-${Date.now().toString(36)}`;
+  const branch = wanted || `claude/${id}`;
   if (base?.startsWith('-')) throw new Error('Bad branch name');
-  const fresh = wantFresh && !at ? await freshStart(top, base) : await plainStart(top, base);
+  // A set branch that already exists here (the thread worked in this repo before): check it out again.
+  const existing = wanted && (await revParse(top, `refs/heads/${wanted}`));
+  const fresh = existing ? { start: wanted, from: wanted } : wantFresh && !at ? await freshStart(top, base) : await plainStart(top, base);
   const start = fresh.start;
-  const baseSha = await revParse(top, `${start}^{commit}`);
+  const baseSha = existing ? (await git(top, ['merge-base', wanted, (await remoteDefault(top, await mainRemote(top), false)) || 'HEAD']).catch(() => '')).trim() || existing : await revParse(top, `${start}^{commit}`);
   fs.mkdirSync(path.dirname(dir), { recursive: true });
   // --no-track: the new branch is Claude's own, not a copy that should push to the default branch.
-  const args = ['worktree', 'add', '--no-track', '-b', branch, dir];
-  if (baseSha) args.push(start);
+  const args = existing ? ['worktree', 'add', dir, wanted] : ['worktree', 'add', '--no-track', '-b', branch, dir];
+  if (!existing && baseSha) args.push(start);
   await git(top, args);
   // Keep worktrees out of the main checkout's status.
   try {

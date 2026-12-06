@@ -21,7 +21,8 @@
 // FAKE_CLAUDE_SCRIPT=<file.json>: [{ "match": "words", "run": ["@@say …", …] }] adds those directives
 // to any message containing the words, so demos can show plain messages.
 //                                    with no user message (saying [text], or nothing)
-// PostToolUse HTTP hooks from --settings run after each tool call, like the real CLI's
+// PreToolUse HTTP hooks run before @@write/@@writetool (a refused write is redone at the path the
+// refusal names, as Claude would). PostToolUse HTTP hooks from --settings run after each tool call, like the real CLI's
 // ($VAR headers from allowedEnvVars); additionalContext they return is logged as hookContext.
 // Directives inside a JSON argument are passed along verbatim, so a test can make one session
 // tell another what to do. With no directive it replies "ok: <first line of the prompt>".
@@ -90,10 +91,37 @@ for (const [name, cfg] of Object.entries(mcpCfg)) {
 }
 
 let hooks = [];
+let preHooks = []; // [{ matcher: RegExp, hook }]
 try {
   const st = JSON.parse(arg('--settings') || '{}');
   hooks = (st.hooks?.PostToolUse || []).flatMap((h) => h.hooks || []).filter((h) => h.type === 'http');
+  preHooks = (st.hooks?.PreToolUse || []).flatMap((h) => (h.hooks || []).filter((x) => x.type === 'http').map((x) => ({ matcher: new RegExp(`^(?:${h.matcher || '.*'})$`), hook: x })));
 } catch {}
+const hookHeaders = (h) => {
+  const allowed = new Set(h.allowedEnvVars || []);
+  const headers = { 'content-type': 'application/json' };
+  for (const [k, v] of Object.entries(h.headers || {})) headers[k] = String(v).replace(/\$([A-Z_][A-Z0-9_]*)/g, (m, n) => (allowed.has(n) ? process.env[n] || '' : ''));
+  return headers;
+};
+/** PreToolUse HTTP hooks (the edit hook): returns the deny reason, or null to go ahead. */
+async function preToolUse(toolName, input) {
+  for (const { matcher, hook } of preHooks) {
+    if (!matcher.test(toolName)) continue;
+    try {
+      const r = await fetch(hook.url, { method: 'POST', headers: hookHeaders(hook), body: JSON.stringify({ session_id: sessionId, hook_event_name: 'PreToolUse', tool_name: toolName, tool_input: input, cwd: process.cwd() }) });
+      const j = await r.json().catch(() => ({}));
+      if (j.hookSpecificOutput?.permissionDecision === 'deny') {
+        note({ hookDenied: toolName, reason: j.hookSpecificOutput.permissionDecisionReason });
+        return j.hookSpecificOutput.permissionDecisionReason || 'denied';
+      }
+    } catch (e) {
+      note({ hookError: e.message });
+    }
+  }
+  return null;
+}
+/** Where a refused edit says to redo it ("Make the change there instead: <path>."), as Claude would. */
+const redoPath = (reason) => reason?.match(/Make the change there instead: (\S+?)\. /)?.[1] || null;
 async function postToolUse(toolName, input, response) {
   for (const h of hooks) {
     const allowed = new Set(h.allowedEnvVars || []);
@@ -166,15 +194,25 @@ async function runTurn(text) {
       failed = rest || true;
     } else if (cmd === 'write') {
       const sp = rest.indexOf(' ');
-      const file = sp < 0 ? rest : rest.slice(0, sp);
+      let file = sp < 0 ? rest : rest.slice(0, sp);
+      const denied = await preToolUse('Write', { file_path: path.resolve(file) });
+      if (denied && !(file = redoPath(denied))) continue;
+      if (denied && (await preToolUse('Write', { file_path: file }))) continue;
       fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
       fs.writeFileSync(path.resolve(file), (sp < 0 ? '' : rest.slice(sp + 1)) + '\n');
       await postToolUse('Write', { file_path: file }, 'ok');
     } else if (cmd === 'writetool') {
       const sp = rest.indexOf(' ');
-      const file = path.resolve(sp < 0 ? rest : rest.slice(0, sp));
-      const useId = `toolu_${crypto.randomBytes(6).toString('hex')}`;
+      let file = path.resolve(sp < 0 ? rest : rest.slice(0, sp));
+      let useId = `toolu_${crypto.randomBytes(6).toString('hex')}`;
       out({ type: 'assistant', message: { id: `msg_${++msgN}`, role: 'assistant', content: [{ type: 'tool_use', id: useId, name: 'Write', input: { file_path: file, content: sp < 0 ? '' : rest.slice(sp + 1) } }] }, parent_tool_use_id: null, session_id: sessionId });
+      const denied = await preToolUse('Write', { file_path: file, content: sp < 0 ? '' : rest.slice(sp + 1) });
+      if (denied) {
+        out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: useId, content: denied, is_error: true }] }, parent_tool_use_id: null, session_id: sessionId, uuid: crypto.randomUUID() });
+        if (!(file = redoPath(denied)) || (await preToolUse('Write', { file_path: file }))) continue;
+        useId = `toolu_${crypto.randomBytes(6).toString('hex')}`;
+        out({ type: 'assistant', message: { id: `msg_${++msgN}`, role: 'assistant', content: [{ type: 'tool_use', id: useId, name: 'Write', input: { file_path: file, content: sp < 0 ? '' : rest.slice(sp + 1) } }] }, parent_tool_use_id: null, session_id: sessionId });
+      }
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, (sp < 0 ? '' : rest.slice(sp + 1)) + '\n');
       out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: useId, content: `File created successfully at: ${file}` }] }, parent_tool_use_id: null, session_id: sessionId, uuid: crypto.randomUUID() });
