@@ -221,6 +221,8 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
   const [comments, setComments] = useState([]);
   const [opts, setOptsState] = useState(loadOpts);
   const [base, setBase] = useState('HEAD');
+  // Which repo, when the chat has worktrees in several (data.roots): 0 is its own folder.
+  const [root, setRoot] = useState(0);
   const [q, setQ] = useState('');
   const [active, setActive] = useState(null);
   const listRef = useRef(null);
@@ -242,12 +244,29 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
     const qs = new URLSearchParams();
     if (base !== 'HEAD') qs.set('base', base);
     if (opts.ws) qs.set('ws', '0');
+    if (root) qs.set('root', String(root));
     api(`/api/sessions/${sessionId}/changes?${qs}`)
       .then(setData)
       .catch((e) => setData({ error: e.message }))
       .finally(() => setLoading(false));
   };
-  useEffect(load, [sessionId, refreshKey, base, opts.ws]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(load, [sessionId, refreshKey, base, opts.ws, root]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pickRoot = (i) => {
+    setRoot(i);
+    setBase('HEAD'); // each repo has its own branches
+    setOpen({});
+    setComments([]);
+  };
+  const roots = data?.roots || [];
+  const rootPick = roots.length > 1 && (
+    <div className="changes-roots" role="tablist" aria-label="Repository">
+      {roots.map((r, i) => (
+        <button key={i} role="tab" aria-selected={i === root} className={`chip ${i === root ? 'on' : ''}`} onClick={() => pickRoot(i)} title={r.branch ? `${r.name} on ${r.branch}` : r.name}>
+          {r.name}
+        </button>
+      ))}
+    </div>
+  );
 
   const files = useMemo(() => {
     if (!data?.files) return [];
@@ -260,6 +279,7 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
   if (data.error)
     return (
       <div className="panel-empty">
+        {rootPick}
         {data.error}
         {base !== 'HEAD' && (
           <div>
@@ -281,9 +301,11 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
   };
   const sideList = opts.list && wide && files.length > 1;
   const nMine = (data.claude || []).filter((p) => data.files.some((f) => f.path === p)).length;
+  const inRepo = roots.length > 1 ? ` in ${roots[root]?.name} (your worktree of that repo)` : '';
 
   return (
     <>
+      {rootPick}
       <div className="changes-summary">
         <select className="base-pick" value={base} onChange={(e) => setBase(e.target.value)} title="Compare with">
           <option value="HEAD">Uncommitted</option>
@@ -315,13 +337,13 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
       {prCard && <PrCard sessionId={sessionId} refreshKey={refreshKey} onPrompt={onPrompt} busy={busy} />}
       {onPrompt && base === 'HEAD' && (
         <div className="git-actions">
-          <Button size="sm" disabled={busy || !data.files.length} onClick={() => onPrompt('Commit the current changes with a clear commit message. Stage only the files that belong to this work.')}>
+          <Button size="sm" disabled={busy || !data.files.length} onClick={() => onPrompt(`Commit the current changes${inRepo} with a clear commit message. Stage only the files that belong to this work.`)}>
             Commit
           </Button>
-          <Button size="sm" disabled={busy || !data.files.length} onClick={() => onPrompt('Commit the current changes with a clear commit message, then push the branch.')}>
+          <Button size="sm" disabled={busy || !data.files.length} onClick={() => onPrompt(`Commit the current changes${inRepo} with a clear commit message, then push the branch.`)}>
             Commit and push
           </Button>
-          <Button variant="primary" size="sm" disabled={busy} onClick={() => onPrompt('Commit any uncommitted changes, push this branch, and open a pull request with a clear title and description. Use the gh CLI if it is available, and give me the PR link.')}>
+          <Button variant="primary" size="sm" disabled={busy} onClick={() => onPrompt(`Commit any uncommitted changes${inRepo}, push this branch, and open a pull request with a clear title and description. Use the gh CLI if it is available, and give me the PR link.`)}>
             Create PR
           </Button>
         </div>
@@ -363,7 +385,7 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
                     title="Open file"
                     onClick={(e) => {
                       e.stopPropagation();
-                      onOpenFile(f.path);
+                      onOpenFile(root ? `root:${root}:${f.path}` : f.path);
                     }}
                   >
                     ↗
@@ -379,14 +401,18 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
   );
 }
 
-function FileView({ sessionId, path, refreshKey }) {
+function FileView({ sessionId, path: tabPath, refreshKey }) {
   const [data, setData] = useState(null);
+  // "root:N:<path>": a file of the chat's Nth repo (see Changes).
+  const m = tabPath.match(/^root:(\d+):(.*)$/s);
+  const path = m ? m[2] : tabPath;
+  const root = m ? m[1] : '';
   useEffect(() => {
     setData(null);
-    api(`/api/file?session=${sessionId}&path=${encodeURIComponent(path)}`)
+    api(`/api/file?session=${sessionId}&path=${encodeURIComponent(path)}${root ? `&root=${root}` : ''}`)
       .then(setData)
       .catch((e) => setData({ error: e.message }));
-  }, [sessionId, path, refreshKey]);
+  }, [sessionId, path, root, refreshKey]);
   if (!data) return <div className="panel-empty">Loading…</div>;
   if (data.error) return <div className="panel-empty">{data.error}</div>;
   if (data.binary) return <div className="panel-empty">Binary file ({Math.round(data.size / 1024)} KB)</div>;
@@ -433,7 +459,7 @@ function PaneTabs({ tab, files, titles, tasks, liveTasks, onTab, onCloseFile, te
         </button>
       )}
       {files.map((f) => (
-        <button key={f} className={`panel-tab ${tab === f ? 'on' : ''}`} onClick={() => onTab(f)} title={f.replace(/^art:/, '')}>
+        <button key={f} className={`panel-tab ${tab === f ? 'on' : ''}`} onClick={() => onTab(f)} title={f.replace(/^art:|^root:\d+:/, '')}>
           {f.startsWith('art:') ? '◇ ' : ''}
           {titles[f] || f.split(/[\\/]/).pop()}
           {onCloseFile && (

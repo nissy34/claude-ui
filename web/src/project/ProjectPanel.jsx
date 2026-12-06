@@ -675,6 +675,8 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
           t.branch && (
             <div className="pjp-prbar none">
               <span className="mono">⎇ {t.branch}</span>
+              {/* Worktrees in more than one repo: name them (each gets its own PR row once it has one). */}
+              {t.repos?.length > 1 && <span className="muted small pjp-repos">in {t.repos.map((r) => r.name).join(', ')}</span>}
             </div>
           )
         )}

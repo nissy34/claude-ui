@@ -76,7 +76,12 @@ export function ThreadCard({ projectId, thread, onOpen, onError, compact, action
           </a>
         ))}
         {t.sideOf && <Pill>Side question</Pill>}
-        {!compact && t.branch && <span className="pill mono">⎇ {t.branch}</span>}
+        {!compact && t.branch && (
+          <span className="pill mono" title={t.repos?.length ? `Branch ${t.branch} in ${t.repos.map((r) => r.name).join(', ')}` : undefined}>
+            ⎇ {t.branch}
+            {t.repos?.length > 1 ? ` · ${t.repos.length} repos` : ''}
+          </span>
+        )}
         {t.reminder && <span className="muted small">⏰ {new Date(t.reminder.at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</span>}
         <span className="muted small">{timeAgo(t.lastActivity)}</span>
       </div>

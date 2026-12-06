@@ -60,7 +60,7 @@ const PROJECT_TOOLS = [
   },
   {
     name: 'project_create',
-    description: 'Create a Project. folders: folder names from list_folders (the first is where threads work, each in its own git worktree). Optionally send the first message to its coordinator.',
+    description: 'Create a Project. folders: folder names from list_folders (the first is the working folder of each thread, in its own git worktree; a thread also gets its own worktree in any other git folder the first time it edits it). Optionally send the first message to its coordinator.',
     inputSchema: {
       type: 'object',
       properties: {

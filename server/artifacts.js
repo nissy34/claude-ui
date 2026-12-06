@@ -106,10 +106,10 @@ export function publishArtifact(s, { path: p, content, format, title, descriptio
 }
 
 /** Files Claude wrote or edited in this chat, relative to its folder (those inside it only). */
-export function writtenPaths(s) {
+export function writtenPaths(s, root = s.meta.cwd) {
   const out = [];
   for (const abs of writtenFiles(s).keys()) {
-    const rel = path.relative(s.meta.cwd, abs);
+    const rel = path.relative(root, abs);
     if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) out.push(rel.split(path.sep).join('/'));
   }
   return out;

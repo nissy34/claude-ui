@@ -20,9 +20,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { config } from './config.js';
 import { gatewayMode, failoverEngaged, oauthTokenMode } from './gateway.js';
-import { changedFiles, createWorktree, isGitRepo, removeWorktree, worktreeMerged } from './git.js';
-import { ownsPr, prStatus } from './pr-status.js';
+import { changedFiles, createWorktree, gitTop, isGitRepo, removeWorktree, worktreeMerged } from './git.js';
+import { carriedShellDir, ownsPr, prStatus } from './pr-status.js';
 import { prOpts } from './pr-cache.js';
+import { worktreesOf } from './workspace.js';
+import { HOOK_MATCHER, classifyPath, realPath, touchedPaths } from './thread-worktrees.js';
 import { rawUrl } from './artifacts.js';
 import { cleanEnv, runSetup, sandboxSupport, setupSummary, SETUP_MAX, cleanNetwork, cleanDomain, domainAllowed, networkSettings } from './project-env.js';
 export { NETWORK_ACCESS, cleanDomain, domainAllowed, networkSettings } from './project-env.js';
@@ -74,7 +76,7 @@ export const DEFAULT_SETTINGS = {
   name: 'Untitled project',
   goal: '',
   instructions: '',
-  folders: [], // [{ path }] the first is where threads work (a worktree per thread when it is a git repo)
+  folders: [], // [{ path }] the first is a thread's working folder (a worktree per thread when it is a git repo); other git folders get one the first time a thread edits them
   env: {}, // variables for every thread's processes
   setupScript: '', // runs in each new thread's folder before Claude starts there
   // What threads can reach on the network. full: anything, no prompts. limited: only allowedDomains
@@ -290,7 +292,14 @@ export function reduce(st, ev) {
       }
       break;
     case 'worktree.created':
-      if (t) t.branch = ev.body.branch;
+      if (!t) break;
+      // The working folder's worktree names the thread's branch; another repo's (body.extra) uses the
+      // same name, and is listed in t.repos so the UI can show every repo the thread changes.
+      if (!ev.body.extra || !t.branch) t.branch = ev.body.branch;
+      if (ev.body.extra) t.repos = [...(t.repos || []).filter((r) => r.path !== ev.body.path), { name: ev.body.repo, branch: ev.body.branch, path: ev.body.path }];
+      break;
+    case 'worktree.removed':
+      if (t?.repos) t.repos = t.repos.filter((r) => r.path !== ev.body.path);
       break;
     case 'thread.reopened':
       if (t) t.resolved = false;
@@ -967,9 +976,14 @@ export class Project {
   async refreshFiles(sid) {
     const s = this.session(sid);
     const t = this.state.threads[sid];
-    if (!s?.meta.worktree || s.meta.worktreeRemoved || !t) return;
-    const files = await changedFiles(s.meta.worktree).catch(() => null);
+    if (!s || !t) return;
+    const main = s.meta.worktree && !s.meta.worktreeRemoved ? s.meta.worktree : null;
+    const extras = this.engine.liveWorktrees(s).filter((w) => w !== main);
+    if (!main && !extras.length) return;
+    const files = main ? await changedFiles(main).catch(() => null) : [];
     if (!files) return;
+    // Files in its other repos' worktrees, as <repo>/<path>.
+    for (const w of extras) for (const f of await changedFiles(w).catch(() => [])) files.push(`${path.basename(w.repo || w.path)}/${f}`);
     if (JSON.stringify(files) === JSON.stringify(t.changedFiles || [])) return;
     this.append({ type: 'files.changed', thread: sid, body: { files } });
   }
@@ -1691,6 +1705,8 @@ export class Project {
       lastPost: t.lastPost,
       branch: t.branch,
       cwd: t.cwd,
+      // Every repo it changes, when more than its working folder's: [{ name, branch }].
+      repos: this.engine.threadRepos(t, s),
       pr: t.pr,
       prs: threadPrs(t),
       cost: t.cost,
@@ -1873,10 +1889,12 @@ export class Project {
     const m = s.meta;
     const isCoord = m.id === this.state.coordinator;
     const t = this.state.threads[m.id];
-    const role = isCoord ? coordinatorPrompt(this.settings) : threadPrompt({ ...this.settings, viewDataUrl: this.viewDataUrl() }, { title: t?.title || m.name, branch: t?.branch || m.worktree?.branch, libraryDir: path.join(this.libraryDir, slug(t?.title || m.name)) });
+    const role = isCoord ? coordinatorPrompt(this.settings) : threadPrompt({ ...this.settings, viewDataUrl: this.viewDataUrl() }, { title: t?.title || m.name, branch: t?.branch || m.worktree?.branch, cwd: m.worktree && !m.worktreeRemoved ? m.cwd : null, worktrees: this.engine.liveWorktrees(s).filter((w) => w.path !== m.cwd).map((w) => ({ repo: path.basename(w.repo || w.path), path: w.path })), libraryDir: path.join(this.libraryDir, slug(t?.title || m.name)) });
     const prompt = [role, setupBlock(this.settings, m, isCoord), instructionsBlock(this.settings), memoryBlock(this.memory.index())].filter(Boolean).join('\n\n');
     const addDirs = [this.libraryDir];
     for (const f of this.settings.folders.slice(isCoord ? 0 : 1)) if (f.path && f.path !== m.cwd && fs.existsSync(f.path)) addDirs.push(f.path);
+    // Worktrees it got in other repos (inside those folders, but named so they're working folders on their own too).
+    if (!isCoord) for (const w of this.engine.liveWorktrees(s)) if (w.path !== m.cwd && !addDirs.includes(w.path)) addDirs.push(w.path);
     const cfg = { prompt, addDirs, role: isCoord ? 'coordinator' : 'thread' };
     if (isCoord) {
       // The coordinator directs work and does none itself: no built-in tools at all (no files,
@@ -1901,6 +1919,18 @@ export class Project {
       if (config.internalUrl && process.env.CW_PROJECT_HOOKS !== '0') {
         settings.hooks = {
           ...(net.hooks || {}),
+          // Edits in the project's other repos: the first one gets the thread its own worktree there.
+          ...(this.settings.policy.worktrees
+            ? {
+                PreToolUse: [
+                  ...(net.hooks?.PreToolUse || []),
+                  {
+                    matcher: HOOK_MATCHER,
+                    hooks: [{ type: 'http', url: `${config.internalUrl}/internal/cproject/edit`, headers: { 'x-cw-token': '$CW_INTERNAL_TOKEN', 'x-cw-session': '$CW_SESSION_ID' }, allowedEnvVars: ['CW_INTERNAL_TOKEN', 'CW_SESSION_ID'], timeout: 90 }],
+                  },
+                ],
+              }
+            : {}),
           PostToolUse: [
             {
               matcher: '*',
@@ -1970,7 +2000,9 @@ export class ProjectEngine {
       return true;
     };
     // A thread's other folders (it can edit them too): their repos' PRs count as the thread's.
-    store.projectDirs = (s) => (this.projectOf(s)?.settings.folders || []).map((f) => f.path).filter((d) => d && d !== s.meta.cwd && fs.existsSync(d));
+    store.projectDirs = (s) => [...this.liveWorktrees(s).map((w) => w.path), ...(this.projectOf(s)?.settings.folders || []).map((f) => f.path)].filter((d) => d && d !== s.meta.cwd && fs.existsSync(d));
+    // The branch PRs of a thread's worktrees in other repos (its working folder's branch is looked up anyway).
+    store.projectRefs = (s) => (this.projectOf(s)?.state.threads[s.id] ? this.liveWorktrees(s).filter((w) => w.path !== s.meta.cwd).map((w) => `branch:${w.branch} @dir:${w.path}`) : []);
     store.onAlwaysAllow = (s, perm) => this.alwaysAllowHost(s, perm);
     // Recover after a restart: confirm or re-queue wakes that were in flight, flag turns cut off.
     // (After the session runner's processes are picked up, so turns still running count as running.)
@@ -2336,21 +2368,141 @@ export class ProjectEngine {
     }
   }
 
-  /** A resolved thread whose branch is merged gives back its worktree (only when clean). */
+  /**
+   * A resolved thread whose work is merged gives back its worktrees (only clean ones): the working
+   * folder's and those it got in other repos. Each goes when all the thread's PRs are merged or
+   * closed, or when that worktree has no commits that aren't in its repo's checked-out branch.
+   */
   async cleanupWorktree(p, sid) {
     const t = p.state.threads[sid];
     const s = this.store.get(sid);
-    if (!t?.resolved || !s?.meta.worktree || s.meta.worktreeRemoved || s.isBusy()) return;
-    if (!(threadPrs(t).length && threadPrs(t).every((x) => x.state === 'MERGED' || x.state === 'CLOSED')) && !(await worktreeMerged(s.meta.worktree))) return;
+    if (!t?.resolved || !s || s.isBusy()) return;
+    const main = s.meta.worktree && !s.meta.worktreeRemoved ? s.meta.worktree : null;
+    const extras = (s.meta.worktrees || []).filter((w) => w.path !== s.meta.worktree?.path);
+    if (!main && !extras.length) return;
+    const prsDone = threadPrs(t).length > 0 && threadPrs(t).every((x) => x.state === 'MERGED' || x.state === 'CLOSED');
+    const ready = async (wt) => prsDone || (await worktreeMerged(wt));
+    const goMain = main && (await ready(main));
+    const goExtras = [];
+    for (const wt of extras) if (!fs.existsSync(wt.path) || (await ready(wt))) goExtras.push(wt);
+    if (!goMain && !goExtras.length) return;
     await s.stopAndWait?.();
-    const r = await removeWorktree(s.meta.worktree).catch((e) => ({ removed: false, kept: e.message }));
-    if (r.removed) {
-      s.meta.worktreeRemoved = true;
-      // Never the main checkout: until it is reopened (and gets a fresh worktree) it sits in the library.
-      s.meta.cwd = p.libraryDir;
-      this.store.save();
-      p.append({ type: 'notice', thread: sid, body: { text: `Removed the worktree of "${t.title}" (its branch is merged).` } });
+    const removed = [];
+    for (const wt of goExtras) {
+      const r = await removeWorktree(wt).catch((e) => ({ removed: false, kept: e.message }));
+      if (!r.removed) continue;
+      s.meta.worktrees = (s.meta.worktrees || []).filter((w) => w.path !== wt.path);
+      removed.push(path.basename(wt.repo || wt.path));
+      p.append({ type: 'worktree.removed', thread: sid, body: { path: wt.path, repo: path.basename(wt.repo || '') } });
     }
+    if (goMain) {
+      const r = await removeWorktree(main).catch((e) => ({ removed: false, kept: e.message }));
+      if (r.removed) {
+        s.meta.worktreeRemoved = true;
+        // Never the main checkout: until it is reopened (and gets a fresh worktree) it sits in the library.
+        s.meta.cwd = p.libraryDir;
+        removed.unshift(path.basename(main.repo || main.path));
+      }
+    }
+    this.store.save();
+    if (removed.length) p.append({ type: 'notice', thread: sid, body: { text: removed.length > 1 ? `Removed the worktrees of "${t.title}" in ${removed.join(', ')} (its work is merged).` : `Removed the worktree of "${t.title}" (its branch is merged).` } });
+  }
+
+  // ------------------------------------------------------------------ worktrees in other repos
+  /** The project's folders with their git top folder (null for a plain folder or one that's gone). */
+  async folderTops(p) {
+    const key = JSON.stringify(p.settings.folders.map((f) => f.path));
+    if (p.topsCache?.key === key && Date.now() - p.topsCache.at < 60_000) return p.topsCache.list;
+    const list = [];
+    for (const f of p.settings.folders) {
+      let top = null;
+      if (f.path && fs.existsSync(f.path) && (await isGitRepo(f.path))) top = await gitTop(f.path);
+      list.push({ path: f.path, top });
+    }
+    p.topsCache = { key, at: Date.now(), list };
+    return list;
+  }
+
+  /** The thread's live worktrees: its working folder's first, then the ones it got in other repos. */
+  liveWorktrees(s) {
+    return worktreesOf(s.meta).filter((w) => w.path && !(w === s.meta.worktree && s.meta.worktreeRemoved) && fs.existsSync(w.path));
+  }
+
+  /** The repos a thread works in, for the UI, when it has a worktree in more than its working folder's. */
+  threadRepos(t, s) {
+    if (!t.repos?.length) return null;
+    const main = s?.meta.worktree?.repo || this.projects.get(s?.meta.cproject)?.settings.folders[0]?.path || t.cwd;
+    return [...(main ? [{ name: path.basename(main), branch: t.branch, main: true }] : []), ...t.repos.map((r) => ({ name: r.name, branch: r.branch }))];
+  }
+
+  /**
+   * The thread's own worktree in the repo at `top`, made on first use: same branch name as its other
+   * worktrees, started from the latest default branch (or the branch's own commits if it exists).
+   * Returns { wt, created }. Concurrent calls for one repo share the work.
+   */
+  async ensureWorktree(p, s, top) {
+    const same = (w) => w.repo && realPath(w.repo) === realPath(top);
+    const have = this.liveWorktrees(s).find(same);
+    if (have) return { wt: have, created: false };
+    const key = `${s.id}\n${realPath(top)}`;
+    const pending = (this.wtPending ||= new Map());
+    if (pending.has(key)) return pending.get(key);
+    const run = (async () => {
+      const t = p.state.threads[s.id];
+      const branch = t?.branch || s.meta.worktree?.branch || null;
+      const wt = await createWorktree(top, t?.title || s.meta.name, { fresh: true, ...(branch ? { branch } : {}) });
+      s.meta.worktrees = [...(s.meta.worktrees || []).filter((w) => !same(w)), wt];
+      this.store.save();
+      p.append({ type: 'worktree.created', thread: s.id, body: { branch: wt.branch, path: wt.path, repo: path.basename(top), extra: true } });
+      return { wt, created: true };
+    })().finally(() => pending.delete(key));
+    pending.set(key, run);
+    return run;
+  }
+
+  /**
+   * PreToolUse hook of a thread for edits (Edit/Write/NotebookEdit, and Bash commands that write):
+   * an edit in one of the project's shared git folders gets the thread its own worktree there and is
+   * refused with the new path, so the thread redoes it in its worktree. An edit in another session's
+   * worktree is refused. Anything else: no opinion (the normal permission rules apply).
+   */
+  async editHook(s, input) {
+    const p = this.projectOf(s);
+    const t = p?.state.threads[s.id];
+    if (!t || t.sideOf || !p.settings.policy.worktrees) return {};
+    // The shell's folder: the CLI's own when it says one other than the start folder, else the cd
+    // carried over from earlier commands (relative ones are taken from the start folder).
+    if (input.tool_name === 'Bash' && (!input.cwd || input.cwd === s.meta.cwd)) {
+      const sh = carriedShellDir(s.events);
+      if (sh) input = { ...input, cwd: path.resolve(s.meta.cwd, sh) };
+    }
+    const paths = touchedPaths(input || {});
+    if (!paths.length) return {};
+    const folders = await this.folderTops(p);
+    const mine = this.liveWorktrees(s).map((w) => w.path);
+    let shared = null;
+    let foreign = null;
+    for (const x of paths) {
+      const c = classifyPath(x, { folders, mine });
+      if (c.kind === 'foreign') foreign ||= c;
+      else if (c.kind === 'shared') shared ||= c;
+    }
+    const deny = (why) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } });
+    const bash = input.tool_name === 'Bash';
+    if (foreign) return deny(`Not run: ${foreign.path} is another session's worktree. Don't change it; work in your own: ${mine.join(', ') || s.meta.cwd}.`);
+    if (!shared) return {};
+    const name = path.basename(shared.top);
+    let r;
+    try {
+      r = await this.ensureWorktree(p, s, shared.top);
+    } catch (e) {
+      return deny(`Not run: ${shared.folder} is the project's shared checkout of ${name}, which threads only read, and making your own worktree there failed: ${clipText(e.message, 300)}. Don't edit the shared checkout; tell the user with post_message(kind "blocker").`);
+    }
+    const { wt, created } = r;
+    const head = created ? `You now have your own worktree of ${name} at ${wt.path}, on branch ${wt.branch}${wt.from ? ` (from ${wt.from})` : ''}.` : `Your worktree of ${name} is ${wt.path} (branch ${wt.branch}).`;
+    const where = bash ? `Run the command there instead (cd ${wt.path}).` : `Make the change there instead: ${path.join(wt.path, shared.rel)}. Read that file first: it is a fresh copy, so it can differ from the shared checkout.`;
+    if (created) s.record({ k: 'notice', text: `Made a worktree of ${name} for this thread (${wt.branch})` });
+    return deny(`Not run: ${shared.folder} is the project's shared checkout of ${name}, which threads only read. ${head} ${where} Read, build, commit, push and open the pull request for ${name} from that worktree too.`);
   }
 
   /** A fresh worktree for a reopened thread whose old one was cleaned up. */

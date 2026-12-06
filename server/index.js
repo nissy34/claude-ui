@@ -70,11 +70,11 @@ const distDir = path.resolve(__dirname, '..', 'dist');
 const app = express();
 if (config.trustProxy) app.set('trust proxy', 'loopback, linklocal, uniquelocal');
 app.disable('x-powered-by');
-// Library uploads (base64 in JSON) may be bigger than everything else.
+// Library uploads (base64 in JSON) and the edit hook (a Write's whole file) may be bigger than everything else.
 const jsonSmall = express.json({ limit: '1mb' });
 const jsonBig = express.json({ limit: '40mb' });
 // The project hook (after every tool call of a thread) needs no body, which can be a large tool result.
-app.use((req, res, next) => (req.path === '/internal/cproject/hook' ? next() : req.method === 'POST' && /^\/api\/cprojects\/[^/]+\/library$/.test(req.path) ? jsonBig(req, res, next) : jsonSmall(req, res, next)));
+app.use((req, res, next) => (req.path === '/internal/cproject/hook' ? next() : req.method === 'POST' && (/^\/api\/cprojects\/[^/]+\/library$/.test(req.path) || req.path === '/internal/cproject/edit') ? jsonBig(req, res, next) : jsonSmall(req, res, next)));
 app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -1233,13 +1233,28 @@ onSignedIn((name, from) => {
   }
 });
 
+/** The folders whose changes a chat shows: its own, then its other worktrees (other repos). */
+function workRoots(s) {
+  const out = [{ path: s.meta.cwd, name: path.basename(s.meta.worktree?.repo || s.meta.project || s.meta.cwd), branch: s.meta.worktree?.branch }];
+  for (const w of worktreesOf(s.meta)) {
+    if (!w.path || w.path === s.meta.cwd || (w === s.meta.worktree && s.meta.worktreeRemoved) || !fs.existsSync(w.path)) continue;
+    out.push({ path: w.path, name: path.basename(w.repo || w.path), branch: w.branch });
+  }
+  return out;
+}
+
 app.get(
   '/api/sessions/:id/changes',
   wrap(async (req, res) => {
     const s = getSession(req);
-    const data = await getChanges(s.meta.cwd, { base: typeof req.query.base === 'string' ? req.query.base : undefined, ignoreWs: req.query.ws === '0' });
+    // A chat with worktrees in several repos (a project thread that changed other folders, an
+    // environment with several worktree folders): ?root=N picks one; `roots` lists them.
+    const roots = workRoots(s);
+    const root = roots[Math.max(0, Math.min(roots.length - 1, parseInt(req.query.root, 10) || 0))];
+    const data = await getChanges(root.path, { base: typeof req.query.base === 'string' ? req.query.base : undefined, ignoreWs: req.query.ws === '0' });
     // Files Claude wrote in this chat, relative to the folder, for "Claude's edits only".
-    if (data.git) data.claude = writtenPaths(s);
+    if (data.git) data.claude = writtenPaths(s, root.path);
+    if (roots.length > 1) data.roots = roots.map((r) => ({ name: r.name, branch: r.branch || null }));
     res.json(data);
   })
 );
@@ -1300,7 +1315,9 @@ app.get(
   '/api/file',
   wrap(async (req, res) => {
     const s = getSessionById(req.query.session);
-    res.json(readFileSafe(s.meta.cwd, String(req.query.path || '')));
+    const roots = workRoots(s);
+    const root = roots[Math.max(0, Math.min(roots.length - 1, parseInt(req.query.root, 10) || 0))];
+    res.json(readFileSafe(root.path, String(req.query.path || '')));
   })
 );
 
