@@ -498,6 +498,14 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
           setTasks(m.tasks || []);
           setNextPrompt(m.nextPrompt || null);
           setDeltas({});
+          // Artifacts published while this chat wasn't open (e.g. a thread working while you were on
+          // the project page): open them now, as they would have opened live.
+          // (The panel keeps 6 tabs; only what was opened counts as shown.)
+          const unseen = (m.meta?.published || []).filter((x) => x.seen === false).slice(-6);
+          if (unseen.length) {
+            setTimeout(() => unseen.forEach((x) => ctxRef.current?.openArtifact(x.path, x.title)), 200);
+            api(`/api/sessions/${session.id}/artifacts/seen`, { method: 'POST', body: { paths: unseen.map((x) => x.path) } }).catch(() => {});
+          }
           setConn('open');
           setLoaded(true);
           retry = 500;
@@ -529,7 +537,11 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
             const file = pending?.path || pending || publishedPath(e.text);
             const title = pending?.title || publishedTitle(e.text);
             pendingArtifacts.current.delete(e.toolUseId);
-            if (!e.isError && file) setTimeout(() => ctxRef.current?.openArtifact(file, title), 200);
+            if (!e.isError && file) {
+              setTimeout(() => ctxRef.current?.openArtifact(file, title), 200);
+              // Shown here, so it doesn't open again next time (or on the project page).
+              if (pending === null) api(`/api/sessions/${session.id}/artifacts/seen`, { method: 'POST', body: { path: file } }).catch(() => {});
+            }
           }
           if (e.k === 'block' || e.k === 'result') {
             setDeltas((d) => {

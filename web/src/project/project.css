@@ -492,3 +492,8 @@ a.pjp-ctx-del { text-decoration: none; }
 /* The / command menu in the project chat box and a thread's composer (web/src/chat/SlashMenu.jsx). */
 .pj-composer-box, .pjp-composer { position: relative; }
 .cmd-tip .cmd-tip-note { margin-top: var(--sp-1); color: var(--muted); }
+
+/* A page a thread published (artifact.published): a card in the thread feed and the project chat. */
+.pj-published { width: 100%; max-width: 520px; margin: var(--sp-1) 0; }
+.pj-published.on { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.pj-activity-art { border-left: 0; padding-left: 0; }

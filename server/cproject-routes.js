@@ -2,7 +2,7 @@
 // route the built-in project MCP server calls.
 import fs from 'node:fs';
 import path from 'node:path';
-import { PROJECT_FROM } from './cprojects.js';
+import { PROJECT_FROM, publishedCards } from './cprojects.js';
 import { collapseMemoryEvents } from './cproject-memory.js';
 import { envWebfetchHook } from './environments.js';
 import { libraryUrl } from './artifacts.js';
@@ -187,10 +187,13 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
     wrap(async (req, res) => {
       const p = project(req);
       const tid = thread(p, req);
-      const types = new Set(['thread.started', 'user.message', 'thread.post', 'checklist.updated', 'decision.requested', 'session.message', 'reminder.set', 'reminder.due', 'thread.resolved', 'thread.reopened', 'pr.updated', 'notice']);
+      const types = new Set(['thread.started', 'user.message', 'thread.post', 'checklist.updated', 'decision.requested', 'session.message', 'reminder.set', 'reminder.due', 'thread.resolved', 'thread.reopened', 'pr.updated', 'notice', 'artifact.published']);
       const feed = [];
+      // Published while nobody was looking: the page opens it when the thread is opened.
+      const unseen = new Set((store.get(tid)?.meta.published || []).filter((x) => x.seen === false).map((x) => x.path));
       for (const e of p.events) {
-        if (types.has(e.type) && (e.thread === tid || (e.type === 'session.message' && e.from?.id === tid))) feed.push(e);
+        if (e.type === 'artifact.published') e.thread === tid && feed.push(e);
+        else if (types.has(e.type) && (e.thread === tid || (e.type === 'session.message' && e.from?.id === tid))) feed.push(e);
         // What passed between threads shows as activity rows: notes it shared, notes handed to it, signals about it.
         else if (e.type === 'note.shared' && e.thread === tid && e.body.kind !== 'decision') feed.push(e);
         else if (e.type === 'signal' && (e.thread === tid || (e.body.threads || []).includes(tid))) feed.push(e);
@@ -200,7 +203,7 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
           if (notes.length) feed.push({ ...e, body: { ...e.body, notes } });
         }
       }
-      res.json({ feed: collapseMemoryEvents(feed), permissions: threadPermissions(tid) });
+      res.json({ feed: publishedCards(collapseMemoryEvents(feed), unseen), permissions: threadPermissions(tid) });
     })
   );
 

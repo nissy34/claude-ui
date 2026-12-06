@@ -1,8 +1,9 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ChatCtx } from '../chat/ctx.js';
 import { api, timeAgo } from '../api.js';
 import { askWhy } from '../chat/askWhy.js';
 import { Button, IconButton, Input, Menu, Modal, ModalBody, ModalFoot, ModalHead, Pill, Segmented, Spinner, Textarea, useDismiss } from '../ui/index.jsx';
-import { DecisionCard, Md, MemoryUpdate, StatusPill, SuggestionCard, ThreadCard } from './ProjectCards.jsx';
+import { DecisionCard, Md, MemoryUpdate, PublishedCard, publishedDoc, StatusPill, SuggestionCard, ThreadCard } from './ProjectCards.jsx';
 import { confirmDialog, promptDialog } from '../ui/dialogs.jsx';
 import { useResizable } from '../ui/resizable.jsx';
 import { ProjectSettingsModal } from './ProjectSettings.jsx';
@@ -44,6 +45,8 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
   const openDoc = (item) => {
     side.close();
     docs.open(item);
+    // On a phone the side panel belongs to the panel view: from the project chat, switch to it.
+    setMobileView('panel');
   };
   const [mobileView, setMobileView] = useState(initialThread ? 'panel' : ['context', 'threads', 'view'].includes(initialTab) ? 'panel' : 'chat');
   const [settings, setSettings] = useState(initialTab === 'settings' ? 'general' : null);
@@ -129,7 +132,7 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
             </IconButton>
           </div>
           <Banners project={project} reload={reload} onError={onError} onCreate={onCreate} />
-          <ProjectChat project={project} reload={reload} openThread={openThread} onSelect={onSelect} onError={onError} onFullUsage={() => setSettings('usage')} onModels={() => setSettings('general')} />
+          <ProjectChat project={project} reload={reload} openThread={openThread} onSelect={onSelect} onError={onError} onFullUsage={() => setSettings('usage')} onModels={() => setSettings('general')} openDoc={openDoc} shownDoc={docs.isOpen ? docs.tab : null} />
         </div>
       )}
       {showPanel && (
@@ -209,7 +212,7 @@ function Banners({ project, reload, onError, onCreate }) {
 }
 
 // ---------------------------------------------------------------- project chat
-function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsage, onModels }) {
+function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsage, onModels, openDoc, shownDoc }) {
   const listRef = useRef(null);
   const stick = useRef(true);
   const [text, setText] = useState(() => {
@@ -341,7 +344,7 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
             </div>
           )}
           {items.map((e) => (
-            <FeedItem key={e.id} e={e} project={project} threads={threads} decisions={decisions} onSelect={openThread} onError={onError} />
+            <FeedItem key={e.id} e={e} project={project} threads={threads} decisions={decisions} onSelect={openThread} onError={onError} openDoc={openDoc} shownDoc={shownDoc} />
           ))}
           {(project.coordinatorBusy || project.coordinator?.queued > 0) && (
             <div className="pj-typing">
@@ -518,9 +521,17 @@ function AboutLabel({ ids, threads, onSelect }) {
   );
 }
 
-function FeedItem({ e, project, threads, decisions, onSelect, onError }) {
+function FeedItem({ e, project, threads, decisions, onSelect, onError, openDoc, shownDoc }) {
   const b = e.body || {};
   switch (e.type) {
+    case 'artifact.published':
+      // A page a thread (or Claude here) published: opens in the project's side panel.
+      return (
+        <div className={`pj-activity pj-activity-art`}>
+          <AboutLabel ids={e.thread ? [e.thread] : []} threads={threads} onSelect={onSelect} />
+          <PublishedCard body={b} by={e.thread ? null : 'Claude'} shown={shownDoc === publishedDoc(b).key} onOpen={openDoc} />
+        </div>
+      );
     case 'user.message': {
       return (
         <div className="msg user">
@@ -903,6 +914,7 @@ export { Pill };
 // ---------------------------------------------------------------- a thread's Conversation (posts, not tool calls)
 export function ThreadConversation({ session, onSelect, onError }) {
   const [project] = useProject(session.cproject, onError);
+  const { openArtifact } = useContext(ChatCtx);
   const [feed, setFeed] = useState(null);
   const ref = useRef(null);
   useEffect(() => {
@@ -968,6 +980,7 @@ export function ThreadConversation({ session, onSelect, onError }) {
           if (e.type === 'decision.requested') return <DecisionCard key={e.id} projectId={project.id} decision={decisions[b.id]} threadTitle={t?.title} onError={onError} />;
           if (e.type === 'pr.updated') return <div key={e.id} className="pj-notice">{b.summary}</div>;
           if (e.type === 'memory.changed') return <MemoryUpdate key={e.id} body={b} ts={e.ts} />;
+          if (e.type === 'artifact.published') return <PublishedCard key={e.id} body={b} onOpen={(d) => openArtifact(d.path, d.title)} />;
           if (e.type === 'reminder.set') return <div key={e.id} className="pj-notice">⏰ Snoozed until {new Date(b.at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}{b.note ? `: ${b.note}` : ''}</div>;
           if (e.type === 'reminder.due') return <div key={e.id} className="pj-notice">⏰ Reminder due</div>;
           if (e.type === 'thread.resolved') return <div key={e.id} className="pj-notice">✓ Resolved{b.auto ? ` (${b.auto})` : ''}</div>;
