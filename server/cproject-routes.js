@@ -5,6 +5,7 @@ import path from 'node:path';
 import { PROJECT_FROM } from './cprojects.js';
 import { collapseMemoryEvents } from './cproject-memory.js';
 import { envWebfetchHook } from './environments.js';
+import { libraryUrl } from './artifacts.js';
 
 export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
   // ---- internal: tool calls from the project MCP server (x-cw-session names the caller) ----
@@ -378,7 +379,7 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
       };
       walk(root, 0);
       out.sort((a, b) => b.modified - a.modified);
-      res.json({ root, files: out });
+      res.json({ root, files: out.map((f) => ({ ...f, url: libraryUrl(p.id, f.path) })) });
     })
   );
   app.get(
