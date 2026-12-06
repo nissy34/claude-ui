@@ -32,14 +32,6 @@ function AddIcon() {
 }
 const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
-export function QuoteMark() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden>
-      <path d="M3 9.5C3 6.5 4.6 4.4 7 3.6l.5 1C6 5.3 5.2 6.4 5.1 7.6c.2 0 .4-.1.6-.1 1.2 0 2.1.9 2.1 2.1S6.8 11.8 5.5 11.8C4 11.8 3 10.8 3 9.5zm6 0c0-3 1.6-5.1 4-5.9l.5 1c-1.5.7-2.3 1.8-2.4 3 .2 0 .4-.1.6-.1 1.2 0 2.1.9 2.1 2.1s-1 2.2-2.3 2.2C10 11.8 9 10.8 9 9.5z" />
-    </svg>
-  );
-}
-
 // The passage waiting in the message box, shown as a card like an attachment: the note if there is one,
 // else the passage. Hovering it shows both.
 export function QuoteCard({ quote, onRemove }) {
@@ -171,9 +163,9 @@ export default function QuoteReply({ listRef, onSend, onQuote, disabled, quotabl
     const onKey = (e) => {
       if (e.key === 'Escape') return close();
       const t = e.target;
-      if (t.closest?.('textarea, input, [contenteditable="true"]')) return;
-      // Enter with nothing typed adds the passage to the message box.
-      if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (t.closest?.('textarea, input, select, [contenteditable="true"]')) return;
+      // Enter with nothing typed (and no button or link focused) adds the passage to the message box.
+      if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !t.closest?.('button, a')) {
         e.preventDefault();
         return addRef.current?.();
       }
