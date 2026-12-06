@@ -83,7 +83,7 @@ function FolderPicker({ folders, onChange, projects, onReloadProjects }) {
     <div className="pj-folders">
       {folders.map((f, i) => (
         <div key={i} className="pj-folder-row">
-          <span className="pj-folder-ico" title={i === 0 ? 'Threads work here' : undefined}>
+          <span className="pj-folder-ico" title={isGit(f.path) ? 'Git repository' : 'Folder'}>
             {isGit(f.path) ? <GitIcon /> : <FolderIcon />}
           </span>
           <Input mono value={f.path} placeholder="Choose a folder, or type a name in your folders root or a full path" aria-label={`Folder ${i + 1}`} onChange={(e) => onChange(folders.map((x, j) => (j === i ? { path: e.target.value } : x)))} />
