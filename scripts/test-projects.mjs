@@ -394,7 +394,7 @@ async function decisionsFromChat() {
     const t = x.threads.find((t) => t.id === T.id);
     return t && !t.needsYou && t.status !== 'waiting' && x;
   }, 10_000, 'thread no longer waits');
-  check(true, 'with the card closed, the thread no longer needs you');
+  check(!!d, 'with the card closed, the thread no longer needs you');
   const ud = await until(async () => {
     const m = await api(`/api/cprojects/${r.id}/memory/user-decisions`, { allowError: true });
     return m.content?.includes('Which colour for the logo?') && m;
@@ -408,6 +408,10 @@ async function decisionsFromChat() {
   await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: 'Red font is fine' } });
   const said2 = await until(async () => (await detail(r.id)).feed.find((e) => e.type === 'user.message' && e.body.text === 'Red font is fine'), 8000, 'second user message');
   await until(async () => (await detail(r.id)).feed.some((e) => e.type === 'chat.post' && e.ts > said2.ts), 10_000, 'coordinator answered');
+  // A message from before the card was asked doesn't count as the answer.
+  await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: [call('answer_decision', { decision_id: dec2.id, choice: 1, cite_ids: [said.id] }), call('post_message', { text: 'tried old' })].join('\n') } });
+  const stale = await until(() => fakeLog().find((l) => l.call === 'project__answer_decision' && l.input?.decision_id === dec2.id && l.input?.choice === 1), 10_000, 'stale cite');
+  check(/cite_ids is required/.test(stale.result || ''), 'citing a message older than the card is refused', stale.result);
   await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: [call('message_thread', { thread_id: T.id, text: 'The user picked Red for the font.', cite_ids: [said2.id] }), call('answer_decision', { decision_id: dec2.id, choice: 0, cite_ids: [said2.id] }), call('post_message', { text: 'Red it is' })].join('\n') } });
   d = await until(async () => {
     const x = await detail(r.id);
@@ -417,6 +421,17 @@ async function decisionsFromChat() {
   check(ev2?.body.relayed === true, 'answer_decision after message_thread marks the answer as already passed on', ev2?.body);
   await sleep(1500);
   check(!fakeLog().some((l) => l.prompt?.includes('Your decision card "Which font for the logo?" was answered')), 'the thread gets no second wake for it');
+  check(d.notes.some((n) => n.kind === 'decision' && n.text.includes('Which font for the logo?')), 'a decision note still tells the thread the card is closed');
+
+  // An unrelated message_thread in the same turn does not count as passing the answer on.
+  await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: `${call('message_thread', { thread_id: T.id, text: call('request_decision', { question: 'Which size for the logo?', options: opts, recommended: 0 }) })}\n${call('post_message', { text: 'asked size' })}` } });
+  const dec3 = await until(async () => (await detail(r.id)).decisions.find((c) => c.question === 'Which size for the logo?' && !c.answer), 10_000, 'third card');
+  await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: 'Big one' } });
+  const said3 = await until(async () => (await detail(r.id)).feed.find((e) => e.type === 'user.message' && e.body.text === 'Big one'), 8000, 'third user message');
+  await until(async () => (await detail(r.id)).feed.some((e) => e.type === 'chat.post' && e.ts > said3.ts), 10_000, 'coordinator answered');
+  await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: [call('message_thread', { thread_id: T.id, text: 'Also rebase on main.' }), call('answer_decision', { decision_id: dec3.id, choice: 1, cite_ids: [said3.id] }), call('post_message', { text: 'Big it is' })].join('\n') } });
+  await until(() => fakeLog().find((l) => l.prompt?.includes('Your decision card "Which size for the logo?" was answered')), 10_000, 'thread hears the size answer');
+  check(true, 'after an unrelated message_thread, the answer still wakes the thread');
 }
 
 const fakeLog = () =>

@@ -951,7 +951,8 @@ export class Project {
     if (!d) return;
     const text = clipText(`"${d.question}" → "${ev.body.label}"${ev.body.note ? `, with the note: "${ev.body.note}"` : ''}`, 600);
     const asker = d.thread || this.state.coordinator;
-    const pushTo = this.openThreads().map((t) => t.id).filter((x) => x !== asker);
+    // Closed from the chat and already passed on with message_thread: the asker gets no wake, so the note tells it the card is closed.
+    const pushTo = this.openThreads().map((t) => t.id).filter((x) => x !== asker || ev.body.relayed);
     const id = newId('note');
     // The coordinator already hears its own card's answer; a thread's card reaches it batched.
     this.append({ type: 'note.shared', from: { kind: 'user' }, trust: 'principal', thread: d.thread || undefined, body: { id, kind: 'decision', text, files: [], durable: true, forCoordinator: !!d.thread && ev.from?.kind !== 'coordinator', pushTo, decision: d.id } });
@@ -2966,16 +2967,17 @@ export class ProjectEngine {
         if (!d) throw new Error('No such decision_id. Open cards are listed in your board and wakes.');
         const cites = (Array.isArray(a.cite_ids) ? a.cite_ids : [a.cite_ids]).map(String).filter((cid) => {
           const c = p.byId.get(cid);
-          return c?.type === 'user.message' && c.trust === 'principal' && c.body?.where === 'chat';
+          return c?.type === 'user.message' && c.trust === 'principal' && c.body?.where === 'chat' && c.ts >= d.ts;
         });
-        if (!cites.length) throw new Error("cite_ids is required: the event id of the user's own message in the project chat that states the choice. Only the user decides; without their words, leave the card open.");
-        const relayed = !!d.thread && !!info.handed?.has(d.thread);
+        if (!cites.length) throw new Error("cite_ids is required: the event id of the user's own message in the project chat, sent after the card was asked, that states the choice. Only the user decides; without their words, leave the card open.");
+        // Skip the thread's wake only when this turn's message_thread to it already carried these same words.
+        const relayed = !!d.thread && cites.some((cid) => info.handedCites?.get(d.thread)?.has(cid));
         const ev = this.answerDecision(p, d.id, { choice: a.choice, note: a.note }, { by: 'coordinator', cites, relayed });
         (info.answered ||= new Set()).add(d.thread);
         const note = !d.thread
           ? 'Card closed with the user\'s answer.'
           : relayed
-            ? 'Card closed. Your message_thread this turn already carries the user\'s words, so the thread gets no second wake for it.'
+            ? 'Card closed. Your message_thread this turn already carries the user\'s words, so the thread gets no second wake; a note tells it the card is closed.'
             : "Card closed. The thread gets the answer with the user's cited words: don't also message_thread the same thing. Extra instructions belong in note.";
         return { ok: true, event_id: ev.id, note };
       }
@@ -3028,8 +3030,9 @@ export class ProjectEngine {
         const command = isCoord ? handedCommand(a.command) : null;
         const ev = p.append({ type: 'session.message', from: me, trust: 'relay', thread: to, cites: a.cite_ids, body: { to, text: clipText(text, 20_000), ...(command ? { command } : {}) } });
         if (isCoord) p.handedTo(info, to);
+        if (isCoord && Array.isArray(a.cite_ids)) for (const cid of a.cite_ids) ((info.handedCites ||= new Map()).get(to) || info.handedCites.set(to, new Set()).get(to)).add(String(cid));
         const dup = info.answered?.has(to) ? ' (You closed its card with answer_decision this turn, which already gave it the answer: next time put extra words in that call\'s note instead.)' : '';
-        return { ok: true, event_id: ev.id, status: STATUS_LABEL[p.statusOf(to)], note: (s.isBusy?.() ? 'Delivered when that thread is idle.' : 'Delivered.') + dup };
+        return { ok: true, event_id: ev.id, status: STATUS_LABEL[p.statusOf(to)], note: (this.store.get(to)?.isBusy?.() ? 'Delivered when that thread is idle.' : 'Delivered.') + dup };
       }
       case 'message_coordinator': {
         const text = String(a.text ?? a.message ?? '').trim();
