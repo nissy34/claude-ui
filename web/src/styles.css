@@ -148,9 +148,19 @@
 .md.streaming > :last-child::after { content: '●'; color: var(--accent); animation: pulse 1s infinite; margin-left: 4px; font-size: .7em; vertical-align: middle; }
 .codeblock { border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; margin: .6em 0 1em; background: var(--code-bg); }
 .codeblock-head { display: flex; justify-content: space-between; align-items: center; padding: var(--sp-1) var(--sp-1h) var(--sp-1) var(--sp-3); font-size: var(--fs-xs); color: var(--muted); border-bottom: 1px solid var(--line); }
-.copy-code { background: transparent; border: 0; color: var(--muted); font-size: var(--fs-xs); padding: var(--sp-0) var(--sp-2); border-radius: var(--r-xs); }
-.copy-code:hover { color: var(--text); background: var(--hover); }
+.copy-code, .mermaid-toggle { background: transparent; border: 0; color: var(--muted); font-size: var(--fs-xs); padding: var(--sp-0) var(--sp-2); border-radius: var(--r-xs); }
+.copy-code:hover, .mermaid-toggle:hover { color: var(--text); background: var(--hover); }
 .codeblock pre { margin: 0; padding: 11px 13px; overflow-x: auto; font: var(--fs-md)/1.55 var(--mono); }
+.codeblock-actions { display: flex; gap: var(--sp-0); }
+.mermaid-view { display: none; padding: var(--sp-3); overflow-x: auto; text-align: center; }
+.mermaid-view svg { max-width: 100%; height: auto; }
+/* the design system's .label (small caps) would otherwise restyle mermaid's node labels */
+/* (also in mermaid's scratch node, where it measures text) */
+.mermaid-view .label, [id^="dmermaid-svg-"] .label { font: inherit; text-transform: none; letter-spacing: normal; }
+.mermaid-block.drawn .mermaid-view { display: block; }
+.mermaid-block.drawn pre { display: none; }
+.mermaid-block.drawn.show-code .mermaid-view { display: none; }
+.mermaid-block.drawn.show-code pre { display: block; }
 
 /* syntax colors */
 .hljs-keyword, .hljs-selector-tag, .hljs-built_in { color: var(--syn-keyword); }

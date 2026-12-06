@@ -3,6 +3,7 @@
 // It starts the MCP servers from --mcp-config and follows directives found in each prompt:
 //   @@call <server>__<tool> <json>   call that MCP tool (shown as a tool_use + tool_result)
 //   @@say <text>                     reply with text
+//   @@sayjson <json string>          reply with that text (for multi-line replies)
 //   @@sleep <ms>                     wait (keeps the turn running)
 //   @@fail [text]                    end the turn with an error (text = the error)
 //   @@write <path> <text>            write a file in the working folder (like an Edit)
@@ -163,14 +164,15 @@ async function runTurn(text) {
   let inputTokens = 100;
   // Only top-level directives of the prompt (not ones nested inside JSON strings).
   for (const line of lines) {
-    const m = /^@@(call|say|sleep|fail|write|writetool|bashfail|bash|usage|ratelimit|limit|ask|approve|bgtask|elicit)\b\s*(.*)$/.exec(line.trim());
+    const m = /^@@(call|sayjson|say|sleep|fail|write|writetool|bashfail|bash|usage|ratelimit|limit|ask|approve|bgtask|elicit)\b\s*(.*)$/.exec(line.trim());
     if (!m) continue;
-    const [, cmd, rest] = m;
+    let [, cmd, rest] = m;
     if (cmd === 'usage') {
       inputTokens = Number(rest) || 100;
     } else if (cmd === 'ratelimit') {
       out({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: JSON.parse(rest || '{}') }, session_id: sessionId });
-    } else if (cmd === 'say') {
+    } else if (cmd === 'say' || cmd === 'sayjson') {
+      if (cmd === 'sayjson') rest = JSON.parse(rest);
       out({ type: 'assistant', message: { id: `msg_${++msgN}`, role: 'assistant', content: [{ type: 'text', text: rest }], usage: { input_tokens: inputTokens, output_tokens: 10 } }, parent_tool_use_id: null, session_id: sessionId });
       said = true;
     } else if (cmd === 'bgtask') {
