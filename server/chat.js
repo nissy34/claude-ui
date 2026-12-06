@@ -74,7 +74,7 @@ const ASSISTANT_PROMPT = [
 // claude.ai Artifact tool, which publishes to claude.ai instead of this UI.)
 const ARTIFACTS_PROMPT =
   'You are running inside a self-hosted web UI that shows artifacts next to the chat. To publish a report, page or document for the user, ' +
-  'use mcp__ui__publish_artifact: path for an existing file, or content for new HTML or Markdown. It opens in a side panel next to this chat and on the Artifacts page. ' +
+  'use mcp__ui__publish_artifact: path for an existing file, or content for new HTML or Markdown. It opens in a side panel next to this chat when the user has the chat open (otherwise when they next open it) and is listed on the Artifacts page; its result says which. ' +
   'This is the Artifact tool here: use it instead of any claude.ai Artifact tool, unless the user asks for a claude.ai link. ' +
   'HTML and SVG files you create with the Write tool open there automatically too.';
 const MCP_PROJECT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-project.js');

@@ -100,9 +100,23 @@ export function publishArtifact(s, { path: p, content, format, title, descriptio
   } else {
     throw new Error('Pass path (an existing file) or content (the HTML or Markdown to publish).');
   }
-  const entry = { path: abs, title: String(title || '').slice(0, 200) || undefined, description: String(description || '').slice(0, 500) || undefined, ts: Date.now() };
+  // seen: false until a browser has shown it (the chat's side panel, or the project page's): a chat
+  // or thread opened later opens what was published while nobody was looking.
+  const entry = { path: abs, title: String(title || '').slice(0, 200) || undefined, description: String(description || '').slice(0, 500) || undefined, ts: Date.now(), seen: false };
   s.meta.published = [...(s.meta.published || []).filter((x) => x.path !== abs), entry].slice(-100);
   return { path: abs, name: path.basename(abs), title: entry.title || path.basename(abs), url: rawUrl(s.meta.id, abs) };
+}
+
+/** Marks this chat's published artifacts as shown to the user: one (path) or all. True if any changed. */
+export function markArtifactsSeen(s, p) {
+  let changed = false;
+  for (const e of s.meta.published || []) {
+    if (e.seen === false && (!p || e.path === p)) {
+      e.seen = true;
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 /** Files Claude wrote or edited in this chat, relative to its folder (those inside it only). */

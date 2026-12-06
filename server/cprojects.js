@@ -730,6 +730,19 @@ export class Project {
     }
   }
 
+  // publish_artifact from this project's coordinator or one of its threads: a card in the thread's
+  // feed (and the project chat), so the page can open it. No one is woken.
+  artifactPublished(s, out) {
+    const isCoord = s.meta.id === this.state.coordinator;
+    const desc = (s.meta.published || []).find((x) => x.path === out.path)?.description;
+    this.append({
+      type: 'artifact.published',
+      from: isCoord ? { kind: 'coordinator' } : { kind: 'thread', id: s.meta.id },
+      ...(isCoord ? {} : { thread: s.meta.id }),
+      body: { session: s.meta.id, path: out.path, name: out.name, title: out.title, ...(desc ? { description: desc } : {}), url: out.url },
+    });
+  }
+
   afterEvent(ev) {
     if (ev.type === 'decision.answered' && ev.trust === 'principal') this.decisionNote(ev);
     if (ev.type === 'user.message' && ev.thread && ev.trust === 'principal' && (ev.body.where === 'thread' || ev.body.where === 'steer')) this.correctionNote(ev);
@@ -1754,7 +1767,7 @@ export class Project {
   }
 
   detail({ limit = 300 } = {}) {
-    const chatTypes = new Set(['user.message', 'chat.post', 'thread.started', 'decision.requested', 'decision.answered', 'decision.withdrawn', 'thread.resolved', 'project.paused', 'project.resumed', 'limit.hit', 'limit.reset', 'policy.changed', 'notice', 'coordinator.rotated', 'thread.post', 'pr.updated', 'thread.suggested', 'suggestion.answered', 'turn.failed', 'memory.changed']);
+    const chatTypes = new Set(['user.message', 'chat.post', 'thread.started', 'decision.requested', 'decision.answered', 'decision.withdrawn', 'thread.resolved', 'project.paused', 'project.resumed', 'limit.hit', 'limit.reset', 'policy.changed', 'notice', 'coordinator.rotated', 'thread.post', 'pr.updated', 'thread.suggested', 'suggestion.answered', 'turn.failed', 'memory.changed', 'artifact.published']);
     // The coordinator's own memory writes show in the chat; a thread's show in that thread.
     const feed = collapseMemoryEvents(this.events.filter((e) => chatTypes.has(e.type) && (e.type !== 'user.message' || e.body.where === 'chat') && (e.type !== 'thread.post' || e.body.kind !== 'progress') && (e.type !== 'memory.changed' || e.from?.kind === 'coordinator')).slice(-limit));
     const coord = this.session(this.state.coordinator);
