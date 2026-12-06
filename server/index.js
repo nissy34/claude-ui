@@ -718,6 +718,18 @@ app.delete(
 );
 
 // ---------- projects ----------
+// The folder a chat counts for in folder lists: a worktree chat counts for its repo (project threads
+// keep their worktree under <repo>/.claude/worktrees/<id>), and Claude UI's own folders (project
+// coordinators under the data dir) are not the user's folders at all.
+function folderOfSession(s) {
+  const p = s.project || s.cwd;
+  if (!p) return null;
+  const rel = path.relative(config.dataDir, p);
+  if (!rel.startsWith('..') && !path.isAbsolute(rel)) return null;
+  const m = p.match(/^(.*?)[\\/]\.claude[\\/]worktrees[\\/][^\\/]+$/);
+  return m ? m[1] : p;
+}
+
 async function listProjects() {
   const root = config.projectsRoot;
   const entries = await fs.promises.readdir(root, { withFileTypes: true });
@@ -725,7 +737,7 @@ async function listProjects() {
   const counts = {};
   const lastUsed = {};
   for (const s of store.list()) {
-    const p = s.project || s.cwd;
+    const p = folderOfSession(s);
     if (!p || isScratch(p)) continue;
     counts[p] = (counts[p] || 0) + 1;
     lastUsed[p] = Math.max(lastUsed[p] || 0, s.lastActivity || s.createdAt || 0);
@@ -773,6 +785,48 @@ app.post(
     if (fs.existsSync(p)) throw new Error('Already exists');
     fs.mkdirSync(p);
     res.json({ path: fs.realpathSync(p) });
+  })
+);
+
+// Folder picker (project settings > Folders): the subfolders of one folder, the projects root by
+// default. Any folder the server's user can read can be browsed, as a full path can be typed anyway.
+app.get(
+  '/api/folders/browse',
+  wrap(async (req, res) => {
+    const root = fs.realpathSync(config.projectsRoot);
+    const asked = String(req.query.path || '').trim();
+    const want = asked ? path.resolve(root, asked.replace(/^~(?=$|[\\/])/, os.homedir())) : root;
+    let dir;
+    try {
+      dir = fs.realpathSync(want);
+      if (!fs.statSync(dir).isDirectory()) throw new Error('not a folder');
+    } catch {
+      return res.status(404).json({ error: `No folder at ${want}` });
+    }
+    const hidden = req.query.hidden === '1';
+    let entries = [];
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch (e) {
+      return res.status(403).json({ error: `Can't open ${dir}: ${e.code || e.message}` });
+    }
+    const dirs = [];
+    for (const e of entries) {
+      if (!hidden && e.name.startsWith('.')) continue;
+      const p = path.join(dir, e.name);
+      let isDir = e.isDirectory();
+      if (e.isSymbolicLink()) {
+        try {
+          isDir = fs.statSync(p).isDirectory();
+        } catch {
+          isDir = false;
+        }
+      }
+      if (isDir) dirs.push({ name: e.name, path: p, git: fs.existsSync(path.join(p, '.git')) });
+    }
+    dirs.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
+    const parent = path.dirname(dir);
+    res.json({ path: dir, parent: parent === dir ? null : parent, root, home: os.homedir(), git: fs.existsSync(path.join(dir, '.git')), dirs: dirs.slice(0, 2000), more: Math.max(0, dirs.length - 2000) });
   })
 );
 
