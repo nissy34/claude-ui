@@ -17,6 +17,7 @@
     "test:thread-panels": "node scripts/test-thread-panels.mjs",
     "test:project-docs": "node scripts/test-project-docs.mjs",
     "test:thread-images": "node scripts/test-thread-images.mjs",
+    "test:project-files": "node scripts/test-project-files.mjs",
     "test:thread-quote": "node scripts/test-thread-quote.mjs",
     "test:thread-perms": "node scripts/test-thread-perms.mjs",
     "test:project-slash": "node scripts/test-project-slash.mjs",

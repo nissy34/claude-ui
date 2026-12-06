@@ -1214,6 +1214,41 @@ export class Project {
     return out.slice(0, 10);
   }
 
+  /**
+   * Files (not pictures) attached in the project chat or a thread: saved to the library, and the
+   * message lists their paths under "Attached files:". Threads open them with their own tools; the
+   * coordinator has none, so this returns the text of the small text files for its wake.
+   */
+  attachedTexts(evs) {
+    let out = '';
+    let budget = 200 * 1024;
+    for (const e of evs) {
+      if (e.type !== 'user.message') continue;
+      const m = /(?:^|\n\n)Attached files:\n((?:- .+(?:\n|$))+)(?:\n*Attached images:\n(?:- .+(?:\n|$))+)?$/.exec(e.body?.text || '');
+      if (!m) continue;
+      for (const line of m[1].trim().split('\n')) {
+        const file = path.resolve(line.replace(/^- /, '').trim());
+        const rel = path.relative(this.libraryDir, file);
+        if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+        let note = '';
+        try {
+          const buf = fs.readFileSync(file);
+          if (buf.length > 64 * 1024 || buf.length > budget) note = 'too big to include here: a thread can open it';
+          else if (buf.includes(0)) note = 'not a text file: a thread can open it';
+          else {
+            budget -= buf.length;
+            out += `\n\n<attached-file path="${file}">\n${buf.toString('utf8')}\n</attached-file>`;
+            continue;
+          }
+        } catch {
+          note = 'could not be read';
+        }
+        out += `\n\n<attached-file path="${file}" note="${note}" />`;
+      }
+    }
+    return out;
+  }
+
   /** The user's message typed to thread sid from the project page that runs one of its slash commands ("/ship"). */
   isThreadCommand(sid, e, s) {
     return !!(e && e.type === 'user.message' && e.thread === sid && e.trust === 'principal' && e.body?.where === 'steer' && this.state.threads[sid] && s?.slashCommand?.(e.body.text));
@@ -1256,6 +1291,8 @@ export class Project {
     // Only a command the thread has (a mistyped or invented one would just be odd text in front of the wake).
     const known = (cmd) => !!s.slashCommand?.(cmd) || this.threadCommands().some((c) => c.name === slashName(cmd) || (c.aliases || []).includes(slashName(cmd)));
     if (handed && known(handed.body.command)) envelope = `${handed.body.command}\n\n${envelope}`;
+    // The coordinator has no file tools: the text of small files the user attached goes in with the wake.
+    if (isCoord) envelope += this.attachedTexts(evs);
     const display = this.displayText(evs);
     this.append({ type: 'wake.sent', body: { session: sid, wake, events: evs.map((e) => e.id) } });
     const info = { wake, types: evs.map((e) => e.type), threads: [...new Set(evs.map((e) => e.thread).filter(Boolean))], user: evs.some((e) => e.trust === 'principal' && (e.type === 'user.message' || e.type === 'decision.answered')), posted: false, engine: true, ...(this.inThreadWake(sid, evs) ? { inThread: true } : {}) };

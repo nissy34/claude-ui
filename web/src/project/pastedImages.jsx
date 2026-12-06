@@ -1,14 +1,18 @@
-// Pictures added to a project message (pasted, dropped, or picked with the attach button), in the
-// project chat and in a thread. Each is saved to the project's library as soon as it is added; the
-// message ends with an "Attached images:" list of their paths. The engine hands the pictures to
-// Claude inline when it delivers the message (cprojects pastedImages), and a thread can also open
-// the paths, so a message that reaches a busy thread mid-turn still carries them.
+// Files added to a project message (pasted, dropped, or picked with the attach button), in the
+// project chat and in a thread. Each is saved to the project's library as soon as it is added.
+// Pictures: the message ends with an "Attached images:" list of their paths, and the engine hands
+// them to Claude inline when it delivers the message (cprojects pastedImages). Any other file keeps
+// its name under library/uploads/ and is listed under "Attached files:" (before the pictures), for a
+// thread to open with its own tools; the coordinator gets the text of small text files with its wake
+// (cprojects attachedTexts). A message that reaches a busy thread mid-turn still carries them.
 import React, { useRef, useState } from 'react';
 import { api } from '../api.js';
 import { IconButton } from '../ui/index.jsx';
 import { ImageLightbox } from '../chat/ToolCard.jsx';
 import { splitQuote } from '../chat/quote.js';
 import { sendableImage } from '../chat/Composer.jsx';
+
+const MAX_FILE = 50 * 1024 * 1024;
 
 const toBase64 = (f) =>
   new Promise((res, rej) => {
@@ -18,14 +22,37 @@ const toBase64 = (f) =>
     r.readAsDataURL(f);
   });
 
+const fmtSize = (n) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+
 /** The image files in a paste, drop or file pick. */
 export const imageFiles = (list) => [...(list || [])].filter((f) => f.type.startsWith('image/'));
 
-/** Pictures waiting to go with the next message: add(files) uploads them, attach(text) appends their paths. */
+/** Files waiting to go with the next message: add(files) uploads them, attach(text) appends their paths. */
 export function usePastedImages(projectId, onError) {
-  const [pasted, setPasted] = useState([]); // {key, url, abs?}
+  const [pasted, setPasted] = useState([]); // {key, url, abs?} for a picture, {key, file: true, name, size, abs?} for any other file
+  const addFile = (f) => {
+    const key = Math.random();
+    setPasted((l) => [...l, { key, file: true, name: f.name || 'file', size: f.size }]);
+    fetch(`/api/cprojects/${projectId}/library/upload`, {
+      method: 'POST',
+      headers: { 'x-filename': encodeURIComponent(f.name || 'file'), 'content-type': 'application/octet-stream' },
+      body: f,
+      credentials: 'same-origin',
+    })
+      .then(async (res) => {
+        const j = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(j.error || `Upload failed (${res.status})`);
+        setPasted((l) => l.map((x) => (x.key === key ? { ...x, abs: j.abs, name: j.name || x.name } : x)));
+      })
+      .catch((e) => (setPasted((l) => l.filter((x) => x.key !== key)), onError(e)));
+  };
   const add = async (files) => {
     for (const raw of files) {
+      if (!raw.type.startsWith('image/') || /svg/.test(raw.type)) {
+        if (raw.size > MAX_FILE) onError(new Error(`${raw.name} is over 50 MB`));
+        else addFile(raw);
+        continue;
+      }
       const f = (await sendableImage(raw)) || raw; // scaled down when too big for Claude
       const key = Math.random();
       const url = URL.createObjectURL(f);
@@ -39,64 +66,77 @@ export function usePastedImages(projectId, onError) {
     }
   };
   const ready = pasted.filter((p) => p.abs);
+  const list = (title, items) => (items.length ? `${title}:\n${items.map((p) => `- ${p.abs}`).join('\n')}` : '');
+  const take = (e) => {
+    const files = [...(e.clipboardData || e.dataTransfer)?.files || []];
+    if (!files.length) return;
+    e.preventDefault();
+    add(files);
+  };
   return {
     pasted,
     add,
     remove: (p) => setPasted((l) => l.filter((x) => x !== p)),
     clear: () => setPasted([]),
     uploading: pasted.some((p) => !p.abs),
-    /** The message text with the ready pictures' paths appended ('' when there is neither). */
-    attach: (text) => {
-      const t = text.trim();
-      return t + (ready.length ? `${t ? '\n\n' : ''}Attached images:\n${ready.map((p) => `- ${p.abs}`).join('\n')}` : '');
-    },
+    /** The message text with the ready files' paths appended ('' when there is neither). */
+    attach: (text) => [text.trim(), list('Attached files', ready.filter((p) => p.file)), list('Attached images', ready.filter((p) => !p.file))].filter(Boolean).join('\n\n'),
     /** Paste / drag-and-drop handlers for a textarea. */
     handlers: {
-      onPaste: (e) => {
-        const imgs = imageFiles(e.clipboardData?.files);
-        if (!imgs.length) return;
-        e.preventDefault();
-        add(imgs);
-      },
+      onPaste: take,
       onDragOver: (e) => e.dataTransfer?.types?.includes('Files') && e.preventDefault(),
-      onDrop: (e) => {
-        const imgs = imageFiles(e.dataTransfer?.files);
-        if (!imgs.length) return;
-        e.preventDefault();
-        add(imgs);
-      },
+      onDrop: take,
     },
   };
 }
 
-/** Thumbnails of the pictures waiting to be sent, each with a remove button. */
+/** The files waiting to be sent: pictures as thumbnails, other files as chips, each with a remove button. */
 export function ImageThumbs({ images, className = '' }) {
   if (!images.pasted.length) return null;
+  const pics = images.pasted.filter((p) => !p.file);
+  const files = images.pasted.filter((p) => p.file);
   return (
-    <div className={`thumbs pj-thumbs ${className}`}>
-      {images.pasted.map((p) => (
-        <div key={p.key} className={`thumb ${p.abs ? '' : 'uploading'}`}>
-          <img src={p.url} alt="Pasted image" />
-          <button onClick={() => images.remove(p)} aria-label="Remove">
-            ✕
-          </button>
+    <>
+      {files.length > 0 && (
+        <div className={`attach-row pj-files ${className}`}>
+          {files.map((p) => (
+            <span key={p.key} className={`attach ${p.abs ? '' : 'loading'}`} title={p.abs || 'Uploading…'}>
+              📄 {p.name}
+              <span className="muted"> · {p.abs ? fmtSize(p.size) : 'uploading…'}</span>
+              <button onClick={() => images.remove(p)} aria-label={`Remove ${p.name}`}>
+                ✕
+              </button>
+            </span>
+          ))}
         </div>
-      ))}
-    </div>
+      )}
+      {pics.length > 0 && (
+        <div className={`thumbs pj-thumbs ${className}`}>
+          {pics.map((p) => (
+            <div key={p.key} className={`thumb ${p.abs ? '' : 'uploading'}`}>
+              <img src={p.url} alt="Pasted image" />
+              <button onClick={() => images.remove(p)} aria-label="Remove">
+                ✕
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </>
   );
 }
 
-/** Opens the file picker (on a phone: photo library or camera) for pictures to attach. */
+/** Opens the file picker (on a phone: files, photo library or camera) for files to attach. */
 export function AttachImageButton({ images }) {
   const ref = useRef(null);
   return (
     <>
-      <IconButton size="sm" className="pj-attach" title="Attach images" aria-label="Attach images" onClick={() => ref.current?.click()}>
+      <IconButton size="sm" className="pj-attach" title="Attach files" aria-label="Attach files" onClick={() => ref.current?.click()}>
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
         </svg>
       </IconButton>
-      <input ref={ref} type="file" accept="image/*" multiple hidden onChange={(e) => (images.add(imageFiles(e.target.files)), (e.target.value = ''))} />
+      <input ref={ref} type="file" multiple hidden onChange={(e) => (images.add([...e.target.files]), (e.target.value = ''))} />
     </>
   );
 }
@@ -125,15 +165,47 @@ export function PastedImages({ projectId, rels }) {
   );
 }
 
-/** A user's message text, with its attached pictures as thumbnails above it. */
+// A sent message's "Attached files:" list (what is left once the pictures are split off), shown as chips.
+const ATTACHED_FILES = /(?:^|\n\n)Attached files:\n((?:- .+(?:\n|$))+)$/;
+export function splitFiles(text) {
+  const m = ATTACHED_FILES.exec(text || '');
+  if (!m) return [text, []];
+  return [text.slice(0, m.index), m[1].trim().split('\n').map((l) => l.replace(/^- /, '').trim())];
+}
+
+/** Chips for the files a message carried; each opens the file from the library. */
+export function SentFiles({ projectId, files }) {
+  const rel = (p) => (p.includes('/library/') ? p.slice(p.lastIndexOf('/library/') + '/library/'.length) : null);
+  return (
+    <div className="attach-row in-bubble">
+      {files.map((p) => {
+        const name = p.split(/[\\/]/).pop();
+        const r = rel(p);
+        return r ? (
+          <a key={p} className="attach" title={p} href={`/api/cprojects/${projectId}/library/file?path=${encodeURIComponent(r)}`} download={name}>
+            📄 {name}
+          </a>
+        ) : (
+          <span key={p} className="attach" title={p}>
+            📄 {name}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+/** A user's message text, with its attached pictures as thumbnails above it and other files as chips below. */
 export function TextWithImages({ projectId, text }) {
-  const [rest, imgs] = splitImages(text);
+  const [noImgs, imgs] = splitImages(text);
+  const [rest, files] = splitFiles(noImgs);
   const [quoted, body] = splitQuote(rest); // a select-to-reply passage leads the message
   return (
     <>
       {quoted && <div className="bubble-quote">{quoted}</div>}
       {imgs.length > 0 && <PastedImages projectId={projectId} rels={imgs} />}
       {body}
+      {files.length > 0 && <SentFiles projectId={projectId} files={files} />}
     </>
   );
 }
