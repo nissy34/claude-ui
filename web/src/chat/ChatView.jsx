@@ -500,10 +500,11 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
           setDeltas({});
           // Artifacts published while this chat wasn't open (e.g. a thread working while you were on
           // the project page): open them now, as they would have opened live.
-          const unseen = (m.meta?.published || []).filter((x) => x.seen === false).slice(-3);
+          // (The panel keeps 6 tabs; only what was opened counts as shown.)
+          const unseen = (m.meta?.published || []).filter((x) => x.seen === false).slice(-6);
           if (unseen.length) {
             setTimeout(() => unseen.forEach((x) => ctxRef.current?.openArtifact(x.path, x.title)), 200);
-            api(`/api/sessions/${session.id}/artifacts/seen`, { method: 'POST', body: {} }).catch(() => {});
+            api(`/api/sessions/${session.id}/artifacts/seen`, { method: 'POST', body: { paths: unseen.map((x) => x.path) } }).catch(() => {});
           }
           setConn('open');
           setLoaded(true);

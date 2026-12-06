@@ -131,7 +131,7 @@ try {
     await sleep(200);
     ws.close();
     const n2 = await until(() => publishNote(chat.id, 2), 20_000, "second publish result");
-    check(/doesn't have this chat open|is open in the user's browser/.test(n2), "second publish: an honest note", n2);
+    check(/doesn.t have this chat open|is open in a browser, so it should open/.test(n2), "second publish: an honest note", n2);
     await until(async () => (await meta(chat.id)).published.find((x) => x.title === "Morning report"), 5_000, "second artifact");
     const [ctx, page] = await newPage("phone");
     const unseen = (await meta(chat.id)).published.find((x) => x.title === "Morning report").seen === false;
@@ -205,23 +205,55 @@ try {
     const n3 = await publishNote(t.id, 2);
     check(/card for it appears/.test(n3 || ""), "second thread publish: honest note", n3);
     if (shots) await page.screenshot({ path: path.join(shots, "thread-desktop-live.png") });
+
+    // With the thread's own panel open (Changes), a publish doesn't replace it; it opens once closed.
+    await page.locator(".pjp-head button[title^='Changes']").click();
+    await page.locator(".side-panel:not(.pj-docs)").waitFor({ timeout: 5_000 });
+    await api(`/api/cprojects/${project.id}/threads/${t.id}/message`, { method: "POST", body: { text: `quiet\n${md("Side notes", "Kept for later.")}\n${call("project__post_message", { text: "Published side notes." })}` } });
+    await page.locator(".pjp-thread .pj-published", { hasText: "Side notes" }).waitFor({ timeout: 20_000 });
+    await page.waitForTimeout(800);
+    check((await page.locator(".side-panel.pj-docs").count()) === 0 && (await page.locator(".side-panel").count()) === 1, "desktop: a publish doesn't close the thread's Changes panel");
+    check((await meta(t.id)).published.find((x) => x.title === "Side notes")?.seen === false, "it stays unseen meanwhile");
+    await page.locator(".pjp-head button[title^='Changes']").click();
+    await docs.locator(".art-doc .md h1", { hasText: "Side notes" }).waitFor({ timeout: 10_000 });
+    check(true, "desktop: closing the Changes panel opens it");
+
+    // Publishing the same file again: one card, not two.
+    await api(`/api/cprojects/${project.id}/threads/${t.id}/message`, { method: "POST", body: { text: `again\n${md("Phase 2 test plan", "Covers **4** more flows.")}\n${call("project__post_message", { text: "Updated phase 2." })}` } });
+    await until(async () => (await publishNote(t.id, 4)), 20_000, "republish");
+    const f2 = (await api(`/api/cprojects/${project.id}/threads/${t.id}/feed`)).feed.filter((e) => e.type === "artifact.published" && e.body.title === "Phase 2 test plan");
+    check(f2.length === 1, "republishing a file keeps one card", f2.length);
     await ctx.close();
   }
   {
     // Phone: the thread opened from the Threads list opens the unseen artifact full screen.
-    await api(`/api/cprojects/${project.id}/threads/${t.id}/message`, { method: "POST", body: { text: `and another\n${md("Phase 3 test plan", "Load **tests**.")}\n${call("project__post_message", { text: "Published phase 3." })}` } });
+    await api(`/api/cprojects/${project.id}/threads/${t.id}/message`, { method: "POST", body: { text: `and another\n${md("Phase 4 test plan", "Soak **tests**.")}\n${md("Phase 3 test plan", "Load **tests**.")}\n${call("project__post_message", { text: "Published phases 3 and 4." })}` } });
     await until(async () => (await meta(t.id)).published.find((x) => x.title === "Phase 3 test plan" && x.seen === false), 20_000, "phase 3 unseen");
     const [ctx, page] = await newPage("phone");
     await page.goto(`${base}/#p=${project.id}&t=${t.id}`);
     const docs = page.locator(".side-panel.pj-docs");
     await docs.locator(".art-doc .md h1", { hasText: "Phase 3" }).waitFor({ timeout: 15_000 });
     check(await docs.evaluate((el) => el.getBoundingClientRect().width >= 389), "phone: opening the thread opens the unseen artifact full screen");
+    check((await docs.locator(".panel-tab", { hasText: "Phase 4 test plan" }).count()) === 1, "phone: every unseen artifact opens (a tab each), not only the last");
+    await until(async () => (await meta(t.id)).published.every((x) => x.seen !== false), 5_000, "all shown");
+    check(true, "both are then recorded as shown");
     if (shots) await page.screenshot({ path: path.join(shots, "thread-phone-auto-open.png") });
     await docs.locator('button[title="Close panel"]').click();
     await page.locator(".pjp-thread .pj-published").first().waitFor({ timeout: 5_000 });
-    check((await page.locator(".pjp-thread .pj-published").count()) === 3, "phone: the thread feed shows a card per published page");
+    check((await page.locator(".pjp-thread .pj-published").count()) === 5, "phone: the thread feed shows a card per published page", await page.locator(".pjp-thread .pj-published").count());
     if (shots) await page.screenshot({ path: path.join(shots, "thread-phone-cards.png") });
     await ctx.close();
+  }
+
+  console.log("Coordinator");
+  {
+    const pj2 = (await api(`/api/cprojects/${project.id}`)).project;
+    await api(`/api/cprojects/${project.id}/messages`, { method: "POST", body: { text: `summary please\n${md("Project summary", "Two threads, **5** pages.")}\n${call("project__post_message", { text: "Here is the summary." })}` } });
+    const cn = await until(() => publishNote(pj2.coordinatorId), 30_000, "coordinator publish");
+    check(/card for it appears in the project chat; the user opens it from there/.test(cn), "coordinator: the note says a card is in the project chat, not that it opens", cn);
+    check((await meta(pj2.coordinatorId)).published?.[0]?.seen === true, "coordinator: nothing is left pending to pop open later");
+    const ce = (await api(`/api/cprojects/${project.id}`)).project.feed.find((e) => e.type === "artifact.published" && e.body.title === "Project summary");
+    check(ce && !ce.thread && ce.body.url?.startsWith(`/raw/${pj2.coordinatorId}/`), "coordinator: a project chat card with a URL", ce);
   }
 } catch (e) {
   failures++;

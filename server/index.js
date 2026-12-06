@@ -486,12 +486,15 @@ app.post(
     // Only a browser can open the panel, and only one showing this chat (or, for a project, the
     // project page) does. So say what really happens rather than claiming it is open.
     const p = engine.projectOf(s);
-    if (p) p.artifactPublished(s, out);
-    const note = p
-      ? `Published and listed in the project's Context > Artifacts. A card for it appears in ${s.meta.id === p.state.coordinator ? 'the project chat' : 'this thread on the project page'}; it opens in the side panel if the user is looking at it now, otherwise when they next open it or click the card. Don't say it is already open; say it is published and they can open it from the card.`
-      : s.clients?.size
-        ? "Published and listed under Artifacts. This chat is open in the user's browser, so it opens in the side panel there. Don't paste a link."
-        : "Published and listed under Artifacts. The user doesn't have this chat open right now: it opens in the side panel when they next open the chat. Don't say it is already open; say it is published and will open when they open this chat (or from the Artifacts page).";
+    const where = p ? p.artifactPublished(s, out) : null;
+    const note =
+      where === 'chat'
+        ? "Published and listed in the project's Context > Artifacts. A card for it appears in the project chat; the user opens it from there. Don't say it is already open; say it is published and they can open it from the card."
+        : where === 'thread'
+          ? "Published and listed in the project's Context > Artifacts. A card for it appears in this thread on the project page; it opens in the side panel if the user is looking at this thread now, otherwise when they next open it or click the card. Don't say it is already open; say it is published and they can open it from the card."
+          : s.clients?.size
+            ? "Published and listed under Artifacts. This chat is open in a browser, so it should open in the side panel there. Say it is published; don't paste a link."
+            : "Published and listed under Artifacts. The user doesn't have this chat open right now: it opens in the side panel when they next open the chat. Don't say it is already open; say it is published and will open when they open this chat (or from the Artifacts page).";
     res.json({ published: true, path: out.path, title: out.title, note });
   })
 );
@@ -1141,7 +1144,8 @@ app.post(
   '/api/sessions/:id/artifacts/seen',
   wrap(async (req, res) => {
     const s = getSession(req);
-    if (markArtifactsSeen(s, req.body?.path ? String(req.body.path) : null)) store.save();
+    const paths = Array.isArray(req.body?.paths) ? req.body.paths.map(String) : req.body?.path ? [String(req.body.path)] : [null];
+    if (paths.map((x) => markArtifactsSeen(s, x)).some(Boolean)) store.save();
     res.json({ ok: true });
   })
 );

@@ -535,6 +535,21 @@ export function prChanges(before, now) {
   return { summary: lines.join(' '), quiet: false, wake, allMerged: merged && !now.some(isOpenPr) };
 }
 
+/**
+ * artifact.published events as the page shows them: one card per published file (the newest, when
+ * a file was published again), each with its signed URL. unseen: paths not yet shown to the user.
+ */
+export function publishedCards(events, unseen = null) {
+  const key = (e) => e.body.session + '\0' + e.body.path;
+  const last = new Map();
+  events.forEach((e, i) => e.type === 'artifact.published' && last.set(key(e), i));
+  return events.flatMap((e, i) => {
+    if (e.type !== 'artifact.published') return [e];
+    if (last.get(key(e)) !== i) return [];
+    return [{ ...e, body: { ...e.body, url: rawUrl(e.body.session, e.body.path), ...(unseen?.has(e.body.path) ? { unseen: true } : {}) } }];
+  });
+}
+
 export class Project {
   constructor(engine, dir) {
     this.engine = engine;
@@ -732,15 +747,20 @@ export class Project {
 
   // publish_artifact from this project's coordinator or one of its threads: a card in the thread's
   // feed (and the project chat), so the page can open it. No one is woken.
+  // Returns 'thread' or 'chat' (the coordinator, or a session that is not one of the threads).
   artifactPublished(s, out) {
-    const isCoord = s.meta.id === this.state.coordinator;
-    const desc = (s.meta.published || []).find((x) => x.path === out.path)?.description;
+    const isThread = !!this.state.threads[s.meta.id];
+    const entry = (s.meta.published || []).find((x) => x.path === out.path);
+    // The project chat only shows a card (nothing opens by itself there), so nothing is pending.
+    if (!isThread && entry) entry.seen = true;
     this.append({
       type: 'artifact.published',
-      from: isCoord ? { kind: 'coordinator' } : { kind: 'thread', id: s.meta.id },
-      ...(isCoord ? {} : { thread: s.meta.id }),
-      body: { session: s.meta.id, path: out.path, name: out.name, title: out.title, ...(desc ? { description: desc } : {}), url: out.url },
+      from: isThread ? { kind: 'thread', id: s.meta.id } : { kind: 'coordinator' },
+      ...(isThread ? { thread: s.meta.id } : {}),
+      // No URL here: it is signed with the server's secret, so it is made when the feed is served.
+      body: { session: s.meta.id, path: out.path, name: out.name, title: out.title, ...(entry?.description ? { description: entry.description } : {}) },
     });
+    return isThread ? 'thread' : 'chat';
   }
 
   afterEvent(ev) {
@@ -1769,7 +1789,7 @@ export class Project {
   detail({ limit = 300 } = {}) {
     const chatTypes = new Set(['user.message', 'chat.post', 'thread.started', 'decision.requested', 'decision.answered', 'decision.withdrawn', 'thread.resolved', 'project.paused', 'project.resumed', 'limit.hit', 'limit.reset', 'policy.changed', 'notice', 'coordinator.rotated', 'thread.post', 'pr.updated', 'thread.suggested', 'suggestion.answered', 'turn.failed', 'memory.changed', 'artifact.published']);
     // The coordinator's own memory writes show in the chat; a thread's show in that thread.
-    const feed = collapseMemoryEvents(this.events.filter((e) => chatTypes.has(e.type) && (e.type !== 'user.message' || e.body.where === 'chat') && (e.type !== 'thread.post' || e.body.kind !== 'progress') && (e.type !== 'memory.changed' || e.from?.kind === 'coordinator')).slice(-limit));
+    const feed = publishedCards(collapseMemoryEvents(this.events.filter((e) => chatTypes.has(e.type) && (e.type !== 'user.message' || e.body.where === 'chat') && (e.type !== 'thread.post' || e.body.kind !== 'progress') && (e.type !== 'memory.changed' || e.from?.kind === 'coordinator')).slice(-limit)));
     const coord = this.session(this.state.coordinator);
     return {
       ...this.summary(),

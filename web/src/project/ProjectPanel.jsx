@@ -314,7 +314,9 @@ function ThreadRow({ t, project, onOpen }) {
 // ---------------------------------------------------------------- one thread, in the panel
 function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, onFullUsage, reload, side, docs }) {
   const t = project.threads.find((x) => x.id === threadId);
-  const [feed, setFeed] = useState(null);
+  const [feedRaw, setFeed] = useState(null);
+  // The feed of the thread shown (null while it loads, also right after switching threads).
+  const feed = feedRaw?.tid === threadId ? feedRaw.list : null;
   const [perms, setPerms] = useState([]);
   const [text, setText] = useState('');
   const [menu, setMenu] = useState(false);
@@ -327,19 +329,29 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
   const browserPage = useBrowserPage(threadId, !showBrowser);
   const ref = useRef(null);
   useEffect(() => {
+    // A late answer for the thread shown before must not land in this one.
+    let gone = false;
     api(`/api/cprojects/${project.id}/threads/${threadId}/feed`)
-      .then((r) => (setFeed(r.feed), setPerms(r.permissions || [])))
-      .catch(onError);
+      .then((r) => gone || (setFeed({ tid: threadId, list: r.feed }), setPerms(r.permissions || [])))
+      .catch((e) => gone || onError(e));
+    return () => {
+      gone = true;
+    };
   }, [project.id, threadId, t?.lastActivity, t?.pendingPermissions, project.lastActivity]); // eslint-disable-line react-hooks/exhaustive-deps
   // Pages this thread published while you weren't looking at it open in the side panel when you do
   // (also live: the feed reloads as the thread works), once each.
+  // Not while the thread's own panel (Changes, Browser, Terminal) is open: those wait, unseen, and
+  // open once it is closed. Only what was opened counts as shown.
   useEffect(() => {
-    const unseen = (feed || []).filter((e) => e.type === 'artifact.published' && e.body.unseen);
-    if (!unseen.length || !docs) return;
-    unseen.forEach((e) => (e.body.unseen = false));
-    docs.open(publishedDoc(unseen[unseen.length - 1].body));
-    api(`/api/sessions/${threadId}/artifacts/seen`, { method: 'POST', body: {} }).catch(() => {});
-  }, [feed]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!feed || !docs || side?.side) return;
+    const unseen = feed.filter((e) => e.type === 'artifact.published' && e.body.unseen).slice(-6);
+    if (!unseen.length) return;
+    unseen.forEach((e) => {
+      e.body.unseen = false;
+      docs.open(publishedDoc(e.body));
+    });
+    api(`/api/sessions/${threadId}/artifacts/seen`, { method: 'POST', body: { paths: unseen.map((e) => e.body.path) } }).catch(() => {});
+  }, [feed, !!side?.side]); // eslint-disable-line react-hooks/exhaustive-deps
   const answerPerm = (a) => {
     setPerms((list) => list.filter((x) => x.reqId !== a.reqId));
     const { reqId, ...body } = a;
