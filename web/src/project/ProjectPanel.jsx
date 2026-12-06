@@ -13,7 +13,7 @@ import PrBar, { repoLabels } from '../chat/PrBar.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
 import { BrowserIcon } from '../chat/BrowserView.jsx';
 import { askWhy } from '../chat/askWhy.js';
-import QuoteReply, { QuoteMark } from '../chat/QuoteReply.jsx';
+import QuoteReply, { QuoteCard } from '../chat/QuoteReply.jsx';
 import { withQuote } from '../chat/quote.js';
 import { parseSlash, useSlashMenu } from '../chat/SlashMenu.jsx';
 import { TEAMS_COMMAND, teamsCommand, teamsUpdateCommand, followSession, updatesSession, askUpdateEvery } from '../chat/teams.js';
@@ -408,7 +408,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
   };
   const send = async () => {
     const v = images.attach(text);
-    if (!v || sending || images.uploading) return;
+    if ((!v && !quote?.note) || sending || images.uploading) return;
     slash.close();
     setSending(true);
     try {
@@ -432,7 +432,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
     }
     setSending(false);
   };
-  // The reply box in the select-to-reply popover sends straight away.
+  // Cmd/Ctrl+Enter in the select-to-reply popover sends straight away.
   const sendReply = (v) => {
     post(v).catch(onError);
   };
@@ -721,13 +721,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
       <div className="pjp-composer">
         {slash.menu}
         {quote && (
-          <div className="quote-chip">
-            <QuoteMark />
-            <span className="qc-text">{quote}</span>
-            <button onClick={() => setQuote(null)} aria-label="Remove quote" title="Remove quote">
-              ✕
-            </button>
-          </div>
+          <QuoteCard quote={quote} onRemove={() => setQuote(null)} />
         )}
         <ImageThumbs images={images} />
         <textarea
@@ -754,7 +748,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
           <span className="spacer" />
           <ThreadModelMenu project={project} t={t} reload={reload} onError={onError} />
           <ProjectUsageRing project={project} context={t.context} currentThread={t.id} onOpenThread={openThread} onFullUsage={onFullUsage} />
-          <button className="pjp-send" disabled={(!text.trim() && !images.pasted.length) || sending || images.uploading} onClick={send} aria-label="Send">
+          <button className="pjp-send" disabled={(!text.trim() && !images.pasted.length && !quote?.note) || sending || images.uploading} onClick={send} aria-label="Send">
             ↵
           </button>
         </div>

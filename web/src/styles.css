@@ -795,11 +795,25 @@ mark.dw { background: color-mix(in srgb, var(--green) 28%, transparent); color: 
 .qr-pill button { display: inline-flex; align-items: center; gap: var(--sp-1h); height: 38px; padding: 0 var(--sp-4); border-radius: var(--r-full); border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: var(--fs-base); font-weight: 500; box-shadow: var(--shadow-pop); -webkit-user-select: none; user-select: none; }
 .qr-pill button:active { background: var(--hover); }
 ::highlight(cw-quote) { background: color-mix(in srgb, var(--accent) 28%, transparent); }
-.quote-chip { display: flex; align-items: flex-start; gap: var(--sp-2); margin: 0 0 8px; padding: 7px var(--sp-1h) 7px var(--sp-2h); background: var(--panel-2); border-radius: var(--r-lg); color: var(--muted); font-size: var(--fs-md); line-height: 1.45; }
-.quote-chip svg { flex: none; margin-top: 2px; }
-.quote-chip .qc-text { flex: 1; min-width: 0; white-space: pre-wrap; word-break: break-word; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
-.quote-chip button { flex: none; background: none; border: 0; color: var(--muted); font-size: var(--fs-2xs); padding: var(--sp-0) 5px; border-radius: var(--r-xs); }
-.quote-chip button:hover { background: var(--hover); color: var(--text); }
+.qr-add { position: relative; flex: none; display: inline-flex; }
+.qr-keys { position: absolute; right: 0; bottom: calc(100% + 8px); display: none; flex-direction: column; gap: 4px; padding: 8px 12px; border-radius: var(--r-lg); background: #1f1e1d; color: #fff; font-size: var(--fs-md); white-space: nowrap; box-shadow: var(--shadow-pop); z-index: 1; }
+.qr-keys > span { display: flex; justify-content: space-between; gap: var(--sp-4); }
+.qr-keys > span.off { opacity: .5; }
+.qr-keys kbd { font: inherit; opacity: .7; background: none; border: 0; box-shadow: none; padding: 0; color: inherit; min-width: 0; height: auto; }
+.qr-add:hover .qr-keys, .qr-add:focus-within .qr-keys { display: flex; }
+/* the quoted passage waiting in the message box: a card, like an attachment */
+.quote-card-wrap { position: relative; width: max-content; margin: 0 0 8px; }
+.quote-card { position: relative; display: flex; flex-direction: column; justify-content: space-between; gap: var(--sp-2); width: 148px; height: 120px; padding: var(--sp-2h) var(--sp-3) var(--sp-2); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg); box-sizing: border-box; outline: none; }
+.quote-card .qc-text { border-left: 2px solid var(--line-strong); padding-left: var(--sp-2); color: var(--muted); font-size: var(--fs-sm); line-height: 1.45; white-space: pre-wrap; word-break: break-word; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
+.quote-card .qc-tag { align-self: flex-start; padding: 2px var(--sp-2); border-radius: var(--r-full); background: var(--panel-2); color: var(--muted); font-size: var(--fs-xs); }
+.quote-card .qc-x { position: absolute; top: -7px; right: -7px; width: 20px; height: 20px; display: grid; place-items: center; padding: 0; border-radius: var(--r-full); border: 1px solid var(--line); background: var(--panel); color: var(--muted); font-size: 10px; opacity: 0; transition: opacity .12s; }
+.quote-card:hover .qc-x, .quote-card:focus-within .qc-x { opacity: 1; }
+.quote-card .qc-x:hover { color: var(--text); background: var(--hover); }
+@media (pointer: coarse) { .quote-card .qc-x { opacity: 1; } }
+.qc-peek { position: absolute; left: 0; bottom: calc(100% + 6px); width: min(380px, 80vw); display: none; padding: var(--sp-3) var(--sp-3h); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-2xl); box-shadow: var(--shadow-pop); z-index: var(--z-modal); }
+.qc-peek .qr-quote { -webkit-line-clamp: 4; }
+.qc-peek .qc-note { margin-top: 8px; font-size: var(--fs-lg); line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+.quote-card-wrap:hover .qc-peek, .quote-card:focus + .qc-peek { display: block; }
 .bubble-quote { border-left: 2px solid var(--line-strong); padding: 0 0 0 var(--sp-2h); margin: 2px 0 8px; color: var(--muted); font-size: .93em; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
 .clone-head .pl-ico { color: var(--muted); }
 .pl-warn.err { background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--text); }

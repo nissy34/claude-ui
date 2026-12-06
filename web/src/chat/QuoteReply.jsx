@@ -3,9 +3,10 @@ import { createPortal } from 'react-dom';
 import { withQuote } from './quote.js';
 
 // Select text in a message and reply to just that passage, like Claude Desktop.
-// Mouse: a popover with the passage and a reply box appears by the selection.
+// Mouse: a popover with the passage and a note box appears by the selection. Enter adds the passage
+// (and the note) to the main message box as a card, without sending; Cmd/Ctrl+Enter sends it as a reply now.
 // Touch: a small "Reply" button appears under the selection (clear of the system copy menu)
-// and moves the passage into the main message box, where the keyboard has room.
+// and adds the passage to the main message box as a card, where the keyboard has room.
 
 const QUOTABLE = '.msg.assistant .md, .msg.user .bubble, .thinking-body';
 const elOf = (n) => (n?.nodeType === 1 ? n : n?.parentElement);
@@ -20,11 +21,36 @@ function ReplyIcon() {
   );
 }
 
-export function QuoteMark() {
+function AddIcon() {
   return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden>
-      <path d="M3 9.5C3 6.5 4.6 4.4 7 3.6l.5 1C6 5.3 5.2 6.4 5.1 7.6c.2 0 .4-.1.6-.1 1.2 0 2.1.9 2.1 2.1S6.8 11.8 5.5 11.8C4 11.8 3 10.8 3 9.5zm6 0c0-3 1.6-5.1 4-5.9l.5 1c-1.5.7-2.3 1.8-2.4 3 .2 0 .4-.1.6-.1 1.2 0 2.1.9 2.1 2.1s-1 2.2-2.3 2.2C10 11.8 9 10.8 9 9.5z" />
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M10 3.2c-4 0-7 2.6-7 5.9 0 1.6.7 3 1.9 4.1L4.3 16.6l3.6-1.6c.7.2 1.4.3 2.1.3" />
+      <path d="M17 9.1c0-3.3-3-5.9-7-5.9" />
+      <path d="M15 12.5v5M12.5 15h5" />
     </svg>
+  );
+}
+const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
+// The passage waiting in the message box, shown as a card like an attachment: the note if there is one,
+// else the passage. Hovering it shows both.
+export function QuoteCard({ quote, onRemove }) {
+  if (!quote) return null;
+  const { text, note } = typeof quote === 'string' ? { text: quote, note: '' } : quote;
+  return (
+    <div className="quote-card-wrap">
+      <div className="quote-card" tabIndex={0}>
+        <div className="qc-text">{note || text}</div>
+        <span className="qc-tag">Reply</span>
+        <button className="qc-x" onClick={onRemove} aria-label="Remove quote" title="Remove quote">
+          ✕
+        </button>
+      </div>
+      <div className="qc-peek" role="tooltip">
+        <div className="qr-quote">{text}</div>
+        {note && <div className="qc-note">{note}</div>}
+      </div>
+    </div>
   );
 }
 
@@ -34,6 +60,7 @@ export default function QuoteReply({ listRef, onSend, onQuote, disabled, quotabl
   const [, setTick] = useState(0);
   const popRef = useRef(null);
   const taRef = useRef(null);
+  const addRef = useRef(null);
   const mouseDown = useRef(false);
   const lastPointer = useRef('mouse');
   const engaged = useRef(false); // a press inside the popover is in progress
@@ -136,7 +163,12 @@ export default function QuoteReply({ listRef, onSend, onQuote, disabled, quotabl
     const onKey = (e) => {
       if (e.key === 'Escape') return close();
       const t = e.target;
-      if (t.closest?.('textarea, input, [contenteditable="true"]')) return;
+      if (t.closest?.('textarea, input, select, [contenteditable="true"]')) return;
+      // Enter with nothing typed (and no button or link focused) adds the passage to the message box.
+      if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !t.closest?.('button, a')) {
+        e.preventDefault();
+        return addRef.current?.();
+      }
       if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) taRef.current?.focus();
     };
     document.addEventListener('keydown', onKey, true);
@@ -164,10 +196,12 @@ export default function QuoteReply({ listRef, onSend, onQuote, disabled, quotabl
     window.getSelection()?.removeAllRanges();
     close();
   };
+  // Add the passage (and the note typed so far) to the message box as a card. Sends nothing.
   const toComposer = () => {
-    onQuote(pop.text);
+    onQuote({ text: pop.text, note: reply.trim() });
     finish();
   };
+  addRef.current = toComposer;
   const sendReply = () => {
     if (!reply.trim() || disabled) return;
     if (onSend(withQuote(pop.text, reply.trim())) !== false) finish();
@@ -210,19 +244,27 @@ export default function QuoteReply({ listRef, onSend, onQuote, disabled, quotabl
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                sendReply();
+                if (e.metaKey || e.ctrlKey) sendReply();
+                else toComposer();
               } else if (e.key === 'Escape') {
                 e.preventDefault();
                 close();
               }
             }}
           />
-          <button className="qr-btn" title="Quote in the message box instead" onClick={toComposer}>
-            <QuoteMark />
-          </button>
-          <button className="qr-btn qr-send" title="Send reply (Enter)" disabled={!reply.trim() || disabled} onClick={sendReply}>
-            <ReplyIcon />
-          </button>
+          <span className="qr-add">
+            <button className="qr-btn" aria-label="Add to message" onClick={toComposer}>
+              <AddIcon />
+            </button>
+            <span className="qr-keys" role="tooltip">
+              <span>
+                Add to message <kbd>↵</kbd>
+              </span>
+              <span className={!reply.trim() || disabled ? 'off' : ''}>
+                Send reply <kbd>{MAC ? '⌘' : 'Ctrl'} ↵</kbd>
+              </span>
+            </span>
+          </span>
         </div>
       </div>
     ),

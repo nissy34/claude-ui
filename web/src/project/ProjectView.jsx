@@ -16,7 +16,7 @@ import { STATUS_LABEL, STATUS_ORDER, useProject } from './useProject.js';
 import { useGatewayMode, useOAuthTokenMode } from '../Gateway.jsx';
 import { ImageThumbs, AttachImageButton, TextWithImages, usePastedImages } from './pastedImages.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
-import QuoteReply, { QuoteMark } from '../chat/QuoteReply.jsx';
+import QuoteReply, { QuoteCard } from '../chat/QuoteReply.jsx';
 import { withQuote } from '../chat/quote.js';
 import { parseSlash, useSlashMenu } from '../chat/SlashMenu.jsx';
 import { TEAMS_COMMAND, teamsCommand, teamsUpdateCommand, updatesProject, askUpdateEvery } from '../chat/teams.js';
@@ -284,7 +284,7 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
   };
   const send = async () => {
     const t = images.attach(text);
-    if (!t || sending || uploading) return;
+    if ((!t && !quote?.note) || sending || uploading) return;
     slash.close();
     setSending(true);
     try {
@@ -365,17 +365,9 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
         }}
       />
       <div className="pj-composer2">
-        {quote && (
-          <div className="quote-chip">
-            <QuoteMark />
-            <span className="qc-text">{quote}</span>
-            <button onClick={() => setQuote(null)} aria-label="Remove quote" title="Remove quote">
-              ✕
-            </button>
-          </div>
-        )}
         <div className="pj-composer-box">
           {slash.menu}
+          <QuoteCard quote={quote} onRemove={() => setQuote(null)} />
           <ImageThumbs images={images} />
           <textarea
             ref={taRef}
@@ -396,7 +388,7 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
             }}
           />
           <AttachImageButton images={images} />
-          <button className="pjp-send" onClick={send} disabled={(!text.trim() && !images.pasted.length) || sending || uploading} aria-label="Send">
+          <button className="pjp-send" onClick={send} disabled={(!text.trim() && !images.pasted.length && !quote?.note) || sending || uploading} aria-label="Send">
             ↵
           </button>
         </div>
