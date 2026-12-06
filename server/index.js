@@ -1310,6 +1310,14 @@ function workRoots(s) {
   return out;
 }
 
+/** ?root=<repo name> (from `roots`); none is the chat's own folder. A repo that is gone is an error, not another repo. */
+function pickRoot(roots, name) {
+  if (!name) return roots[0];
+  const r = roots.slice(1).find((x) => x.name === String(name));
+  if (!r) throw new Error(`No worktree of ${String(name).slice(0, 80)} in this chat any more`);
+  return r;
+}
+
 app.get(
   '/api/sessions/:id/changes',
   wrap(async (req, res) => {
@@ -1317,7 +1325,7 @@ app.get(
     // A chat with worktrees in several repos (a project thread that changed other folders, an
     // environment with several worktree folders): ?root=N picks one; `roots` lists them.
     const roots = workRoots(s);
-    const root = roots[Math.max(0, Math.min(roots.length - 1, parseInt(req.query.root, 10) || 0))];
+    const root = pickRoot(roots, req.query.root);
     const data = await getChanges(root.path, { base: typeof req.query.base === 'string' ? req.query.base : undefined, ignoreWs: req.query.ws === '0' });
     // Files Claude wrote in this chat, relative to the folder, for "Claude's edits only".
     if (data.git) data.claude = writtenPaths(s, root.path);
@@ -1382,8 +1390,7 @@ app.get(
   '/api/file',
   wrap(async (req, res) => {
     const s = getSessionById(req.query.session);
-    const roots = workRoots(s);
-    const root = roots[Math.max(0, Math.min(roots.length - 1, parseInt(req.query.root, 10) || 0))];
+    const root = pickRoot(workRoots(s), req.query.root);
     res.json(readFileSafe(root.path, String(req.query.path || '')));
   })
 );

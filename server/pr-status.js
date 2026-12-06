@@ -273,11 +273,6 @@ export function shellDir(from, cmd) {
 /** `-R owner/repo` / `--repo owner/repo` in gh args. */
 const repoFlag = (args) => args.match(/(?:-R|--repo)[\s=]+((?:[\w.-]+\/)?[\w.-]+\/[\w.-]+)/)?.[1];
 
-/**
- * The PRs a chat owns, newest last, for prTargets: ones it opened, checked out, pushed to, edited
- * or merged, and links the user typed. Not every PR number or link it happened to read or mention
- * (a PR description that names another PR, a search result, Claude explaining an old PR).
- */
 /** The Bash tool's folder after the chat's commands so far (the CLI carries a cd over to the next call), relative to its own ('' when there). */
 export function carriedShellDir(events = []) {
   let sh = '';
@@ -289,6 +284,11 @@ export function carriedShellDir(events = []) {
   return sh;
 }
 
+/**
+ * The PRs a chat owns, newest last, for prTargets: ones it opened, checked out, pushed to, edited
+ * or merged, and links the user typed. Not every PR number or link it happened to read or mention
+ * (a PR description that names another PR, a search result, Claude explaining an old PR).
+ */
 export function prRefs(events = []) {
   const out = [];
   const uses = new Map();

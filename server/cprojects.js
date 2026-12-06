@@ -24,7 +24,7 @@ import { changedFiles, createWorktree, gitTop, isGitRepo, removeWorktree, worktr
 import { carriedShellDir, ownsPr, prStatus } from './pr-status.js';
 import { prOpts } from './pr-cache.js';
 import { worktreesOf } from './workspace.js';
-import { HOOK_MATCHER, classifyPath, realPath, touchedPaths } from './thread-worktrees.js';
+import { HOOK_MATCHER, classifyPath, inside, realPath, touchedPaths } from './thread-worktrees.js';
 import { rawUrl } from './artifacts.js';
 import { cleanEnv, runSetup, sandboxSupport, setupSummary, SETUP_MAX, cleanNetwork, cleanDomain, domainAllowed, networkSettings } from './project-env.js';
 export { NETWORK_ACCESS, cleanDomain, domainAllowed, networkSettings } from './project-env.js';
@@ -1884,12 +1884,22 @@ export class Project {
     return out;
   }
 
+  /** The other folders a thread gets its own worktree in on first edit: git repos, with the edit hook installed. */
+  sharedRepos() {
+    if (!this.settings.policy.worktrees || !config.internalUrl || process.env.CW_PROJECT_HOOKS === '0') return [];
+    const tops = this.topsCache?.list;
+    return this.settings.folders
+      .slice(1)
+      .map((f) => f.path)
+      .filter((d) => d && fs.existsSync(d) && (tops?.find((x) => x.path === d) ? !!tops.find((x) => x.path === d).top : fs.existsSync(path.join(d, '.git'))));
+  }
+
   /** The prompt, tools and folders a project session launches with (ChatSession.ensureProcess). */
   launchConfig(s) {
     const m = s.meta;
     const isCoord = m.id === this.state.coordinator;
     const t = this.state.threads[m.id];
-    const role = isCoord ? coordinatorPrompt(this.settings) : threadPrompt({ ...this.settings, viewDataUrl: this.viewDataUrl() }, { title: t?.title || m.name, branch: t?.branch || m.worktree?.branch, cwd: m.worktree && !m.worktreeRemoved ? m.cwd : null, worktrees: this.engine.liveWorktrees(s).filter((w) => w.path !== m.cwd).map((w) => ({ repo: path.basename(w.repo || w.path), path: w.path })), libraryDir: path.join(this.libraryDir, slug(t?.title || m.name)) });
+    const role = isCoord ? coordinatorPrompt(this.settings) : threadPrompt({ ...this.settings, viewDataUrl: this.viewDataUrl() }, { title: t?.title || m.name, branch: t?.branch || m.worktree?.branch, cwd: m.worktree && !m.worktreeRemoved ? m.cwd : null, sharedRepos: this.sharedRepos(), worktrees: this.engine.liveWorktrees(s).filter((w) => w.path !== m.cwd).map((w) => ({ repo: path.basename(w.repo || w.path), path: w.path })), libraryDir: path.join(this.libraryDir, slug(t?.title || m.name)) });
     const prompt = [role, setupBlock(this.settings, m, isCoord), instructionsBlock(this.settings), memoryBlock(this.memory.index())].filter(Boolean).join('\n\n');
     const addDirs = [this.libraryDir];
     for (const f of this.settings.folders.slice(isCoord ? 0 : 1)) if (f.path && f.path !== m.cwd && fs.existsSync(f.path)) addDirs.push(f.path);
@@ -2470,14 +2480,27 @@ export class ProjectEngine {
     const p = this.projectOf(s);
     const t = p?.state.threads[s.id];
     if (!t || t.sideOf || !p.settings.policy.worktrees) return {};
-    // The shell's folder: the CLI's own when it says one other than the start folder, else the cd
-    // carried over from earlier commands (relative ones are taken from the start folder).
-    if (input.tool_name === 'Bash' && (!input.cwd || input.cwd === s.meta.cwd)) {
+    // The shell's folder: the CLI says it; only without that, the cd carried over from earlier commands.
+    if (input.tool_name === 'Bash' && !input.cwd) {
       const sh = carriedShellDir(s.events);
-      if (sh) input = { ...input, cwd: path.resolve(s.meta.cwd, sh) };
+      input = { ...input, cwd: sh ? path.resolve(s.meta.cwd, sh) : s.meta.cwd };
     }
     const paths = touchedPaths(input || {});
     if (!paths.length) return {};
+    const deny = (why) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } });
+    try {
+      return await this.editDecision(p, s, input, paths, deny);
+    } catch (e) {
+      // Fail closed for the project's folders: an edit there must not slip into a shared checkout.
+      const roots = p.settings.folders.map((f) => f.path).filter(Boolean);
+      const own = this.liveWorktrees(s).map((w) => w.path);
+      const risky = paths.some((x) => roots.some((r) => inside(realPath(x), realPath(r))) && !own.some((w) => inside(realPath(x), realPath(w))));
+      console.warn('edit hook:', e.message);
+      return risky ? deny(`Not run: checking whether this edit belongs in a shared checkout failed (${clipText(e.message, 200)}). Retry once; if it fails again, tell the user with post_message(kind "blocker").`) : {};
+    }
+  }
+
+  async editDecision(p, s, input, paths, deny) {
     const folders = await this.folderTops(p);
     const mine = this.liveWorktrees(s).map((w) => w.path);
     let shared = null;
@@ -2487,7 +2510,6 @@ export class ProjectEngine {
       if (c.kind === 'foreign') foreign ||= c;
       else if (c.kind === 'shared') shared ||= c;
     }
-    const deny = (why) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } });
     const bash = input.tool_name === 'Bash';
     if (foreign) return deny(`Not run: ${foreign.path} is another session's worktree. Don't change it; work in your own: ${mine.join(', ') || s.meta.cwd}.`);
     if (!shared) return {};
@@ -2514,7 +2536,8 @@ export class ProjectEngine {
       const folder = p.settings.folders[0]?.path;
       if (folder && fs.existsSync(folder) && p.settings.policy.worktrees && (await isGitRepo(folder))) {
         // Same folder as before when possible, so the conversation (stored per folder by the CLI) resumes.
-        const wt = await createWorktree(folder, p.state.threads[sid]?.title || s.meta.name, { at: s.meta.worktree?.path });
+        // Same branch name as before too, so it still matches its worktrees in other repos.
+        const wt = await createWorktree(folder, p.state.threads[sid]?.title || s.meta.name, { at: s.meta.worktree?.path, ...(p.state.threads[sid]?.branch ? { branch: p.state.threads[sid].branch } : {}) });
         if (wt.path !== s.meta.worktree?.path) s.meta.claudeSessionId = null;
         s.meta.worktree = wt;
         s.meta.cwd = wt.path;

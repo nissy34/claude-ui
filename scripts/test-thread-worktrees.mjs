@@ -96,6 +96,10 @@ function unit() {
   t('sed -i s/a/b/ /r/b/z.js', ['/r/b/z.js']);
   t('npm test 2>/dev/null', []);
   t('cd /r/b; npm install', ['/r/b']);
+  t('git worktree list && git stash list && git tag', []);
+  t('echo "=> done" && node -e "console.log(1>0); x>y"', []);
+  t('git tag v1 && git stash', ['/w']);
+  t('cmd 2>&1 | tee log.txt', ['/w/log.txt']);
 }
 
 async function ui(pid, tid, branch) {
@@ -203,12 +207,13 @@ async function main() {
   console.log('A cd carried over from an earlier command');
   await api(`/api/cprojects/${pid}/threads/${tid}/message`, { method: 'POST', body: { text: `@@bash cd ${repoB}` } });
   const r5 = await until(async () => {
-    const r = await hook(tid, { tool_name: 'Bash', tool_input: { command: 'git add -A' }, cwd: mainWt });
+    const r = await hook(tid, { tool_name: 'Bash', tool_input: { command: 'git add -A' } }); // no cwd from the CLI
     return decision(r) === 'deny' && r;
   }, 10_000, 'carried cd').catch(() => null);
   check(r5 && reason(r5).includes(wtB), 'a later git add with no path is refused with the worktree path', r5);
   await api(`/api/cprojects/${pid}/threads/${tid}/message`, { method: 'POST', body: { text: `@@bash cd ${mainWt}` } });
-  await until(async () => decision(await hook(tid, { tool_name: 'Bash', tool_input: { command: 'git add -A' }, cwd: mainWt })) === 'none', 10_000, 'cd back').catch(() => check(false, 'cd back clears it'));
+  check(decision(await hook(tid, { tool_name: 'Bash', tool_input: { command: 'git add -A' }, cwd: mainWt })) === 'none', 'the cwd the CLI sends wins over the carried cd');
+  await until(async () => decision(await hook(tid, { tool_name: 'Bash', tool_input: { command: 'git add -A' } })) === 'none', 10_000, 'cd back').catch(() => check(false, 'cd back clears it'));
 
   console.log("Another thread's worktree");
   const { thread: other } = await api(`/api/cprojects/${pid}/threads`, { method: 'POST', body: { title: 'Other work', brief: '@@say hi' } });
@@ -219,9 +224,11 @@ async function main() {
   fs.writeFileSync(path.join(wtB, 'lib.js'), 'export const x = 1;\n');
   const c0 = await api(`/api/sessions/${tid}/changes`);
   check(c0.roots?.length === 2 && c0.roots[1].name === 'lib' && c0.roots[1].branch === t0.branch, 'lists both repos', c0.roots);
-  const c1 = await api(`/api/sessions/${tid}/changes?root=1`);
-  check(c1.files.some((f) => f.path === 'lib.js'), 'root=1 shows the second repo\'s changes', c1.files.map((f) => f.path));
-  const f1 = await api(`/api/file?session=${tid}&path=lib.js&root=1`);
+  const c1 = await api(`/api/sessions/${tid}/changes?root=lib`);
+  check(c1.files.some((f) => f.path === 'lib.js'), 'root=lib shows the second repo\'s changes', c1.files.map((f) => f.path));
+  const f1 = await api(`/api/file?session=${tid}&path=lib.js&root=lib`);
+  const gone = await fetch(`${base}/api/file?session=${tid}&path=lib.js&root=nope`, { headers: { cookie } });
+  check(!gone.ok, 'a repo it has no worktree of is an error, not another repo', gone.status);
   check(/export const x/.test(f1.content || ''), 'and opens its files', f1);
 
   // The UI, with a browser (CHROMIUM_PATH, as test:ui; SHOTS=<dir> saves screenshots).

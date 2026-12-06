@@ -132,9 +132,9 @@ function PrView({ pr, repo, linked, onRefresh, onMerge, onPrompt, busy }) {
 }
 
 // Line comments on the diff, sent to Claude as one review (like Desktop's diff comments).
-function reviewPrompt(comments) {
+function reviewPrompt(comments, inRepo = '') {
   const body = comments.map((c) => `- ${c.path}:${c.line}${c.old ? ' (removed line)' : ''}\n  > ${c.code.trim().slice(0, 200)}\n  ${c.text.replace(/\n/g, '\n  ')}`).join('\n');
-  return `Please address my review comments on the current changes:\n\n${body}`;
+  return `Please address my review comments on the current changes${inRepo}:\n\n${body}`;
 }
 
 const DIFF_OPTS_KEY = 'cw.diffOpts';
@@ -221,8 +221,8 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
   const [comments, setComments] = useState([]);
   const [opts, setOptsState] = useState(loadOpts);
   const [base, setBase] = useState('HEAD');
-  // Which repo, when the chat has worktrees in several (data.roots): 0 is its own folder.
-  const [root, setRoot] = useState(0);
+  // Which repo, when the chat has worktrees in several (data.roots), by name: '' is its own folder.
+  const [root, setRoot] = useState('');
   const [q, setQ] = useState('');
   const [active, setActive] = useState(null);
   const listRef = useRef(null);
@@ -236,7 +236,7 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
     });
   const onComment = (c) => setComments((list) => (c.remove ? list.filter((x) => x.id !== c.remove) : [...list, { ...c, id: Math.random().toString(36).slice(2) }]));
   const sendReview = () => {
-    onPrompt(reviewPrompt(comments));
+    onPrompt(reviewPrompt(comments, repoNote));
     setComments([]);
   };
   const load = () => {
@@ -244,24 +244,26 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
     const qs = new URLSearchParams();
     if (base !== 'HEAD') qs.set('base', base);
     if (opts.ws) qs.set('ws', '0');
-    if (root) qs.set('root', String(root));
+    if (root) qs.set('root', root);
     api(`/api/sessions/${sessionId}/changes?${qs}`)
       .then(setData)
       .catch((e) => setData({ error: e.message }))
       .finally(() => setLoading(false));
   };
   useEffect(load, [sessionId, refreshKey, base, opts.ws, root]); // eslint-disable-line react-hooks/exhaustive-deps
-  const pickRoot = (i) => {
-    setRoot(i);
+  const pickRoot = (name) => {
+    setRoot(name);
     setBase('HEAD'); // each repo has its own branches
     setOpen({});
     setComments([]);
   };
   const roots = data?.roots || [];
+  const rootIdx = Math.max(0, roots.findIndex((r) => r.name === root));
+  const repoNote = roots.length > 1 ? ` in ${roots[rootIdx]?.name} (your worktree of that repo)` : '';
   const rootPick = roots.length > 1 && (
     <div className="changes-roots" role="tablist" aria-label="Repository">
       {roots.map((r, i) => (
-        <button key={i} role="tab" aria-selected={i === root} className={`chip ${i === root ? 'on' : ''}`} onClick={() => pickRoot(i)} title={r.branch ? `${r.name} on ${r.branch}` : r.name}>
+        <button key={i} role="tab" aria-selected={i === rootIdx} className={`chip ${i === rootIdx ? 'on' : ''}`} onClick={() => pickRoot(i ? r.name : '')} title={r.branch ? `${r.name} on ${r.branch}` : r.name}>
           {r.name}
         </button>
       ))}
@@ -301,7 +303,7 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
   };
   const sideList = opts.list && wide && files.length > 1;
   const nMine = (data.claude || []).filter((p) => data.files.some((f) => f.path === p)).length;
-  const inRepo = roots.length > 1 ? ` in ${roots[root]?.name} (your worktree of that repo)` : '';
+  const inRepo = repoNote;
 
   return (
     <>
@@ -385,7 +387,7 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
                     title="Open file"
                     onClick={(e) => {
                       e.stopPropagation();
-                      onOpenFile(root ? `root:${root}:${f.path}` : f.path);
+                      onOpenFile(rootIdx ? `root:${roots[rootIdx].name}:${f.path}` : f.path);
                     }}
                   >
                     ↗
@@ -404,12 +406,12 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
 function FileView({ sessionId, path: tabPath, refreshKey }) {
   const [data, setData] = useState(null);
   // "root:N:<path>": a file of the chat's Nth repo (see Changes).
-  const m = tabPath.match(/^root:(\d+):(.*)$/s);
+  const m = tabPath.match(/^root:([^:]+):(.*)$/s);
   const path = m ? m[2] : tabPath;
   const root = m ? m[1] : '';
   useEffect(() => {
     setData(null);
-    api(`/api/file?session=${sessionId}&path=${encodeURIComponent(path)}${root ? `&root=${root}` : ''}`)
+    api(`/api/file?session=${sessionId}&path=${encodeURIComponent(path)}${root ? `&root=${encodeURIComponent(root)}` : ''}`)
       .then(setData)
       .catch((e) => setData({ error: e.message }));
   }, [sessionId, path, root, refreshKey]);
@@ -459,7 +461,7 @@ function PaneTabs({ tab, files, titles, tasks, liveTasks, onTab, onCloseFile, te
         </button>
       )}
       {files.map((f) => (
-        <button key={f} className={`panel-tab ${tab === f ? 'on' : ''}`} onClick={() => onTab(f)} title={f.replace(/^art:|^root:\d+:/, '')}>
+        <button key={f} className={`panel-tab ${tab === f ? 'on' : ''}`} onClick={() => onTab(f)} title={f.replace(/^art:|^root:[^:]+:/, '')}>
           {f.startsWith('art:') ? '◇ ' : ''}
           {titles[f] || f.split(/[\\/]/).pop()}
           {onCloseFile && (

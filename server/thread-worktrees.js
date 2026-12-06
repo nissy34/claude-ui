@@ -25,6 +25,27 @@ export const realPath = real;
 
 export const inside = (p, root) => p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 
+/** A command line split at ; && || | & and newlines that are outside quotes. */
+function segments(cmd) {
+  const out = [];
+  let cur = '';
+  let q = '';
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (q) {
+      if (ch === '\\' && q === '"') (cur += ch + (cmd[i + 1] || '')), i++;
+      else (cur += ch), ch === q && (q = '');
+    } else if (ch === '"' || ch === "'") (q = ch), (cur += ch);
+    else if (ch === ';' || ch === '\n' || ch === '|' || (ch === '&' && cmd[i - 1] !== '>' && cmd[i + 1] !== '>')) {
+      out.push(cur);
+      cur = '';
+      if ((ch === '|' || ch === '&') && cmd[i + 1] === ch) i++;
+    } else cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+
 /** Shell words of one command segment (quotes kept together, removed). */
 function words(seg) {
   const out = [];
@@ -33,7 +54,13 @@ function words(seg) {
 }
 
 const RUNS_HERE = /^(?:npm|pnpm|yarn|bun)\s+(?:i|install|add|remove|uninstall|ci|update|run\s+(?:build|format|fix|lint:fix))\b|^(?:pip3?|poetry|uv)\s+(?:install|add|sync|lock)\b|^(?:go\s+(?:mod|get|generate)|cargo\s+(?:add|update|build|fix)|make)\b|^npx\s+(?:prettier|eslint)\b.*--(?:write|fix)/;
-const GIT_WRITE = /^(?:add|commit|checkout|switch|reset|restore|stash|merge|rebase|cherry-pick|revert|am|apply|rm|mv|push|pull|clean|tag|worktree)$/;
+const GIT_WRITE = /^(?:add|commit|checkout|switch|reset|restore|merge|rebase|cherry-pick|revert|am|apply|rm|mv|push|pull|clean)$/;
+// Subcommands that only write with some arguments: `git stash list`, `git tag`, `git worktree list` are reads.
+const gitWritesWith = (sub, rest) =>
+  (sub === 'stash' && !/^(?:list|show)$/.test(rest[0] || '')) ||
+  (sub === 'tag' && rest.some((a) => !a.startsWith('-')) && !rest.some((a) => /^-(?:l|-list|n\d*|-contains|-points-at)$/.test(a))) ||
+  (sub === 'worktree' && /^(?:add|remove|move|prune)$/.test(rest[0] || '')) ||
+  (sub === 'branch' && rest.some((a) => /^-[dDmMcC]$|^--(?:delete|move|copy)$/.test(a)));
 const ALL_ARGS = new Set(['rm', 'rmdir', 'mkdir', 'touch', 'tee', 'truncate', 'chmod', 'chown', 'unlink']);
 const LAST_ARG = new Set(['cp', 'mv', 'ln', 'install', 'rsync']);
 
@@ -51,11 +78,12 @@ export function bashTargets(cmd, cwd = '') {
     const a = p && abs(p);
     if (a && !a.startsWith('/dev/')) out.add(a);
   };
-  for (const raw of String(cmd || '').split(/&&|\|\||[;|\n&]/)) {
+  for (const raw of segments(String(cmd || ''))) {
     let seg = raw.trim().replace(/^[({]\s*/, '').replace(/[)}]\s*$/, '');
     if (!seg) continue;
-    // Redirects into files (not 2>&1).
-    for (const m of seg.matchAll(/(?:^|[^<>&0-9])\d?>{1,2}\s*(?!&)("[^"]*"|'[^']*'|[^\s;&|()<>]+)/g)) add(m[1].replace(/^["']|["']$/g, ''));
+    // Redirects into files (not 2>&1), outside quotes ("=> done", node -e "1>0" are not redirects).
+    const bare = seg.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, (q) => (/^["']\s*$/.test(q) ? q : '""'));
+    for (const m of bare.matchAll(/(?:^|[^<>&0-9])\d?>{1,2}\s*(?!&)("[^"]*"|'[^']*'|[^\s;&|()<>]+)/g)) add(m[1].replace(/^["']|["']$/g, ''));
     seg = seg.replace(/\d?>{1,2}\s*(?:&\d|"[^"]*"|'[^']*'|[^\s;&|()<>]+)/g, ' ').replace(/<\s*\S+/g, ' ');
     let w = words(seg);
     while (w.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0])) w.shift(); // FOO=1 cmd
@@ -77,7 +105,7 @@ export function bashTargets(cmd, cwd = '') {
         else i++;
       }
       const sub = args[i];
-      if (sub && (GIT_WRITE.test(sub) || (sub === 'branch' && args.slice(i + 1).some((a) => /^-[dDmM]$/.test(a))))) out.add(at);
+      if (sub && (GIT_WRITE.test(sub) || gitWritesWith(sub, args.slice(i + 1)))) out.add(at);
     } else if (RUNS_HERE.test(w.join(' '))) out.add(dir);
   }
   return [...out];

@@ -43,8 +43,9 @@ How you work:
 /** Where a thread works: its own worktree, and the project's other folders (shared until it edits one). */
 function workBlock(p, t) {
   const head = t.cwd && t.branch ? `You work in your own git worktree (${t.cwd}) on branch ${t.branch}; other threads work in parallel in their own worktrees.` : t.branch ? `You work on branch ${t.branch}; other threads work in parallel in their own worktrees.` : 'Other threads work in parallel with you.';
-  const others = (p.folders || []).slice(1).map((f) => f.path).filter(Boolean);
-  if (!others.length || p.policy?.worktrees === false) return head;
+  // t.sharedRepos: the other folders that are git repos, only when the edit hook is installed.
+  const others = t.sharedRepos || [];
+  if (!others.length) return head;
   const own = (t.worktrees || []).map((w) => `${w.repo}: ${w.path}`);
   return `${head}
 The project's other folders are shared checkouts that every thread can read: ${others.join(', ')}. You can change those repos too: the first time you edit one (a file edit, or a command that writes there such as git commit), the edit is refused and you get your own worktree of that repo, on ${t.branch ? `the same branch name (${t.branch})` : 'a new branch'}, with its path in the refusal message. Redo the edit there, and from then on read, build, commit, push and open that repo's pull request from your worktree. One pull request per repo you changed; say in each which PRs belong together.${own.length ? `

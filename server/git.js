@@ -316,7 +316,7 @@ export async function createWorktree(cwd, name, { base, at, fresh: wantFresh, br
   if (base?.startsWith('-')) throw new Error('Bad branch name');
   // A set branch that already exists here (the thread worked in this repo before): check it out again.
   const existing = wanted && (await revParse(top, `refs/heads/${wanted}`));
-  const fresh = existing ? { start: wanted } : wantFresh && !at ? await freshStart(top, base) : await plainStart(top, base);
+  const fresh = existing ? { start: wanted, from: wanted } : wantFresh && !at ? await freshStart(top, base) : await plainStart(top, base);
   const start = fresh.start;
   const baseSha = existing ? (await git(top, ['merge-base', wanted, (await remoteDefault(top, await mainRemote(top), false)) || 'HEAD']).catch(() => '')).trim() || existing : await revParse(top, `${start}^{commit}`);
   fs.mkdirSync(path.dirname(dir), { recursive: true });
