@@ -103,7 +103,7 @@ function FolderPicker({ folders, onChange, projects, onReloadProjects }) {
           <GitIcon /> Add git repository
         </Button>
       </div>
-      <div className="muted small">The first folder is where each thread starts, in its own worktree and branch when it is a git repository. Threads read the other folders as they are, and the first time a thread edits another git folder it gets its own worktree there too, on the same branch name, with one pull request per repo.</div>
+      <div className="muted small">Every thread reads these folders as they are. The first time a thread edits a git folder it gets its own worktree there, on the thread's one branch name, with one pull request per repo. Order doesn't matter.</div>
       {browse && (
         <FolderBrowser
           start={browse.index >= 0 ? full(folders[browse.index]?.path || '') : ''}
@@ -415,7 +415,7 @@ export function ProjectSettingsModal({ project, section, setSection, onClose, on
               <Row label="Folders" stack>
                 <FolderPicker folders={s.folders} onChange={(folders) => set({ ...s, folders })} projects={projects} onReloadProjects={onReloadProjects} />
               </Row>
-              <Row label="Give each thread its own git worktree" hint="In the first folder from the start, and in another git folder the first time the thread edits it. Off: threads work in the folders as they are">
+              <Row label="Give each thread its own git worktree" hint="A thread starts in an empty home folder and gets a worktree in a git folder the first time it edits it. Off: threads work in the folders as they are">
                 <Toggle value={p.worktrees} onChange={(v) => setP({ worktrees: v })} label="Worktrees" />
               </Row>
               <Row label="Thread permission mode">
@@ -452,10 +452,10 @@ export function ProjectSettingsModal({ project, section, setSection, onClose, on
               <Row label="Environment variables" hint="KEY=value, one per line (.env format). Every thread's Claude, ! commands, terminals and the setup script get them" stack>
                 <Textarea mono rows={4} value={envText} onChange={(e) => setEnvText(e.target.value)} placeholder={'NODE_ENV=development\nAPI_BASE_URL=https://staging.example.com'} spellCheck={false} />
               </Row>
-              <Row label="Setup script" hint="Runs with bash in each new thread's working folder (its worktree of the first folder) before Claude starts there; not in worktrees it gets later in other repos, with the variables above. Use it to install dependencies. A failure is shown in the thread and Claude is told; it stops after 20 minutes" stack>
+              <Row label="Setup script" hint="Runs with bash in each new worktree a thread gets (in any of the repos, when it first edits it), with the variables above. Use it to install dependencies; check the repo first (e.g. [ -f package.json ] && npm ci) if the folders differ. A failure is shown in the thread and Claude is told; it stops after 20 minutes" stack>
                 <Textarea mono rows={6} value={s.setupScript || ''} onChange={(e) => set({ ...s, setupScript: e.target.value })} placeholder={'#!/bin/bash\nnpm ci'} spellCheck={false} />
               </Row>
-              <SaveBar note="Running threads pick up network and variable changes at their next turn; the setup script runs for threads started from now on." onSave={saveEnvironment} />
+              <SaveBar note="Running threads pick up network and variable changes at their next turn; the setup script runs in worktrees made from now on." onSave={saveEnvironment} />
             </>
           )}
           {section === 'usage' && (

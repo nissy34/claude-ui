@@ -263,7 +263,7 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
   const rootPick = roots.length > 1 && (
     <div className="changes-roots" role="tablist" aria-label="Repository">
       {roots.map((r, i) => (
-        <button key={i} role="tab" aria-selected={i === rootIdx} className={`chip ${i === rootIdx ? 'on' : ''}`} onClick={() => pickRoot(i ? r.name : '')} title={r.branch ? `${r.name} on ${r.branch}` : r.name}>
+        <button key={i} role="tab" aria-selected={i === rootIdx} className={`chip ${i === rootIdx ? 'on' : ''}`} onClick={() => pickRoot(r.name)} title={r.branch ? `${r.name} on ${r.branch}` : r.name}>
           {r.name}
         </button>
       ))}
@@ -292,6 +292,7 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
         )}
       </div>
     );
+  if (!data.git && data.home) return <div className="panel-empty">No repo changed yet. This thread reads the project's folders as they are, and gets its own worktree in a repo the first time it edits it.</div>;
   if (!data.git) return <div className="panel-empty">This folder isn't a git repository, so there's no change list. Edits still show as diffs in the chat.</div>;
   const add = files.reduce((n, f) => n + f.add, 0);
   const del = files.reduce((n, f) => n + f.del, 0);
@@ -387,7 +388,7 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
                     title="Open file"
                     onClick={(e) => {
                       e.stopPropagation();
-                      onOpenFile(rootIdx ? `root:${roots[rootIdx].name}:${f.path}` : f.path);
+                      onOpenFile(roots.length > 1 && rootIdx ? `root:${roots[rootIdx].name}:${f.path}` : f.path);
                     }}
                   >
                     ↗

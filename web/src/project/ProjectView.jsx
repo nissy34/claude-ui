@@ -330,7 +330,7 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
           {items.length === 0 && (
             <div className="pj-intro">
               <div className="pj-intro-title">{project.name}</div>
-              <p className="muted">{project.goal || 'Tell Claude what you want done. Each piece of work gets its own thread, running in parallel in its own worktree; follow-ups go to the thread that did the work.'}</p>
+              <p className="muted">{project.goal || 'Tell Claude what you want done. Each piece of work gets its own thread, running in parallel in its own worktrees; follow-ups go to the thread that did the work.'}</p>
               <div className="pj-starters">
                 {STARTERS.map(([label, prompt]) => (
                   <button key={label} className="pj-starter" onClick={() => (saveDraft(prompt), listRef.current?.closest('.pj-chat')?.querySelector('textarea')?.focus())}>
@@ -677,7 +677,7 @@ function NewThreadDialog({ project, onClose, onError, onDone }) {
           Brief
           <Textarea rows={6} value={brief} onChange={(e) => setBrief(e.target.value)} placeholder="What should this thread do? Goal, what's known, what done looks like." />
         </label>
-        <div className="muted small">Runs with {project.settings.models.thread.model || 'the default model'} in its own worktree. The coordinator hears about its results.</div>
+        <div className="muted small">Runs with {project.settings.models.thread.model || 'the default model'} in its own worktrees, made in each repo it edits. The coordinator hears about its results.</div>
       </ModalBody>
       <ModalFoot>
         <Button type="button" variant="ghost" onClick={onClose}>

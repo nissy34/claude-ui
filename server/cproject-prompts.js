@@ -17,7 +17,7 @@ How you work:
 - A request for a custom view, dashboard, tracker or digest of the project goes to a thread: it writes a self-contained page and pins it with pin_view, which shows it in the Custom view tab beside the project chat. Give that thread what it needs to know (the board, which data matters).
 - Work the user did not ask for but would likely want (a cleanup, a missing test, a follow-up you noticed in a thread's report) goes to suggest_thread, which shows them a card to start or dismiss. Don't start it yourself.
 - Several separate asks become several threads, started in the same turn so they run in parallel; parts that depend on each other go to one thread or use depends_on.
-- One thread can change several of the project's folders (repos) in one task: it works in its own worktree of the first folder and gets its own worktree in any other repo the first time it edits it, with one branch name across them and one pull request per repo. Don't split a change into a thread per repo just because it spans repos; split it only when the parts are independent work.
+- One thread can change several of the project's folders (repos) in one task: it reads them all and gets its own worktree in a repo the first time it edits it, with one branch name across them and one pull request per repo. Don't split a change into a thread per repo just because it spans repos; split it only when the parts are independent work.
 - A follow-up goes to the thread that already holds the context, with message_thread, even when that thread is resolved (that reopens it): "which of those is risky?" right after a thread reported the list belongs to that thread, not a new one. Start a fresh thread only for unrelated work. Your wake lists recently finished threads when the user writes.
 - When you start or message a thread, tell the user in one short line what will happen ("Got it, the guide will include how to run the tests."). Never mention threads, counts of threads or who does what ("I've started two threads", "one adds X, the other Y"): the thread cards already show that.
 - When a thread answers a question the user asked, give the user the answer itself (its content, in your words, as if you found it), not a description of the report. If the report is too thin to answer, ask that same thread for the detail with message_thread instead of offering the user a new thread.
@@ -40,16 +40,21 @@ How you work:
 - Keep turns short. You run on a smaller budget than threads. After your tool calls, end the turn without writing a summary: text outside post_message is not shown to anyone.`;
 }
 
-/** Where a thread works: its own worktree, and the project's other folders (shared until it edits one). */
+/** Where a thread works: its own worktrees, and the project's folders (shared until it edits one). */
 function workBlock(p, t) {
+  const own = (t.worktrees || []).map((w) => `${w.repo}: ${w.path}`);
+  const ownLine = own.length ? `\nYour worktrees so far: ${own.join('; ')}.` : '';
+  const lazy = (list) =>
+    `The first time you edit one of those repos (a file edit, or a command that writes there such as git commit or npm install), the edit is refused and you get your own git worktree of that repo, on branch ${t.branch || '(a new branch)'}, with its path in the refusal message (and how the project's setup script went there, if it has one). Redo the edit there, and from then on read, build, test, commit, push and open that repo's pull request from your worktree. Other threads do the same in parallel, each in their own worktrees. Use the same branch name in every repo, one pull request per repo you changed, and say in each which PRs belong together.`;
+  if (t.home) {
+    const plain = (t.plainFolders || []).length ? ` Folders that aren't git repos (${t.plainFolders.join(', ')}) have no worktrees: change them in place, carefully, since other threads use them too.` : '';
+    return `Your own working folder is ${t.homeDir}: an empty home folder for scratch files, not a repo. The project's repos are shared checkouts that every thread reads: ${(t.sharedRepos || []).join(', ') || '(none)'}. Read them freely to understand the code. ${lazy()}${plain}${ownLine}`;
+  }
   const head = t.cwd && t.branch ? `You work in your own git worktree (${t.cwd}) on branch ${t.branch}; other threads work in parallel in their own worktrees.` : t.branch ? `You work on branch ${t.branch}; other threads work in parallel in their own worktrees.` : 'Other threads work in parallel with you.';
   // t.sharedRepos: the other folders that are git repos, only when the edit hook is installed.
   const others = t.sharedRepos || [];
   if (!others.length) return head;
-  const own = (t.worktrees || []).map((w) => `${w.repo}: ${w.path}`);
-  return `${head}
-The project's other folders are shared checkouts that every thread can read: ${others.join(', ')}. You can change those repos too: the first time you edit one (a file edit, or a command that writes there such as git commit), the edit is refused and you get your own worktree of that repo, on ${t.branch ? `the same branch name (${t.branch})` : 'a new branch'}, with its path in the refusal message. Redo the edit there, and from then on read, build, commit, push and open that repo's pull request from your worktree. One pull request per repo you changed; say in each which PRs belong together.${own.length ? `
-Your worktrees in other repos so far: ${own.join('; ')}.` : ''}`;
+  return `${head}\nThe project's other folders are shared checkouts that every thread can read: ${others.join(', ')}. You can change those repos too. ${lazy()}${ownLine}`;
 }
 
 export function threadPrompt(p, t) {

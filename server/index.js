@@ -982,7 +982,10 @@ app.post(
       });
       noFolder = !folders.length;
     } else if (!noFolder) {
-      folders = [{ path: resolveDir(cwd), worktree: !!worktree, branch: typeof req.body?.branch === 'string' && req.body.branch ? req.body.branch : undefined }];
+      // A terminal for a project thread may start in the thread's own folder (its home folder is in the data dir).
+      const parentDir = parentId && store.get(parentId)?.meta.cwd;
+      const dir = parentDir && typeof cwd === 'string' && fs.existsSync(cwd) && fs.realpathSync(cwd) === fs.realpathSync(parentDir) ? fs.realpathSync(cwd) : resolveDir(cwd);
+      folders = [{ path: dir, worktree: !!worktree, branch: typeof req.body?.branch === 'string' && req.body.branch ? req.body.branch : undefined }];
     }
     const label = name || (typeof prompt === 'string' && prompt.trim() ? prompt.trim().slice(0, 40) : 'chat');
     const ws = noFolder ? null : await prepareWorkspace(folders, label);
@@ -1302,18 +1305,19 @@ onSignedIn((name, from) => {
 
 /** The folders whose changes a chat shows: its own, then its other worktrees (other repos). */
 function workRoots(s) {
-  const out = [{ path: s.meta.cwd, name: path.basename(s.meta.worktree?.repo || s.meta.project || s.meta.cwd), branch: s.meta.worktree?.branch }];
+  // A project thread in a home folder: only the worktrees it got (the home folder itself has no repo).
+  const out = s.meta.home ? [] : [{ path: s.meta.cwd, name: path.basename(s.meta.worktree?.repo || s.meta.project || s.meta.cwd), branch: s.meta.worktree?.branch }];
   for (const w of worktreesOf(s.meta)) {
     if (!w.path || w.path === s.meta.cwd || (w === s.meta.worktree && s.meta.worktreeRemoved) || !fs.existsSync(w.path)) continue;
     out.push({ path: w.path, name: path.basename(w.repo || w.path), branch: w.branch });
   }
-  return out;
+  return out.length ? out : [{ path: s.meta.cwd, name: 'home', home: true }];
 }
 
 /** ?root=<repo name> (from `roots`); none is the chat's own folder. A repo that is gone is an error, not another repo. */
 function pickRoot(roots, name) {
   if (!name) return roots[0];
-  const r = roots.slice(1).find((x) => x.name === String(name));
+  const r = roots.find((x) => x.name === String(name));
   if (!r) throw new Error(`No worktree of ${String(name).slice(0, 80)} in this chat any more`);
   return r;
 }
@@ -1329,6 +1333,7 @@ app.get(
     const data = await getChanges(root.path, { base: typeof req.query.base === 'string' ? req.query.base : undefined, ignoreWs: req.query.ws === '0' });
     // Files Claude wrote in this chat, relative to the folder, for "Claude's edits only".
     if (data.git) data.claude = writtenPaths(s, root.path);
+    if (root.home) data.home = true; // a thread that hasn't changed any repo yet
     if (roots.length > 1) data.roots = roots.map((r) => ({ name: r.name, branch: r.branch || null }));
     res.json(data);
   })
