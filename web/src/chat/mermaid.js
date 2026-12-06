@@ -3,16 +3,25 @@
 // swaps in the diagram. The mermaid library is only downloaded once a diagram is on screen.
 // A block inside a message that is still streaming waits until the message is complete, a source
 // that does not parse keeps showing as code, and the drawing follows the light/dark theme.
+import DOMPurify from 'dompurify';
 
 let lib = null; // Promise<mermaid>
 let queue = Promise.resolve(); // mermaid.render is not safe to run concurrently
 let seq = 0;
+let uses = 0; // makes each inserted SVG's ids unique, so two copies of one diagram don't share markers
 const cache = new Map(); // `${theme}\n${src}` -> { svg } | { error }
 
 const theme = () => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
 
 function load() {
-  if (!lib) lib = import('mermaid').then((m) => m.default);
+  if (!lib)
+    lib = import('mermaid').then(
+      (m) => m.default,
+      (e) => {
+        lib = null; // a failed download (network blip, redeploy) is retried next time
+        throw Object.assign(e, { loadFailed: true });
+      },
+    );
   return lib;
 }
 
@@ -35,12 +44,19 @@ function draw(src, t) {
   const job = queue.then(async () => {
     if (cache.has(key)) return cache.get(key);
     let out;
+    let mermaid;
     try {
-      const mermaid = await load();
+      mermaid = await load();
+    } catch {
+      return { error: "Couldn't load the diagram library", retry: true }; // not cached
+    }
+    try {
       configure(mermaid, t);
       await mermaid.parse(src);
-      const { svg } = await mermaid.render(`mermaid-svg-${++seq}`, src);
-      out = { svg };
+      const id = `mermaid-svg-${++seq}`;
+      const { svg } = await mermaid.render(id, src);
+      // Sanitized like the rest of rendered markdown; flowchart labels are HTML inside <foreignObject>.
+      out = { svg: DOMPurify.sanitize(svg, { ADD_TAGS: ['foreignObject'], HTML_INTEGRATION_POINTS: { foreignobject: true } }), id };
     } catch (e) {
       out = { error: String(e?.message || e).split('\n')[0] };
     }
@@ -65,8 +81,15 @@ async function render(block) {
   const res = await draw(src, t);
   if (block.dataset.mermaidKey !== key) return; // re-rendered meanwhile
   const toggle = block.querySelector('.mermaid-toggle');
+  if (res.retry) {
+    delete block.dataset.mermaidKey; // try again shortly
+    setTimeout(schedule, 5000);
+    return;
+  }
   if (res.svg) {
-    view.innerHTML = res.svg;
+    const re = new RegExp(`${res.id}(?!\\d)`, 'g');
+    view.innerHTML = res.svg.replace(re, `${res.id}-${++uses}`);
+    block.removeAttribute('title');
     block.classList.add('drawn');
     block.classList.remove('failed');
     if (toggle) {
@@ -83,12 +106,21 @@ async function render(block) {
 }
 
 let timer = null;
+let waiting = null;
 function scan() {
   timer = null;
+  let streaming = false;
   for (const block of document.querySelectorAll('.mermaid-block')) {
-    if (block.closest('.md.streaming')) continue; // half-written source: wait for the full message
+    if (block.closest('.md.streaming')) {
+      streaming = true; // half-written source: wait for the full message
+      continue;
+    }
     render(block);
   }
+  // A message finishing only changes a class, which isn't watched (that would see every class
+  // change in the app); look again shortly while a block waits.
+  clearTimeout(waiting);
+  if (streaming) waiting = setTimeout(schedule, 400);
 }
 function schedule() {
   if (!timer) timer = setTimeout(scan, 60);
@@ -97,16 +129,12 @@ function schedule() {
 function start() {
   const watch = new MutationObserver((records) => {
     for (const r of records) {
-      if (r.type === 'attributes') {
-        if (r.target.classList?.contains('md')) return schedule(); // a message finished streaming
-        continue;
-      }
       for (const n of r.addedNodes) {
         if (n.nodeType === 1 && (n.classList?.contains('mermaid-block') || n.querySelector?.('.mermaid-block'))) return schedule();
       }
     }
   });
-  watch.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+  watch.observe(document.body, { childList: true, subtree: true });
   new MutationObserver(schedule).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   schedule();
 }

@@ -66,7 +66,7 @@ const seq = [
   "    end",
   "    Main-->>Caller: 200 {status, payload}",
 ].join("\n");
-const reply = `Here is the flow.\n\n\`\`\`mermaid\n${seq}\n\`\`\`\n\nAnd a broken one:\n\n\`\`\`mermaid\nnot a diagram at all ((\n\`\`\`\n\nDone.`;
+const reply = `Here is the flow.\n\n\`\`\`mermaid\n${seq}\n\`\`\`\n\nAgain:\n\n\`\`\`mermaid\n${seq}\n\`\`\`\n\nAnd a broken one:\n\n\`\`\`mermaid\nnot a diagram at all ((\n\`\`\`\n\nDone.`;
 const doc = `# Delivery\n\n\`\`\`mermaid\nflowchart LR\n  A[Caller] --> B{Row?}\n  B -->|yes| C[Publish]\n  B -->|no| D[404]\n\`\`\`\n`;
 
 const server = spawn(process.execPath, [path.join(here, "..", "server", "index.js")], { env, stdio: ["ignore", "pipe", "pipe"] });
@@ -117,6 +117,10 @@ try {
       await failed.waitFor({ timeout: 10_000 }).catch(() => {});
       check((await failed.count()) === 1 && (await failed.locator("pre").isVisible()), "a source that doesn't parse stays as code");
       check(await failed.locator(".mermaid-toggle").isHidden(), "…with no Code/Diagram switch");
+      await page.locator(".mermaid-block.drawn").nth(1).waitFor({ timeout: 10_000 }).catch(() => {});
+      // (ids mermaid scopes by diagram: the svg, its styles' selector and its arrowhead markers)
+      const ids = await page.$$eval(".mermaid-view [id*=mermaid-svg]", (els) => els.map((e) => e.id));
+      check(ids.length > 0 && new Set(ids).size === ids.length, "two copies of one diagram don't share element ids", ids.filter((x, i) => ids.indexOf(x) !== i).slice(0, 5));
       check((await page.locator("[id^=dmermaid]").count()) === 0, "no mermaid error box is left on the page");
       if (shots) await drawn.screenshot({ path: path.join(shots, `${vp.name}-light.png`) });
       const lightFill = await drawn.locator(".mermaid-view svg rect.actor").first().evaluate((el) => getComputedStyle(el).fill).catch(() => "");
@@ -160,7 +164,10 @@ try {
 } finally {
   await browser?.close();
   server.kill();
-  fs.rmSync(tmp, { recursive: true, force: true });
+  await sleep(300);
+  try {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  } catch {}
 }
 console.log(failures ? `${failures} failed` : "all passed");
 process.exit(failures ? 1 : 0);
