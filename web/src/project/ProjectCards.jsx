@@ -14,13 +14,23 @@ export function Md({ text }) {
   return <div className="md" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
-export function StatusPill({ status, stuck }) {
+export function StatusPill({ status, stuck, needsYou }) {
   if (stuck) return <Pill tone="warn">Stuck</Pill>;
-  return (
+  const pill = (
     <Pill tone={STATUS_TONE[status]} className={`st-${status}`}>
       {status === 'working' && <span className="pulse-dot" />}
       {STATUS_LABEL[status] || status}
     </Pill>
+  );
+  // Working with an open card: both are true, so both show.
+  if (!needsYou || status === 'waiting') return pill;
+  return (
+    <>
+      {pill}
+      <Pill tone="accent" className="st-needs" title="A decision or prompt waits on you">
+        Needs you
+      </Pill>
+    </>
   );
 }
 
@@ -66,7 +76,7 @@ export function ThreadCard({ projectId, thread, onOpen, onError, compact, action
     <Card className={`pj-thread ${compact ? 'compact' : ''} st-${t.status}`}>
       <div className="pj-thread-head" onClick={() => onOpen?.(t.id)} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && onOpen?.(t.id)}>
         <span className="pj-thread-title">{t.title}</span>
-        <StatusPill status={t.status} stuck={t.stuck} />
+        <StatusPill status={t.status} stuck={t.stuck} needsYou={t.needsYou} />
       </div>
       <div className="pj-thread-meta">
         <Progress progress={t.progress} />
@@ -202,7 +212,7 @@ export function DecisionCard({ projectId, decision, threadTitle, onError, onOpen
     }
     setBusy(false);
   };
-  const by = d.answer?.by?.kind === 'desktop' ? ' (via Claude Desktop)' : '';
+  const by = d.answer?.by?.kind === 'desktop' ? ' (via Claude Desktop)' : d.answer?.by?.kind === 'coordinator' ? ' (from your message in the chat)' : '';
   return (
     <Card className={`pj-decision ${d.answer ? 'answered' : ''}`}>
       <div className="pj-decision-from">

@@ -113,9 +113,12 @@ export function PrChip({ pr, repo }) {
   );
 }
 
+/** Something in the thread waits on you, even while it works (older servers: only the Waiting status). */
+export const needsYou = (t) => t.status === 'waiting' || !!t.needsYou;
+
 /** One line on what a thread needs from you, or what it last said. */
 export function threadLine(t, decisions) {
-  if (t.status === 'waiting') {
+  if (t.status === 'waiting' || t.needsYou) {
     const d = decisions.find((x) => x.thread === t.id && !x.answer);
     if (d) return `Decision: ${d.question}`;
     if (t.pendingPermissions) return 'Needs your permission to continue';
@@ -128,7 +131,7 @@ export function threadLine(t, decisions) {
 
 // ---------------------------------------------------------------- the panel
 export default function ProjectPanel({ project, tab, setTab, threadId, openThread, onSelect, onError, onNewThread, reload, onFullUsage, side, docs }) {
-  const waiting = project.threads.filter((t) => t.status === 'waiting').length;
+  const waiting = project.threads.filter(needsYou).length;
   if (threadId && project.threads.some((t) => t.id === threadId))
     return <ThreadPane project={project} threadId={threadId} onBack={() => openThread(null)} onSelect={onSelect} openThread={openThread} onError={onError} onFullUsage={onFullUsage} reload={reload} side={side} docs={docs} />;
   return (
@@ -288,6 +291,8 @@ function ThreadsList({ project, openThread }) {
 
 function ThreadRow({ t, project, onOpen }) {
   const line = threadLine(t, project.decisions);
+  // Working, but something waits on you too (usually an open decision card): show both.
+  const alsoNeedsYou = t.needsYou && t.status !== 'waiting';
   const extras = t.pr?.url || t.sideOf;
   return (
     <div className={`pjp-row st-${t.status}`} role="button" tabIndex={0} onClick={onOpen} onKeyDown={(e) => e.key === 'Enter' && onOpen()}>
@@ -295,6 +300,11 @@ function ThreadRow({ t, project, onOpen }) {
       <div className="pjp-row-main">
         <div className="pjp-row-top">
           <span className="pjp-row-title">{t.title}</span>
+          {alsoNeedsYou && (
+            <span className="pjp-needs" title="Still working; a decision or prompt waits on you">
+              Needs you
+            </span>
+          )}
           <span className="pjp-row-time">{short(t.lastActivity)}</span>
         </div>
         {line && <div className="pjp-row-line">{line}</div>}

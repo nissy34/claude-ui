@@ -466,11 +466,16 @@ export function reduce(st, ev) {
   return st;
 }
 
-/** Status precedence: anything that needs you wins over anything merely busy. */
+/**
+ * Status precedence: anything that blocks the thread on you wins over anything merely busy. An open
+ * decision card alone does not block a turn in progress (the thread keeps working on its recommended
+ * option), so a busy thread with only an open card shows Working; threadNeedsYou() still flags the card.
+ */
 export function threadStatus(st, t, live = {}) {
   if (!t) return 'idle';
   if (t.resolved) return 'resolved';
-  const waiting = Object.values(st.decisions).some((d) => d.thread === t.id && !d.answer) || live.pending > 0 || !!t.error;
+  const blocked = live.pending > 0 || !!t.error;
+  const waiting = blocked || (openCard(st, t) && !live.busy);
   if (t.snoozedUntil && t.snoozedUntil > (live.now || Date.now()) && !waiting) return 'snoozed';
   if (waiting) return 'waiting';
   if (live.busy) return 'working';
@@ -480,6 +485,14 @@ export function threadStatus(st, t, live = {}) {
   if (open.length && open.every((x) => x.state === 'OPEN' && (x.review === 'APPROVED' || x.autoMerge))) return 'landing';
   if (open.length) return 'review';
   return 'idle';
+}
+
+const openCard = (st, t) => Object.values(st.decisions).some((d) => d.thread === t.id && !d.answer);
+
+/** Something in this thread waits for you: an open decision card, a permission prompt or an error. Shown as a badge even while it works. */
+export function threadNeedsYou(st, t, live = {}) {
+  if (!t || t.resolved) return false;
+  return openCard(st, t) || live.pending > 0 || !!t.error;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -708,6 +721,11 @@ export class Project {
       case 'decision.answered': {
         const d = this.state.decisions[ev.body.id];
         if (!d) return [];
+        if (ev.from?.kind === 'coordinator') {
+          // Closed from the project chat: the coordinator knows already, and when it also handed the user's
+          // words to the thread this turn (message_thread), that message is the thread's wake. Skip the duplicate.
+          return d.thread && !ev.body.relayed ? [{ s: d.thread }] : [];
+        }
         const asker = d.thread || c;
         return asker ? [{ s: asker, user: ev.trust === 'principal' }] : [];
       }
@@ -777,7 +795,7 @@ export class Project {
   }
 
   afterEvent(ev) {
-    if (ev.type === 'decision.answered' && ev.trust === 'principal') this.decisionNote(ev);
+    if (ev.type === 'decision.answered' && (ev.trust === 'principal' || (ev.from?.kind === 'coordinator' && ev.cites?.length))) this.decisionNote(ev);
     if (ev.type === 'user.message' && ev.thread && ev.trust === 'principal' && (ev.body.where === 'thread' || ev.body.where === 'steer')) this.correctionNote(ev);
     if (ev.type === 'thread.resolved') this.dependencyLanded(ev.thread);
     if (ev.type === 'files.changed') this.overlapCheck(ev.thread);
@@ -933,11 +951,13 @@ export class Project {
     if (!d) return;
     const text = clipText(`"${d.question}" → "${ev.body.label}"${ev.body.note ? `, with the note: "${ev.body.note}"` : ''}`, 600);
     const asker = d.thread || this.state.coordinator;
-    const pushTo = this.openThreads().map((t) => t.id).filter((x) => x !== asker);
+    // Closed from the chat and already passed on with message_thread: the asker gets no wake, so the note tells it the card is closed.
+    const pushTo = this.openThreads().map((t) => t.id).filter((x) => x !== asker || ev.body.relayed);
     const id = newId('note');
     // The coordinator already hears its own card's answer; a thread's card reaches it batched.
-    this.append({ type: 'note.shared', from: { kind: 'user' }, trust: 'principal', thread: d.thread || undefined, body: { id, kind: 'decision', text, files: [], durable: true, forCoordinator: !!d.thread, pushTo, decision: d.id } });
-    this.noteToMemory({ id, kind: 'decision', text, where: d.thread ? `card from thread "${this.state.threads[d.thread]?.title}"` : 'card from the coordinator' });
+    this.append({ type: 'note.shared', from: { kind: 'user' }, trust: 'principal', thread: d.thread || undefined, body: { id, kind: 'decision', text, files: [], durable: true, forCoordinator: !!d.thread && ev.from?.kind !== 'coordinator', pushTo, decision: d.id } });
+    const inChat = ev.from?.kind === 'coordinator' ? ', said in the project chat' : '';
+    this.noteToMemory({ id, kind: 'decision', text, where: `${d.thread ? `card from thread "${this.state.threads[d.thread]?.title}"` : 'card from the coordinator'}${inChat}` });
   }
 
   /** You typed to a thread: kept as a decision note (searchable); the coordinator sees it at its next wake. */
@@ -1080,7 +1100,7 @@ export class Project {
       .map((t) => {
         const st = this.statusOf(t.id);
         const step = st === 'resolved' ? null : t.checklist?.steps?.find((x) => x.status === 'in_progress')?.step;
-        const waits = [...(t.dependsOn || []).filter((d) => !this.state.threads[d]?.resolved).map((d) => `thread "${this.state.threads[d]?.title || d}"`), ...(st === 'waiting' ? ['the user'] : [])];
+        const waits = [...(t.dependsOn || []).filter((d) => !this.state.threads[d]?.resolved).map((d) => `thread "${this.state.threads[d]?.title || d}"`), ...(this.needsYou(t.id) ? ['the user'] : [])];
         return {
           id: t.id,
           text: `- ${t.id} "${t.title}" · ${STATUS_LABEL[st]}${step ? ` · now: ${clipText(step, 100)}` : ''}${t.checklist?.steps?.length ? ` (${t.checklist.steps.filter((x) => x.status === 'completed').length}/${t.checklist.steps.length})` : ''}\n  brief: ${clipText(String(t.brief || '').replace(/\s+/g, ' '), 140)}${t.lastPost ? `\n  last post (${t.lastPost.kind}): ${clipText(t.lastPost.text.replace(/\s+/g, ' '), 200)}` : ''}${t.changedFiles?.length ? `\n  changed: ${t.changedFiles.slice(0, 8).join(', ')}${t.changedFiles.length > 8 ? ` +${t.changedFiles.length - 8}` : ''}` : ''}${waits.length ? `\n  waits on: ${waits.join(', ')}` : ''}${threadPrs(t).map((x) => `\n  PR: ${x.url} (${String(x.state || '').toLowerCase()})`).join('')}`,
@@ -1128,6 +1148,10 @@ export class Project {
 
   statusOf(sid) {
     return threadStatus(this.state, this.state.threads[sid], this.liveOf(sid));
+  }
+
+  needsYou(sid) {
+    return threadNeedsYou(this.state, this.state.threads[sid], this.liveOf(sid));
   }
 
   runningThreadTurns() {
@@ -1498,7 +1522,7 @@ export class Project {
         // Cards the user answered in this thread since its last post, so the coordinator knows the choice.
         const prev = [...this.events].reverse().find((x) => x.thread === e.thread && x.type === 'thread.post' && x.id < e.id);
         const answered = Object.values(this.state.decisions).filter((d) => d.thread === e.thread && d.answer && !d.answer.withdrawn && (!prev || d.answer.ts > prev.ts));
-        const dec = answered.map((d) => `\nThe user answered this thread's card "${d.question}": "${d.answer.label}"${d.answer.note ? ` (note: ${d.answer.note})` : ''}${d.answer.by?.kind === 'user' ? '' : ' (via Claude Desktop)'}.`).join('');
+        const dec = answered.map((d) => `\nThe user answered this thread's card "${d.question}": "${d.answer.label}"${d.answer.note ? ` (note: ${d.answer.note})` : ''}${d.answer.by?.kind === 'user' ? '' : d.answer.by?.kind === 'coordinator' ? ' (said in the project chat)' : ' (via Claude Desktop)'}.`).join('');
         const open = Object.values(this.state.decisions).filter((d) => d.thread === e.thread && !d.answer);
         const asked = open.map((d) => `\nThis thread already asked the user with decision card ${d.id}: "${d.question}". The card is shown in the project chat and the answer goes to the thread. Don't ask it again.`).join('');
         const saw = b.userSaw ? '\nThe user was typing to this thread directly while it worked and has read this there: relay only what answers something they asked in the project chat, and do not repeat the rest.' : '';
@@ -1506,7 +1530,8 @@ export class Project {
       }
       case 'decision.answered': {
         const d = this.state.decisions[b.id];
-        return `Your decision card "${d?.question}" was answered: option ${b.choice + 1}, "${b.label}"${b.note ? `. Note: ${b.note}` : ''}.${e.trust === 'principal' ? '' : ' (Answered through Claude Desktop on behalf of the user.)'}`;
+        const via = e.trust === 'principal' ? '' : e.from?.kind === 'coordinator' ? " The user said this in the project chat (their words are cited below) and the coordinator closed the card for them; nobody else will pass it on." : ' (Answered through Claude Desktop on behalf of the user.)';
+        return `Your decision card "${d?.question}" was answered: option ${b.choice + 1}, "${b.label}"${b.note ? `. Note: ${b.note}` : ''}.${via}`;
       }
       case 'reminder.due':
         return `Your reminder is due${b.note ? `: ${b.note}` : ''}. Check on what you were waiting for.`;
@@ -1755,6 +1780,8 @@ export class Project {
       title: t.title,
       status,
       statusLabel: STATUS_LABEL[status],
+      // Waits on you (open card, permission prompt, error), also while it keeps working: the badge counts these.
+      needsYou: this.needsYou(t.id),
       createdAt: t.createdAt,
       lastActivity: Math.max(t.lastActivity || 0, s?.meta.lastActivity || 0),
       checklist: t.checklist,
@@ -1801,6 +1828,7 @@ export class Project {
     const threads = Object.values(this.state.threads).map((t) => this.threadSummary(t));
     const counts = {};
     for (const t of threads) counts[t.status] = (counts[t.status] || 0) + 1;
+    const needsYou = threads.filter((t) => t.needsYou).length;
     const openDecisions = Object.values(this.state.decisions).filter((d) => !d.answer).length;
     const coord = this.session(this.state.coordinator);
     return {
@@ -1811,7 +1839,7 @@ export class Project {
       lastActivity: this.events[this.events.length - 1]?.ts || this.settings.createdAt,
       counts,
       threadCount: threads.length,
-      attention: (counts.waiting || 0) + (counts.review || 0) + (coordinatorDecisions(this.state) ? 1 : 0) + (this.state.paused ? 1 : 0),
+      attention: needsYou + (counts.review || 0) + (coordinatorDecisions(this.state) ? 1 : 0) + (this.state.paused ? 1 : 0),
       openDecisions,
       coordinatorBusy: !!coord && coord.turns > 0,
       paused: this.state.paused,
@@ -1890,7 +1918,7 @@ export class Project {
       .map((t) => {
         const st = this.statusOf(t.id);
         const steps = t.checklist?.steps || [];
-        const waits = [...(t.dependsOn || []).filter((d) => !this.state.threads[d]?.resolved).map((d) => this.state.threads[d]?.title || d), ...(st === 'waiting' ? ['you'] : [])];
+        const waits = [...(t.dependsOn || []).filter((d) => !this.state.threads[d]?.resolved).map((d) => this.state.threads[d]?.title || d), ...(this.needsYou(t.id) ? ['you'] : [])];
         return {
           id: t.id,
           title: t.title,
@@ -2216,14 +2244,14 @@ export class ProjectEngine {
     return p.append({ type: 'user.message', thread: sid, from: { kind: from }, trust: from === 'user' ? 'principal' : 'relay', body: { where: 'steer', text: clipText(text, 20_000) } });
   }
 
-  answerDecision(p, id, { choice, note }, { by = 'user' } = {}) {
+  answerDecision(p, id, { choice, note }, { by = 'user', cites, relayed = false } = {}) {
     const d = p.state.decisions[id];
     if (!d) throw new Error('No such decision');
     if (d.answer) throw new Error(d.answer.withdrawn ? 'That decision was withdrawn' : 'That decision was already answered');
     if (by !== 'user' && d.irreversible) throw new Error('This decision is about a step that cannot be undone, so only the user can answer it in the web UI.');
     const i = Number(choice);
     if (!Number.isInteger(i) || i < 0 || i >= d.options.length) throw new Error(`choice must be 0 to ${d.options.length - 1}`);
-    return p.append({ type: 'decision.answered', from: { kind: by }, trust: by === 'user' ? 'principal' : 'relay', thread: d.thread || undefined, body: { id, choice: i, label: d.options[i].label, note: clipText(String(note || ''), 2000) } });
+    return p.append({ type: 'decision.answered', from: { kind: by }, trust: by === 'user' ? 'principal' : 'relay', thread: d.thread || undefined, ...(cites?.length ? { cites } : {}), body: { id, choice: i, label: d.options[i].label, note: clipText(String(note || ''), 2000), ...(relayed ? { relayed: true } : {}) } });
   }
 
   resolveThread(p, sid, { by = 'user', resolved = true, inThread = false } = {}) {
@@ -2933,6 +2961,26 @@ export class ProjectEngine {
         p.append({ type: 'decision.requested', from: me, trust: 'relay', thread: isCoord ? undefined : s.id, body: { id, question: clipText(question, 300), options: options.map((o) => ({ label: clipText(o.label, 60), consequence: clipText(o.consequence, 240) })), recommended: rec, reason: clipText(a.reason || '', 300), irreversible: !!a.irreversible } });
         return { ok: true, decision_id: id, note: "The card is shown to the user. Their answer arrives as a new event that wakes you; keep working on the recommended option meanwhile unless the step can't be undone." };
       }
+      case 'answer_decision': {
+        // The user stated their choice in the project chat: close the card with it, so the card doesn't sit open.
+        const d = p.state.decisions[String(a.decision_id || a.id || '')];
+        if (!d) throw new Error('No such decision_id. Open cards are listed in your board and wakes.');
+        const cites = (Array.isArray(a.cite_ids) ? a.cite_ids : [a.cite_ids]).map(String).filter((cid) => {
+          const c = p.byId.get(cid);
+          return c?.type === 'user.message' && c.trust === 'principal' && c.body?.where === 'chat' && c.ts >= d.ts;
+        });
+        if (!cites.length) throw new Error("cite_ids is required: the event id of the user's own message in the project chat, sent after the card was asked, that states the choice. Only the user decides; without their words, leave the card open.");
+        // Skip the thread's wake only when this turn's message_thread to it already carried these same words.
+        const relayed = !!d.thread && cites.some((cid) => info.handedCites?.get(d.thread)?.has(cid));
+        const ev = this.answerDecision(p, d.id, { choice: a.choice, note: a.note }, { by: 'coordinator', cites, relayed });
+        (info.answered ||= new Set()).add(d.thread);
+        const note = !d.thread
+          ? 'Card closed with the user\'s answer.'
+          : relayed
+            ? 'Card closed. Your message_thread this turn already carries the user\'s words, so the thread gets no second wake; a note tells it the card is closed.'
+            : "Card closed. The thread gets the answer with the user's cited words: don't also message_thread the same thing. Extra instructions belong in note.";
+        return { ok: true, event_id: ev.id, note };
+      }
       case 'react': {
         const target = String(a.event_id || a.message_id || '');
         if (!p.byId.get(target)) throw new Error('No such event id');
@@ -2982,7 +3030,9 @@ export class ProjectEngine {
         const command = isCoord ? handedCommand(a.command) : null;
         const ev = p.append({ type: 'session.message', from: me, trust: 'relay', thread: to, cites: a.cite_ids, body: { to, text: clipText(text, 20_000), ...(command ? { command } : {}) } });
         if (isCoord) p.handedTo(info, to);
-        return { ok: true, event_id: ev.id, status: STATUS_LABEL[p.statusOf(to)], note: s.isBusy?.() ? 'Delivered when that thread is idle.' : 'Delivered.' };
+        if (isCoord && Array.isArray(a.cite_ids)) for (const cid of a.cite_ids) ((info.handedCites ||= new Map()).get(to) || info.handedCites.set(to, new Set()).get(to)).add(String(cid));
+        const dup = info.answered?.has(to) ? ' (You closed its card with answer_decision this turn, which already gave it the answer: next time put extra words in that call\'s note instead.)' : '';
+        return { ok: true, event_id: ev.id, status: STATUS_LABEL[p.statusOf(to)], note: (this.store.get(to)?.isBusy?.() ? 'Delivered when that thread is idle.' : 'Delivered.') + dup };
       }
       case 'message_coordinator': {
         const text = String(a.text ?? a.message ?? '').trim();
@@ -2993,7 +3043,7 @@ export class ProjectEngine {
       case 'list_threads': {
         const all = Object.values(p.state.threads).map((t) => p.threadSummary(t));
         const list = a.include_resolved ? all : all.filter((t) => t.status !== 'resolved');
-        return { threads: list.map((t) => ({ thread_id: t.id, title: t.title, status: t.statusLabel, checklist: t.progress ? `${t.progress.done}/${t.progress.total}` : null, last_post: t.lastPost ? { kind: t.lastPost.kind, text: clipText(t.lastPost.text, 400) } : null, branch: t.branch, pr: t.pr?.url || null, ...(threadPrs(t).length > 1 ? { prs: threadPrs(t).map((x) => x.url) } : {}), waiting_on_user: t.status === 'waiting' })), running_turns: p.runningThreadTurns() };
+        return { threads: list.map((t) => ({ thread_id: t.id, title: t.title, status: t.statusLabel, checklist: t.progress ? `${t.progress.done}/${t.progress.total}` : null, last_post: t.lastPost ? { kind: t.lastPost.kind, text: clipText(t.lastPost.text, 400) } : null, branch: t.branch, pr: t.pr?.url || null, ...(threadPrs(t).length > 1 ? { prs: threadPrs(t).map((x) => x.url) } : {}), waiting_on_user: !!t.needsYou })), running_turns: p.runningThreadTurns() };
       }
       case 'read_thread': {
         const id = threadArg(a.thread_id ?? a.id);
@@ -3119,8 +3169,8 @@ function handedCommand(cmd) {
   return clipText(c, 2000);
 }
 
-const MUTATING = new Set(['suggest_thread', 'start_thread', 'message_thread', 'message_coordinator', 'post_message', 'request_decision', 'follow_up', 'share']);
-export const COORDINATOR_TOOLS = ['post_message', 'start_thread', 'suggest_thread', 'message_thread', 'list_threads', 'read_thread', 'board', 'project_search', 'stop_thread', 'resolve_thread', 'request_decision', 'react', 'follow_up', 'set_policy', 'set_reminder', 'memory_list', 'memory_read', 'memory_write', 'memory_delete'];
+const MUTATING = new Set(['suggest_thread', 'start_thread', 'message_thread', 'message_coordinator', 'post_message', 'request_decision', 'answer_decision', 'follow_up', 'share']);
+export const COORDINATOR_TOOLS = ['post_message', 'start_thread', 'suggest_thread', 'message_thread', 'list_threads', 'read_thread', 'board', 'project_search', 'stop_thread', 'resolve_thread', 'request_decision', 'answer_decision', 'react', 'follow_up', 'set_policy', 'set_reminder', 'memory_list', 'memory_read', 'memory_write', 'memory_delete'];
 export const THREAD_TOOLS = ['post_message', 'update_checklist', 'request_decision', 'message_coordinator', 'message_thread', 'react', 'set_reminder', 'share', 'project_search', 'board', 'read_thread', 'pin_view', 'resolve', 'list_threads', 'memory_list', 'memory_read', 'memory_write', 'memory_delete'];
 
 function parseSteps(a) {

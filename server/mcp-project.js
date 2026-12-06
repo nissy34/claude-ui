@@ -66,6 +66,22 @@ const pinView = {
   inputSchema: { type: 'object', properties: { path: { type: 'string', description: 'The .html file, absolute or relative to your working folder.' }, title: { type: 'string' } }, required: ['path'] },
 };
 
+const answerDecision = {
+  name: 'answer_decision',
+  description:
+    "Close an open decision card (a thread's or yours) with the choice the user stated in the project chat, so the card doesn't stay open and the thread doesn't look stuck on them. Cite the user's message; the thread gets the answer with the user's words, so don't also message_thread it. Refused without a cited user message, and for cards about a step that cannot be undone (only the user can tap those).",
+  inputSchema: {
+    type: 'object',
+    properties: {
+      decision_id: { type: 'string', description: 'The card id (dec_...), from the open cards list or the wake.' },
+      choice: { type: 'number', description: 'Index of the option the user picked, from 0.' },
+      note: { type: 'string', description: "Anything else the user said that the thread needs, e.g. a condition on the choice." },
+      cite_ids: { ...cite, description: "Event ids of the user's own messages in the project chat that state the choice. Required." },
+    },
+    required: ['decision_id', 'choice', 'cite_ids'],
+  },
+};
+
 const COORDINATOR = [
   { name: 'post_message', description: 'Post a message to the user in the project chat. This is the only way the user sees what you say. Lead with the outcome or the ask; keep it short.', inputSchema: { type: 'object', properties: { text: { type: 'string', description: 'Markdown.' }, thread_id: { type: 'string', description: 'The thread this post is about, if one: the chat labels it with that thread.' }, thread_ids: { type: 'array', items: { type: 'string' }, description: 'Several threads this post is about (a joint report): labeled "N threads".' }, cite_ids: cite }, required: ['text'] } },
   {
@@ -108,6 +124,7 @@ const COORDINATOR = [
   { name: 'stop_thread', description: "Stop a thread's current turn and drop what was queued for it.", inputSchema: { type: 'object', properties: { thread_id: { type: 'string' } }, required: ['thread_id'] } },
   { name: 'resolve_thread', description: 'Mark a thread Resolved when its work has ended (or reopen=true to reopen it).', inputSchema: { type: 'object', properties: { thread_id: { type: 'string' }, reopen: { type: 'boolean' } }, required: ['thread_id'] } },
   decision,
+  answerDecision,
   react,
   {
     name: 'follow_up',
