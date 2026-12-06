@@ -4,7 +4,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { api, timeAgo } from '../api.js';
 import { Button, IconButton, Input, Menu, MenuSeparator, Modal, ModalBody, ModalHead, Spinner, Textarea } from '../ui/index.jsx';
 import { confirmDialog, promptDialog } from '../ui/dialogs.jsx';
-import { DecisionCard, Md, MemoryUpdate } from './ProjectCards.jsx';
+import { DecisionCard, Md, MemoryUpdate, PublishedCard, publishedDoc } from './ProjectCards.jsx';
 import { ProjectMemory } from './ProjectFiles.jsx';
 import { projectAction } from './useProject.js';
 import { AttachImageButton, ImageThumbs, TextWithImages, usePastedImages } from './pastedImages.jsx';
@@ -130,10 +130,10 @@ export function threadLine(t, decisions) {
 }
 
 // ---------------------------------------------------------------- the panel
-export default function ProjectPanel({ project, tab, setTab, threadId, openThread, onSelect, onError, onNewThread, reload, onFullUsage, side }) {
+export default function ProjectPanel({ project, tab, setTab, threadId, openThread, onSelect, onError, onNewThread, reload, onFullUsage, side, docs }) {
   const waiting = project.threads.filter(needsYou).length;
   if (threadId && project.threads.some((t) => t.id === threadId))
-    return <ThreadPane project={project} threadId={threadId} onBack={() => openThread(null)} onSelect={onSelect} openThread={openThread} onError={onError} onFullUsage={onFullUsage} reload={reload} side={side} />;
+    return <ThreadPane project={project} threadId={threadId} onBack={() => openThread(null)} onSelect={onSelect} openThread={openThread} onError={onError} onFullUsage={onFullUsage} reload={reload} side={side} docs={docs} />;
   return (
     <div className="pjp">
       <div className="pjp-head">
@@ -162,7 +162,7 @@ export default function ProjectPanel({ project, tab, setTab, threadId, openThrea
           </IconButton>
         )}
       </div>
-      {tab === 'view' && project.view ? <ViewTab project={project} onError={onError} reload={reload} onRemoved={() => setTab('threads')} /> : tab === 'context' ? <ContextTab project={project} onError={onError} reload={reload} /> : <ThreadsList project={project} openThread={openThread} />}
+      {tab === 'view' && project.view ? <ViewTab project={project} onError={onError} reload={reload} onRemoved={() => setTab('threads')} /> : tab === 'context' ? <ContextTab project={project} onError={onError} reload={reload} docs={docs} /> : <ThreadsList project={project} openThread={openThread} />}
     </div>
   );
 }
@@ -322,9 +322,11 @@ function ThreadRow({ t, project, onOpen }) {
 }
 
 // ---------------------------------------------------------------- one thread, in the panel
-function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, onFullUsage, reload, side }) {
+function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, onFullUsage, reload, side, docs }) {
   const t = project.threads.find((x) => x.id === threadId);
-  const [feed, setFeed] = useState(null);
+  const [feedRaw, setFeed] = useState(null);
+  // The feed of the thread shown (null while it loads, also right after switching threads).
+  const feed = feedRaw?.tid === threadId ? feedRaw.list : null;
   const [perms, setPerms] = useState([]);
   const [text, setText] = useState('');
   const [menu, setMenu] = useState(false);
@@ -337,10 +339,29 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
   const browserPage = useBrowserPage(threadId, !showBrowser);
   const ref = useRef(null);
   useEffect(() => {
+    // A late answer for the thread shown before must not land in this one.
+    let gone = false;
     api(`/api/cprojects/${project.id}/threads/${threadId}/feed`)
-      .then((r) => (setFeed(r.feed), setPerms(r.permissions || [])))
-      .catch(onError);
+      .then((r) => gone || (setFeed({ tid: threadId, list: r.feed }), setPerms(r.permissions || [])))
+      .catch((e) => gone || onError(e));
+    return () => {
+      gone = true;
+    };
   }, [project.id, threadId, t?.lastActivity, t?.pendingPermissions, project.lastActivity]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Pages this thread published while you weren't looking at it open in the side panel when you do
+  // (also live: the feed reloads as the thread works), once each.
+  // Not while the thread's own panel (Changes, Browser, Terminal) is open: those wait, unseen, and
+  // open once it is closed. Only what was opened counts as shown.
+  useEffect(() => {
+    if (!feed || !docs || side?.side) return;
+    const unseen = feed.filter((e) => e.type === 'artifact.published' && e.body.unseen).slice(-6);
+    if (!unseen.length) return;
+    unseen.forEach((e) => {
+      e.body.unseen = false;
+      docs.open(publishedDoc(e.body));
+    });
+    api(`/api/sessions/${threadId}/artifacts/seen`, { method: 'POST', body: { paths: unseen.map((e) => e.body.path) } }).catch(() => {});
+  }, [feed, !!side?.side]); // eslint-disable-line react-hooks/exhaustive-deps
   const answerPerm = (a) => {
     setPerms((list) => list.filter((x) => x.reqId !== a.reqId));
     const { reqId, ...body } = a;
@@ -579,6 +600,12 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
               );
             case 'checklist.updated':
               return null; // pinned above the composer
+            case 'artifact.published':
+              return (
+                <div key={e.id} className="pjp-msg">
+                  <PublishedCard body={b} shown={docs?.isOpen && docs.tab === publishedDoc(b).key} onOpen={docs?.open} />
+                </div>
+              );
             case 'thread.post':
               return (
                 <div key={e.id} className="pjp-msg">
@@ -685,6 +712,8 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
           t.branch && (
             <div className="pjp-prbar none">
               <span className="mono">⎇ {t.branch}</span>
+              {/* Worktrees in more than one repo: name them (each gets its own PR row once it has one). */}
+              {t.repos?.length > 0 && <span className="muted small pjp-repos">in {t.repos.map((r) => r.name).join(', ')}</span>}
             </div>
           )
         )}
@@ -957,7 +986,7 @@ function ActivityRow({ a, project, onRetract }) {
   return null;
 }
 
-function ContextTab({ project, onError, reload }) {
+function ContextTab({ project, onError, reload, docs }) {
   const [open, setOpen] = useState({ instructions: true, memory: false, files: true, artifacts: true, activity: false });
   const [arts, setArts] = useState(null);
   const [mem, setMem] = useState(null);
@@ -1030,18 +1059,30 @@ function ContextTab({ project, onError, reload }) {
   const href = (p) => `/api/cprojects/${project.id}/library/file?path=${encodeURIComponent(p)}`;
   const toggle = (k) => setOpen((o) => ({ ...o, [k]: !o[k] }));
   const instr = project.settings.instructions || '';
-  const FileRow = ({ f, name, depth = 0 }) => (
-    <div className="pjp-ctx-row file" style={{ paddingLeft: 30 + depth * 18 }}>
-      <span className="pjp-ico">▤</span>
-      <a className="pjp-ctx-name" href={href(f.path)} download title={`${f.path} · ${kb(f.size)}`}>
-        {name}
-      </a>
-      <button className="pjp-ctx-del" title="Delete" onClick={() => del(f.path)}>
-        ✕
-      </button>
-      <span className="pjp-row-time">{short(f.modified)}</span>
-    </div>
-  );
+  // A file or artifact opens in the project page's side panel; Enter does the same from the keyboard.
+  const openRow = (item) => ({
+    role: 'button',
+    tabIndex: 0,
+    onClick: () => docs?.open(item),
+    onKeyDown: (e) => e.key === 'Enter' && e.target === e.currentTarget && docs?.open(item),
+  });
+  const shownKey = docs?.isOpen ? docs.tab : null;
+  const FileRow = ({ f, name, depth = 0 }) => {
+    const key = 'lib:' + f.path;
+    return (
+      <div className={`pjp-ctx-row file ${shownKey === key ? 'on' : ''}`} style={{ paddingLeft: 30 + depth * 18 }} title={`${f.path} · ${kb(f.size)}`} {...openRow({ key, title: f.path.split('/').pop(), path: f.path, url: f.url || href(f.path) })}>
+        <span className="pjp-ico">▤</span>
+        <span className="pjp-ctx-name">{name}</span>
+        <a className="pjp-ctx-del" title="Download" href={href(f.path)} download onClick={(e) => e.stopPropagation()}>
+          ⤓
+        </a>
+        <button className="pjp-ctx-del" title="Delete" onClick={(e) => (e.stopPropagation(), del(f.path))}>
+          ✕
+        </button>
+        <span className="pjp-row-time">{short(f.modified)}</span>
+      </div>
+    );
+  };
   return (
     <div
       className="pjp-body pjp-ctx"
@@ -1137,11 +1178,9 @@ function ContextTab({ project, onError, reload }) {
         <>
           {arts?.length === 0 && <div className="pjp-ctx-row muted">No artifacts yet. Pages and documents that threads publish show up here.</div>}
           {arts?.map((a) => (
-            <div key={a.sessionId + a.path} className="pjp-ctx-row file">
+            <div key={a.sessionId + a.path} className={`pjp-ctx-row file ${shownKey === 'art:' + a.sessionId + a.path ? 'on' : ''}`} title={a.path} {...openRow({ key: 'art:' + a.sessionId + a.path, title: a.title || a.name, path: a.path, url: a.url })}>
               <span className="pjp-ico">◰</span>
-              <a className="pjp-ctx-name" href={a.url} target="_blank" rel="noreferrer" title={a.path}>
-                {a.title || a.name}
-              </a>
+              <span className="pjp-ctx-name">{a.title || a.name}</span>
               <span className="muted pjp-ctx-desc">{project.threads.find((t) => t.id === a.sessionId)?.title || a.sessionName || ''}</span>
               <span className="pjp-row-time">{short(a.mtime)}</span>
             </div>

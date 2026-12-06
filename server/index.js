@@ -30,7 +30,7 @@ import { mountUpdateRoutes } from './self-update.js';
 import { getChanges, searchFiles, readFileSafe, createWorktree, listBranches } from './git.js';
 import * as browser from './browser.js';
 import { browserAvailable } from './browser.js';
-import { listArtifacts, publishArtifact, rawHandler, rawUrl, writtenPaths } from './artifacts.js';
+import { libraryHandler, listArtifacts, markArtifactsSeen, publishArtifact, rawHandler, rawUrl, writtenPaths } from './artifacts.js';
 import * as admin from './claude-admin.js';
 import { McpAdmin, onSignedIn, stopAllAdmins } from './mcp-admin.js';
 import { tokenKeeper } from './token-keeper.js';
@@ -70,11 +70,11 @@ const distDir = path.resolve(__dirname, '..', 'dist');
 const app = express();
 if (config.trustProxy) app.set('trust proxy', 'loopback, linklocal, uniquelocal');
 app.disable('x-powered-by');
-// Library uploads (base64 in JSON) may be bigger than everything else.
+// Library uploads (base64 in JSON) and the edit hook (a Write's whole file) may be bigger than everything else.
 const jsonSmall = express.json({ limit: '1mb' });
 const jsonBig = express.json({ limit: '40mb' });
 // The project hook (after every tool call of a thread) needs no body, which can be a large tool result.
-app.use((req, res, next) => (req.path === '/internal/cproject/hook' ? next() : req.method === 'POST' && /^\/api\/cprojects\/[^/]+\/library$/.test(req.path) ? jsonBig(req, res, next) : jsonSmall(req, res, next)));
+app.use((req, res, next) => (req.path === '/internal/cproject/hook' ? next() : req.method === 'POST' && (/^\/api\/cprojects\/[^/]+\/library$/.test(req.path) || req.path === '/internal/cproject/edit') ? jsonBig(req, res, next) : jsonSmall(req, res, next)));
 app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -483,7 +483,19 @@ app.post(
     if (!s) throw new Error('No such session');
     const out = publishArtifact(s, req.body || {});
     store.save();
-    res.json({ published: true, path: out.path, title: out.title, note: 'Shown to the user in the side panel of this chat and listed under Artifacts, with its relative CSS, JS and images. Tell them it is open; no link is needed.' });
+    // Only a browser can open the panel, and only one showing this chat (or, for a project, the
+    // project page) does. So say what really happens rather than claiming it is open.
+    const p = engine.projectOf(s);
+    const where = p ? p.artifactPublished(s, out) : null;
+    const note =
+      where === 'chat'
+        ? "Published and listed in the project's Context > Artifacts. A card for it appears in the project chat; the user opens it from there. Don't say it is already open; say it is published and they can open it from the card."
+        : where === 'thread'
+          ? "Published and listed in the project's Context > Artifacts. A card for it appears in this thread on the project page; it opens in the side panel if the user is looking at this thread now, otherwise when they next open it or click the card. Don't say it is already open; say it is published and they can open it from the card."
+          : s.clients?.size
+            ? "Published and listed under Artifacts. This chat is open in a browser, so it should open in the side panel there. Say it is published; don't paste a link."
+            : "Published and listed under Artifacts. The user doesn't have this chat open right now: it opens in the side panel when they next open the chat. Don't say it is already open; say it is published and will open when they open this chat (or from the Artifacts page).";
+    res.json({ published: true, path: out.path, title: out.title, note });
   })
 );
 
@@ -577,6 +589,14 @@ app.get('/view-data/:pid/:file', (req, res) => {
 app.get('/raw/:sid/:sig/*', (req, res, next) => {
   try {
     rawHandler(store)(req, res);
+  } catch (e) {
+    next(e);
+  }
+});
+
+app.get('/lib/:pid/:sig/*', (req, res, next) => {
+  try {
+    libraryHandler((id) => engine.projects.get(id))(req, res);
   } catch (e) {
     next(e);
   }
@@ -710,6 +730,26 @@ app.delete(
 );
 
 // ---------- projects ----------
+// The folder a chat counts for in folder lists: a worktree chat counts for its repo (project threads
+// keep their worktree under <repo>/.claude/worktrees/<id>), and Claude UI's own folders (project
+// coordinators under the data dir) are not the user's folders at all.
+let coordDirs;
+function folderOfSession(s) {
+  const p = s.project || s.cwd;
+  if (!p) return null;
+  if (!coordDirs) {
+    const d = path.join(config.dataDir, 'cprojects');
+    let real = d;
+    try {
+      real = fs.realpathSync(d);
+    } catch {}
+    coordDirs = [...new Set([d, real])];
+  }
+  if (coordDirs.some((d) => p === d || p.startsWith(d + path.sep))) return null;
+  const m = p.match(/^(.*?)[\\/]\.claude[\\/]worktrees[\\/][^\\/]+$/);
+  return m ? m[1] : p;
+}
+
 async function listProjects() {
   const root = config.projectsRoot;
   const entries = await fs.promises.readdir(root, { withFileTypes: true });
@@ -717,7 +757,7 @@ async function listProjects() {
   const counts = {};
   const lastUsed = {};
   for (const s of store.list()) {
-    const p = s.project || s.cwd;
+    const p = folderOfSession(s);
     if (!p || isScratch(p)) continue;
     counts[p] = (counts[p] || 0) + 1;
     lastUsed[p] = Math.max(lastUsed[p] || 0, s.lastActivity || s.createdAt || 0);
@@ -765,6 +805,53 @@ app.post(
     if (fs.existsSync(p)) throw new Error('Already exists');
     fs.mkdirSync(p);
     res.json({ path: fs.realpathSync(p) });
+  })
+);
+
+// Folder picker (project settings > Folders): the subfolders of one folder, the projects root by
+// default. Any folder the server's user can read can be browsed, as a full path can be typed anyway.
+app.get(
+  '/api/folders/browse',
+  wrap(async (req, res) => {
+    const root = fs.realpathSync(config.projectsRoot);
+    const asked = String(req.query.path || '').trim();
+    const want = asked ? path.resolve(root, asked.replace(/^~(?=$|[\\/])/, os.homedir())) : root;
+    let dir;
+    try {
+      dir = fs.realpathSync(want);
+      if (!fs.statSync(dir).isDirectory()) throw new Error('not a folder');
+    } catch {
+      return res.status(404).json({ error: `No folder at ${want}` });
+    }
+    // Same rule as the folders a project or chat may use (resolveDir): inside the root unless
+    // CW_ALLOW_ANY_DIR=1.
+    const inRoot = (p) => p === root || p.startsWith(root + path.sep);
+    if (!config.allowAnyDir && !inRoot(dir)) return res.status(403).json({ error: `Folders must be inside ${root} (set CW_ALLOW_ANY_DIR=1 to lift this)` });
+    const hidden = req.query.hidden === '1';
+    let entries = [];
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch (e) {
+      return res.status(403).json({ error: `Can't open ${dir}: ${e.code || e.message}` });
+    }
+    const exists = (p) => fs.promises.access(p).then(() => true, () => false);
+    const cands = entries.filter((e) => (hidden || !e.name.startsWith('.')) && (e.isDirectory() || e.isSymbolicLink()));
+    cands.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
+    const dirs = [];
+    // Checked in batches, off the event loop, and only up to what's shown.
+    for (let i = 0; i < cands.length && dirs.length < 2000; i += 64) {
+      const batch = await Promise.all(
+        cands.slice(i, i + 64).map(async (e) => {
+          const p = path.join(dir, e.name);
+          if (e.isSymbolicLink() && !(await fs.promises.stat(p).then((st) => st.isDirectory(), () => false))) return null;
+          return { name: e.name, path: p, git: await exists(path.join(p, '.git')) };
+        })
+      );
+      dirs.push(...batch.filter(Boolean));
+    }
+    const parent = path.dirname(dir);
+    const up = parent !== dir && (config.allowAnyDir || inRoot(parent)) ? parent : null;
+    res.json({ path: dir, parent: up, root, home: config.allowAnyDir ? os.homedir() : null, anyDir: config.allowAnyDir, git: await exists(path.join(dir, '.git')), dirs: dirs.slice(0, 2000), more: Math.max(0, cands.length - 2000) });
   })
 );
 
@@ -907,7 +994,17 @@ app.post(
       });
       noFolder = !folders.length;
     } else if (!noFolder) {
-      folders = [{ path: resolveDir(cwd), worktree: !!worktree, branch: typeof req.body?.branch === 'string' && req.body.branch ? req.body.branch : undefined }];
+      // A terminal for a project thread may start in the thread's own folder (its home folder is in the data dir).
+      const parentDir = parentId && store.get(parentId)?.meta.cwd;
+      const same = (a, b) => {
+        try {
+          return fs.realpathSync(a) === fs.realpathSync(b);
+        } catch {
+          return false;
+        }
+      };
+      const dir = parentDir && typeof cwd === 'string' && path.isAbsolute(cwd) && same(cwd, parentDir) ? fs.realpathSync(cwd) : resolveDir(cwd);
+      folders = [{ path: dir, worktree: !!worktree, branch: typeof req.body?.branch === 'string' && req.body.branch ? req.body.branch : undefined }];
     }
     const label = name || (typeof prompt === 'string' && prompt.trim() ? prompt.trim().slice(0, 40) : 'chat');
     const ws = noFolder ? null : await prepareWorkspace(folders, label);
@@ -1118,6 +1215,17 @@ function chatSession(req) {
   if (s.meta.kind !== 'chat') throw new Error('Background tasks are shown for chats');
   return s;
 }
+// A browser showed this chat's published artifact(s) (side panel or project page): they no longer
+// open by themselves when the chat is opened again.
+app.post(
+  '/api/sessions/:id/artifacts/seen',
+  wrap(async (req, res) => {
+    const s = getSession(req);
+    const paths = Array.isArray(req.body?.paths) ? req.body.paths.map(String) : req.body?.path ? [String(req.body.path)] : [null];
+    if (paths.map((x) => markArtifactsSeen(s, x)).some(Boolean)) store.save();
+    res.json({ ok: true });
+  })
+);
 app.get('/api/sessions/:id/tasks', wrap(async (req, res) => res.json({ tasks: chatSession(req).tasksSummary() })));
 app.get('/api/sessions/:id/tasks/:task/output', wrap(async (req, res) => res.json(await chatSession(req).taskOutput(req.params.task))));
 app.post('/api/sessions/:id/tasks/:task/stop', wrap(async (req, res) => (await chatSession(req).stopTask(req.params.task), res.json({ ok: true }))));
@@ -1225,13 +1333,38 @@ onSignedIn((name, from) => {
   }
 });
 
+/** The folders whose changes a chat shows: its own, then its other worktrees (other repos). */
+function workRoots(s) {
+  // A project thread in a home folder: only the worktrees it got (the home folder itself has no repo).
+  const out = s.meta.home ? [] : [{ path: s.meta.cwd, name: path.basename(s.meta.worktree?.repo || s.meta.project || s.meta.cwd), branch: s.meta.worktree?.branch }];
+  for (const w of worktreesOf(s.meta)) {
+    if (!w.path || w.path === s.meta.cwd || (w === s.meta.worktree && s.meta.worktreeRemoved) || !fs.existsSync(w.path)) continue;
+    out.push({ path: w.path, name: path.basename(w.repo || w.path), branch: w.branch });
+  }
+  return out.length ? out : [{ path: s.meta.cwd, name: 'home', home: true }];
+}
+
+/** ?root=<repo name> (from `roots`); none is the chat's own folder. A repo that is gone is an error, not another repo. */
+function pickRoot(roots, name) {
+  if (!name) return roots[0];
+  const r = roots.find((x) => x.name === String(name));
+  if (!r) throw new Error(`No worktree of ${String(name).slice(0, 80)} in this chat any more`);
+  return r;
+}
+
 app.get(
   '/api/sessions/:id/changes',
   wrap(async (req, res) => {
     const s = getSession(req);
-    const data = await getChanges(s.meta.cwd, { base: typeof req.query.base === 'string' ? req.query.base : undefined, ignoreWs: req.query.ws === '0' });
+    // A chat with worktrees in several repos (a project thread that changed other folders, an
+    // environment with several worktree folders): ?root=N picks one; `roots` lists them.
+    const roots = workRoots(s);
+    const root = pickRoot(roots, req.query.root);
+    const data = await getChanges(root.path, { base: typeof req.query.base === 'string' ? req.query.base : undefined, ignoreWs: req.query.ws === '0' });
     // Files Claude wrote in this chat, relative to the folder, for "Claude's edits only".
-    if (data.git) data.claude = writtenPaths(s);
+    if (data.git) data.claude = writtenPaths(s, root.path);
+    if (root.home) data.home = true; // a thread that hasn't changed any repo yet
+    if (roots.length > 1) data.roots = roots.map((r) => ({ name: r.name, branch: r.branch || null }));
     res.json(data);
   })
 );
@@ -1284,7 +1417,13 @@ app.get(
   '/api/files',
   wrap(async (req, res) => {
     const s = getSessionById(req.query.session);
-    res.json({ files: await searchFiles(s.meta.cwd, String(req.query.q || '')) });
+    const q = String(req.query.q || '');
+    if (!s.meta.home) return res.json({ files: await searchFiles(s.meta.cwd, q) });
+    // A project thread in a home folder: its worktrees, else the project's folders, as absolute paths.
+    const roots = [...worktreesOf(s.meta).map((w) => w.path), ...(store.projectDirs?.(s) || [])].filter((d, i, all) => d && fs.existsSync(d) && all.indexOf(d) === i && !all.slice(0, i).some((x) => d.startsWith(x + path.sep)));
+    const files = [];
+    for (const r of roots.slice(0, 6)) for (const f of await searchFiles(r, q).catch(() => [])) files.push(path.join(r, f));
+    res.json({ files: files.slice(0, 30) });
   })
 );
 
@@ -1292,7 +1431,8 @@ app.get(
   '/api/file',
   wrap(async (req, res) => {
     const s = getSessionById(req.query.session);
-    res.json(readFileSafe(s.meta.cwd, String(req.query.path || '')));
+    const root = pickRoot(workRoots(s), req.query.root);
+    res.json(readFileSafe(root.path, String(req.query.path || '')));
   })
 );
 

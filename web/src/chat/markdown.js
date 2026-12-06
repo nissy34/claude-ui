@@ -2,6 +2,7 @@ import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
 import hljs from 'highlight.js/lib/common';
 import { copyText } from '../ui/clipboard.js';
+import './mermaid.js';
 
 const marked = new Marked({
   gfm: true,
@@ -9,6 +10,9 @@ const marked = new Marked({
   renderer: {
     code({ text, lang }) {
       const language = (lang || '').split(/\s/)[0];
+      // Mermaid diagrams: the source shows until ./mermaid.js swaps in the drawing (lazy-loaded).
+      if (language.toLowerCase() === 'mermaid')
+        return `<div class="codeblock mermaid-block"><div class="codeblock-head"><span>mermaid</span><span class="codeblock-actions"><button class="mermaid-toggle" type="button" hidden>Code</button><button class="copy-code" type="button">Copy</button></span></div><div class="mermaid-view"></div><pre><code class="mermaid-src">${escapeHtml(text)}</code></pre></div>`;
       let html;
       try {
         html = language && hljs.getLanguage(language) ? hljs.highlight(text, { language }).value : hljs.highlightAuto(text).value;

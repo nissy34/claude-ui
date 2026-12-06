@@ -23,7 +23,9 @@ export function prOpts(s, { linked = false, maxLinked } = {}) {
   if (!linked) return { env };
   // The chat's other folders (a project's other folders, the environment's), for PRs in their repos.
   const dirs = [...(s.meta.cproject ? s.store?.projectDirs?.(s) || [] : []), ...(s.meta.addDirs || []), ...extra].filter((d) => d && d !== s.meta.cwd);
-  return { env, refs: prRefs(s.events), dirs: [...new Set(dirs)], ...(maxLinked ? { maxLinked } : {}) };
+  // A project thread's worktrees in other repos: their branches' PRs are the thread's too.
+  const refs = [...prRefs(s.events), ...(s.meta.cproject ? s.store?.projectRefs?.(s) || [] : [])];
+  return { env, refs, dirs: [...new Set(dirs)], ...(maxLinked ? { maxLinked } : {}) };
 }
 
 function brief(pr) {

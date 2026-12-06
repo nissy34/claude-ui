@@ -35,7 +35,7 @@ const TOOLS = [
   {
     name: 'publish_artifact',
     description:
-      'Publish a report, page or document as an artifact: it opens for the user in the side panel of this chat and is listed on the Artifacts page of this web UI. ' +
+      'Publish a report, page or document as an artifact: it is listed on the Artifacts page of this web UI and opens in the side panel of this chat when the user is viewing it (or when they next open it); in a project it also appears as a card on the project page. The result\'s note says which; tell the user what it says, not more. ' +
       'This is the Artifact (publish) tool of this UI: use it whenever you would publish or share an artifact, or when you made a report the user should look at. ' +
       'Pass path to publish a file that already exists (HTML, Markdown, SVG, image, PDF or CSV; an HTML file\'s relative CSS, JS and images load too), ' +
       'or content plus format to publish new HTML or Markdown. Call it once per file. Publishing only shows it to the user inside this UI; nothing is shared outside.',

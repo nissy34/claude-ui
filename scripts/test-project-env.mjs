@@ -102,28 +102,30 @@ async function main() {
   check(project.settings.env.PROJ_VAR === 'hello world', 'variable saved');
   check(project.secrets === undefined && !fs.existsSync(path.join(pdir, 'secrets.json')), 'no secrets store');
 
-  console.log('A thread: setup runs in its worktree, then Claude starts with the variables');
-  const t = (await api(`/api/cprojects/${id}/threads`, { method: 'POST', body: { title: 'Env thread', brief: 'Check the env' } })).thread;
+  console.log('A thread: setup runs in each worktree it gets, with the variables');
+  const t = (await api(`/api/cprojects/${id}/threads`, { method: 'POST', body: { title: 'Env thread', brief: `Check the env\n@@write ${repo}/notes.txt hi\n@@say wrote` } })).thread;
   const sess = await until(async () => (await api('/api/sessions')).sessions.find((s) => s.id === t.id), 5000, 'thread session');
-  const out = path.join(sess.cwd, 'setup-out.txt');
-  await until(() => fs.existsSync(out), 10_000, 'setup output');
-  check(sess.cwd.includes('.claude/worktrees') && fs.readFileSync(out, 'utf8').trim() === 'setup saw hello world and token abc123', 'setup script ran in the worktree with the variables', fs.readFileSync(out, 'utf8'));
+  check(!fs.existsSync(path.join(sess.cwd, 'setup-out.txt')), 'nothing runs in its home folder');
+  const denied = await until(() => fakeLog().find((l) => l.hookDenied && /setup script/.test(l.reason)), 15_000, 'first edit');
+  const wt = path.join(repo, '.claude', 'worktrees', fs.readdirSync(path.join(repo, '.claude', 'worktrees'))[0]);
+  const out = path.join(wt, 'setup-out.txt');
+  check(fs.existsSync(out) && fs.readFileSync(out, 'utf8').trim() === 'setup saw hello world and token abc123', 'setup script ran in the new worktree with the variables', fs.existsSync(out) && fs.readFileSync(out, 'utf8'));
+  check(/setup script ran there: finished/.test(denied.reason), 'the refusal tells Claude the setup script finished there', denied.reason);
+  await until(() => fs.existsSync(path.join(wt, 'notes.txt')), 5000, 'redo in the worktree').catch(() => {});
+  check(fs.existsSync(path.join(wt, 'notes.txt')) && !fs.existsSync(path.join(repo, 'notes.txt')), 'the edit is redone in the worktree, not the shared checkout');
   const launch = await until(() => fakeLog().find((l) => l.env && l.argv.join(' ').includes('Env thread')), 10_000, 'thread launch');
   check(launch.env.PROJ_VAR === 'hello world' && launch.env.PROJ_TOKEN === 'abc123', "the thread's CLI gets the variables", launch.env);
-  const sys = launch.argv[launch.argv.indexOf('--append-system-prompt') + 1] || '';
-  check(sys.includes("the project's setup script ran in your working folder: finished"), "the thread's prompt says the setup script finished", sys.slice(0, 300));
   const st = settingsOf(launch.argv);
   check(st.permissions?.allow?.includes('WebFetch') && !st.sandbox, 'Full network: WebFetch allowed for any domain, no sandbox', st);
   await api(`/api/cprojects/${id}/messages`, { method: 'POST', body: { text: 'hello' } });
   const coordLaunch = await until(() => fakeLog().find((l) => l.env && l.argv.join(' ').includes('mcp-project.js","coordinator')), 10_000, 'coordinator launch');
   check(coordLaunch && coordLaunch.env.PROJ_VAR == null, 'the coordinator does not get the variables', coordLaunch?.env);
 
-  console.log('A failing setup script is reported and Claude still starts');
+  console.log('A failing setup script is reported and Claude still goes on');
   await api(`/api/cprojects/${id}`, { method: 'PATCH', body: { setupScript: 'echo about to fail\nexit 3' } });
-  const t2 = (await api(`/api/cprojects/${id}/threads`, { method: 'POST', body: { title: 'Broken setup', brief: 'go' } })).thread;
-  const l2 = await until(() => fakeLog().find((l) => l.env && l.argv.join(' ').includes('Broken setup')), 10_000, 'thread 2 launch');
-  const sys2 = l2.argv[l2.argv.indexOf('--append-system-prompt') + 1] || '';
-  check(sys2.includes('failed (exit 3)') && sys2.includes('about to fail'), 'prompt carries the failure and the last lines', sys2.slice(0, 400));
+  await api(`/api/cprojects/${id}/threads`, { method: 'POST', body: { title: 'Broken setup', brief: `go\n@@write ${repo}/b.txt x\n@@say done` } });
+  const d2 = await until(() => fakeLog().find((l) => l.hookDenied && /failed there/.test(l.reason)), 15_000, 'second thread edit');
+  check(/failed \(exit 3\)/.test(d2.reason) && d2.reason.includes('about to fail'), 'the refusal carries the failure and the last lines', d2.reason.slice(0, 400));
 
   console.log('Network: Limited');
   project = (await api(`/api/cprojects/${id}`, { method: 'PATCH', body: { network: { access: 'limited', allowedDomains: 'github.com\n*.npmjs.org\nhttps://docs.example.com/path\nnot a domain' } } })).project;

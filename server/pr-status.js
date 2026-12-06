@@ -253,14 +253,14 @@ function pushedBranches(text) {
 }
 
 /** `cmd` without subshells ("(cd x && make)"), whose cd doesn't move the shell. */
-const carried = (cmd) => {
+export const carried = (cmd) => {
   let s = cmd;
   for (let prev; prev !== s; ) s = (prev = s).replace(/\([^()]*\)/g, ' ');
   return s;
 };
 
 /** The folder after the `cd`s in `cmd`, starting from `from` ('' is the chat's folder). */
-function shellDir(from, cmd) {
+export function shellDir(from, cmd) {
   let d = from;
   for (const m of cmd.matchAll(/(?:^|[;&|(]|\s)cd(?:\s+("[^"]*"|'[^']*'|[^\s;&|)]+))?(?=$|[\s;&|)])/g)) {
     const arg = (m[1] || '').replace(/^["']|["']$/g, '');
@@ -272,6 +272,17 @@ function shellDir(from, cmd) {
 
 /** `-R owner/repo` / `--repo owner/repo` in gh args. */
 const repoFlag = (args) => args.match(/(?:-R|--repo)[\s=]+((?:[\w.-]+\/)?[\w.-]+\/[\w.-]+)/)?.[1];
+
+/** The Bash tool's folder after the chat's commands so far (the CLI carries a cd over to the next call), relative to its own ('' when there). */
+export function carriedShellDir(events = []) {
+  let sh = '';
+  const pending = new Map();
+  for (const e of events.slice(-3000)) {
+    if (e.k === 'block' && e.block?.type === 'tool_use' && e.block.name === 'Bash' && !e.block.input?.run_in_background && typeof e.block.input?.command === 'string') pending.set(e.block.id, e.block.input.command);
+    else if (e.k === 'tool_result' && !e.isError && pending.has(e.toolUseId)) sh = shellDir(sh, carried(pending.get(e.toolUseId)));
+  }
+  return sh;
+}
 
 /**
  * The PRs a chat owns, newest last, for prTargets: ones it opened, checked out, pushed to, edited

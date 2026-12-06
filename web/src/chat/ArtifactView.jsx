@@ -38,27 +38,32 @@ function parseCsv(text) {
   return rows;
 }
 
+// Plain-text files shown as text when opened by URL (a project's library files).
+const TEXT_RE = /\.(txt|log|json|ya?ml|toml|ini|cfg|conf|sh|bash|zsh|py|rb|go|rs|java|kt|swift|c|h|cc|cpp|hpp|cs|js|mjs|ts|tsx|jsx|vue|css|sql|xml|diff|patch|rst|tex)$/i;
+
 // Shows an HTML page or dashboard, image, SVG, Markdown, PDF or CSV file Claude made.
-export default function ArtifactView({ sessionId, path, refreshKey }) {
-  const [url, setUrl] = useState(null);
+// Give `url` (an already signed /raw or /lib URL) to skip looking one up for a session's file.
+export default function ArtifactView({ sessionId, path, refreshKey, url: givenUrl }) {
+  const [url, setUrl] = useState(givenUrl || null);
   const [text, setText] = useState(null);
   const [zoom, setZoom] = useState(1);
   const [fit, setFit] = useState(true);
   const [reload, setReload] = useState(0);
   const [error, setError] = useState('');
   const boxRef = useRef(null);
-  const kind = artifactKind(path);
+  const kind = artifactKind(path) || (givenUrl && TEXT_RE.test(path) ? 'text' : null);
   const name = path.split(/[\\/]/).pop();
 
   useEffect(() => {
+    if (givenUrl) return setUrl(givenUrl);
     api(`/api/artifact-url?session=${sessionId}&path=${encodeURIComponent(path)}`)
       .then((r) => setUrl(r.url))
       .catch((e) => setError(e.message));
-  }, [sessionId, path]);
+  }, [sessionId, path, givenUrl]);
 
   const stamp = `${refreshKey}-${reload}`;
   useEffect(() => {
-    if (!url || (kind !== 'markdown' && kind !== 'csv')) return;
+    if (!url || !['markdown', 'csv', 'text'].includes(kind)) return;
     fetch(`${url}?t=${stamp}`)
       .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`Can't open this file (${r.status})`))))
       .then(setText)
@@ -96,6 +101,12 @@ export default function ArtifactView({ sessionId, path, refreshKey }) {
     body = (
       <div className="art-doc" style={{ fontSize: `${zoom * 100}%` }}>
         {text == null ? 'Loading…' : <Markdown text={text} />}
+      </div>
+    );
+  else if (kind === 'text')
+    body = (
+      <div className="art-doc" style={{ fontSize: `${zoom * 100}%` }}>
+        <pre className="art-text">{text == null ? 'Loading…' : text}</pre>
       </div>
     );
   else if (kind === 'csv') {

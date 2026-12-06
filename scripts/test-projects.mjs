@@ -121,7 +121,7 @@ async function main() {
   check(project.threads.length === 2, 'duplicate start_thread call was deduplicated', project.threads.map((t) => t.title));
   const A = project.threads.find((t) => t.title === 'Thread A');
   const B = project.threads.find((t) => t.title === 'Thread B');
-  check(A.branch?.startsWith('claude/') && fs.existsSync(A.cwd) && A.cwd.includes('.claude/worktrees'), 'thread A got its own worktree', A);
+  check(A.branch?.startsWith('claude/') && fs.existsSync(A.cwd) && A.cwd.includes(`${path.sep}homes${path.sep}`), 'thread A got its own home folder and branch (worktrees come on first edit)', A);
   const tses = (await api('/api/sessions')).sessions.find((s) => s.id === A.id);
   check(tses.model === 'sonnet' && tses.effort === 'medium' && tses.permissionMode === 'auto', 'thread uses the thread model, effort and default mode auto', tses);
   project = await until(async () => {
@@ -317,7 +317,7 @@ async function main() {
   await sleep(1000);
   check(!fakeLog().some((l) => l.prompt?.includes('hi from the thread') && l.prompt.includes('<project-wake') && !l.prompt.includes('STEER-AUTO')), 'the coordinator is not handed the in-thread reply');
   const side = await api(`/api/cprojects/${q.id}/threads/${T1.id}/side`, { method: 'POST', body: { question: `what is up?\n${call('post_message', { kind: 'result', text: 'side answer' })}` } });
-  check(side.thread?.sideOf === T1.id && side.thread.cwd === T1.cwd, 'a side question forks the thread and uses its worktree', side.thread);
+  check(side.thread?.sideOf === T1.id && side.thread.cwd === T1.cwd, 'a side question forks the thread and uses its folder', side.thread);
   qd = await until(async () => {
     const d = await detail(q.id);
     return d.threads.find((x) => x.id === side.thread.id)?.lastPost?.text === 'side answer' && d;
@@ -623,7 +623,7 @@ async function coordination() {
   const { project: r } = await api('/api/cprojects', { method: 'POST', body: { name: 'Coord', folders: [repo] } });
   const startT = async (title, brief, extra = {}) => (await api(`/api/cprojects/${r.id}/threads`, { method: 'POST', body: { title, brief, ...extra } })).thread;
   // A running thread whose brief names lib/util.js gets a matching note mid-turn (PostToolUse hook).
-  const U = await startT('Util helpers', ['Improve the parsing helpers in lib/util.js', '@@write lib/util.js export const a = 1', '@@sleep 2500', call('board', {})].join('\n'));
+  const U = await startT('Util helpers', ['Improve the parsing helpers in lib/util.js', `@@write ${repo}/lib/util.js export const a = 1`, '@@sleep 2500', call('board', {})].join('\n'));
   await until(async () => (await detail(r.id)).threads.find((t) => t.id === U.id)?.status === 'working', 8000, 'U working');
   const noteText = 'parseX in lib/util.js trims input now; callers must not trim again';
   const S = await startT('Parser cleanup', [call('share', { note: noteText, kind: 'gotcha', files: ['lib/util.js'] }), call('share', { note: noteText, kind: 'fix', files: ['./lib/util.js'] }), call('share', { note: 'the staging database resets every night at 02:00', kind: 'fact' }), '@@say shared'].join('\n'));
@@ -664,7 +664,7 @@ async function coordination() {
   check(true, 'a warning reaches an idle thread at its next wake');
 
   // Two threads changing the same file: an overlap signal for the coordinator.
-  const V = await startT('Util docs', '@@write lib/util.js export const b = 2\n@@say wrote');
+  const V = await startT('Util docs', `@@write ${repo}/lib/util.js export const b = 2\n@@say wrote`);
   rd = await until(async () => {
     const d = await detail(r.id);
     return d.activity.some((a) => a.type === 'signal' && a.kind === 'overlap') && d;

@@ -15,6 +15,8 @@
     "test:ui": "node scripts/test-ui.mjs",
     "test:resize": "node scripts/test-resize.mjs",
     "test:thread-panels": "node scripts/test-thread-panels.mjs",
+    "test:project-docs": "node scripts/test-project-docs.mjs",
+    "test:published-open": "node scripts/test-published-open.mjs",
     "test:thread-images": "node scripts/test-thread-images.mjs",
     "test:thread-quote": "node scripts/test-thread-quote.mjs",
     "test:thread-perms": "node scripts/test-thread-perms.mjs",
@@ -35,8 +37,11 @@
     "test:diagnose": "node scripts/test-diagnose.mjs",
     "test:project-env": "node scripts/test-project-env.mjs",
     "test:worktrees": "node scripts/test-worktrees.mjs",
+    "test:thread-worktrees": "node scripts/test-thread-worktrees.mjs",
     "test:branch-picker": "node scripts/test-branch-picker.mjs",
-    "test:mcp-reload": "node scripts/test-mcp-reload.mjs"
+    "test:mcp-reload": "node scripts/test-mcp-reload.mjs",
+    "test:folder-picker": "node scripts/test-folder-picker.mjs",
+    "test:mermaid": "node scripts/test-mermaid.mjs"
   },
   "engines": {
     "node": ">=20.6"
@@ -60,6 +65,7 @@
     "dompurify": "^3.4.17",
     "highlight.js": "^11.12.0",
     "marked": "^15.0.12",
+    "mermaid": "^11.17.2",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "vite": "^6.0.7"
