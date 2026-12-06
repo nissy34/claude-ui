@@ -19,6 +19,7 @@ import { parseSlash, useSlashMenu } from '../chat/SlashMenu.jsx';
 import { TEAMS_COMMAND, teamsCommand, teamsUpdateCommand, followSession, updatesSession, askUpdateEvery } from '../chat/teams.js';
 import { RELOAD_MCP_COMMAND, reloadMcpCommand, reloadMcp } from '../chat/reloadMcp.js';
 import Permission from '../chat/Permission.jsx';
+import { localizeResets } from '../chat/localTime.js';
 
 // Passages in a thread that select-to-reply can quote: Claude's posts and the user's own bubbles.
 const THREAD_QUOTABLE = '.pjp-thread .md, .pjp-thread .pjp-bubble';
@@ -635,7 +636,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
             case 'notice':
               return (
                 <div key={e.id} className="pjp-note">
-                  {b.text}
+                  {localizeResets(b.text)}
                 </div>
               );
             // What passed between threads: notes this thread shared, notes handed to it, signals about it.
