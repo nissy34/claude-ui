@@ -171,12 +171,49 @@ export function rawHandler(store) {
       return res.status(404).end('Not found');
     }
     if (!allowed(s, real) || !fs.statSync(real).isFile()) return res.status(404).end('Not found');
-    const type = TYPES[path.extname(real).toLowerCase()] || 'application/octet-stream';
-    res.removeHeader('X-Frame-Options');
-    res.setHeader('Content-Security-Policy', "sandbox allow-scripts allow-popups allow-forms allow-modals allow-downloads; frame-ancestors 'self'");
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Content-Type', type);
-    if (req.query.download) res.setHeader('Content-Disposition', `attachment; filename="${path.basename(real).replace(/"/g, '')}"`);
-    fs.createReadStream(real).pipe(res);
+    sendRaw(req, res, real);
+  };
+}
+
+// Plain-text files with no type of their own (code, logs, config) show as text, not a download.
+const TEXT_EXT = /\.(txt|log|ya?ml|toml|ini|cfg|conf|env\.example|sh|bash|zsh|py|rb|go|rs|java|kt|swift|c|h|cc|cpp|hpp|cs|ts|tsx|jsx|vue|sql|xml|diff|patch|rst|tex)$/i;
+
+// Serve one file the way artifacts are served: in a CSP sandbox, framable by the UI only.
+function sendRaw(req, res, real) {
+  const type = TYPES[path.extname(real).toLowerCase()] || (TEXT_EXT.test(real) ? 'text/plain; charset=utf-8' : 'application/octet-stream');
+  res.removeHeader('X-Frame-Options');
+  res.setHeader('Content-Security-Policy', "sandbox allow-scripts allow-popups allow-forms allow-modals allow-downloads; frame-ancestors 'self'");
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Content-Type', type);
+  if (req.query.download) res.setHeader('Content-Disposition', `attachment; filename="${path.basename(real).replace(/"/g, '')}"`);
+  fs.createReadStream(real).pipe(res);
+}
+
+// A project's library (its shared files) is served the same way from /lib/<project>/<sig>/<path>,
+// signed per project, so a file opens in the project page's side panel and an HTML file's own
+// CSS, JS and images next to it load.
+function libSign(projectId) {
+  return crypto.createHmac('sha256', config.secret).update(`lib:${projectId}`).digest('base64url').slice(0, 22);
+}
+
+export function libraryUrl(projectId, rel) {
+  return `/lib/${projectId}/${libSign(projectId)}/${String(rel).split(/[\\/]/).map(encodeURIComponent).join('/')}`;
+}
+
+export function libraryHandler(getProject) {
+  return (req, res) => {
+    const { pid, sig } = req.params;
+    const want = libSign(pid);
+    const p = getProject(pid);
+    if (!p || typeof sig !== 'string' || sig.length !== want.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want))) return res.status(404).end('Not found');
+    let real;
+    try {
+      const root = fs.realpathSync(p.libraryDir);
+      real = fs.realpathSync(path.resolve(root, decodeURIComponent(req.path.slice(`/lib/${pid}/${sig}/`.length))));
+      if (!inside(root, real) || !fs.statSync(real).isFile()) return res.status(404).end('Not found');
+    } catch {
+      return res.status(404).end('Not found');
+    }
+    sendRaw(req, res, real);
   };
 }

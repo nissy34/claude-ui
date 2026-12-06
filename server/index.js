@@ -30,7 +30,7 @@ import { mountUpdateRoutes } from './self-update.js';
 import { getChanges, searchFiles, readFileSafe, createWorktree, listBranches } from './git.js';
 import * as browser from './browser.js';
 import { browserAvailable } from './browser.js';
-import { listArtifacts, publishArtifact, rawHandler, rawUrl, writtenPaths } from './artifacts.js';
+import { libraryHandler, listArtifacts, publishArtifact, rawHandler, rawUrl, writtenPaths } from './artifacts.js';
 import * as admin from './claude-admin.js';
 import { McpAdmin, onSignedIn, stopAllAdmins } from './mcp-admin.js';
 import { tokenKeeper } from './token-keeper.js';
@@ -577,6 +577,14 @@ app.get('/view-data/:pid/:file', (req, res) => {
 app.get('/raw/:sid/:sig/*', (req, res, next) => {
   try {
     rawHandler(store)(req, res);
+  } catch (e) {
+    next(e);
+  }
+});
+
+app.get('/lib/:pid/:sig/*', (req, res, next) => {
+  try {
+    libraryHandler((id) => engine.projects.get(id))(req, res);
   } catch (e) {
     next(e);
   }

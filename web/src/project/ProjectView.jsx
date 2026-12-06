@@ -10,6 +10,7 @@ import { ProjectUsageRing } from './ProjectUsage.jsx';
 import ProjectPanel, { PrChip, StatusIcon, threadPrs } from './ProjectPanel.jsx';
 import { repoLabels } from '../chat/PrBar.jsx';
 import ThreadSide, { useThreadSide } from './ThreadSide.jsx';
+import ProjectDocs, { useProjectDocs } from './ProjectDocs.jsx';
 import { STATUS_LABEL, STATUS_ORDER, useProject } from './useProject.js';
 import { useGatewayMode, useOAuthTokenMode } from '../Gateway.jsx';
 import { ImageThumbs, AttachImageButton, TextWithImages, usePastedImages } from './pastedImages.jsx';
@@ -33,6 +34,17 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
   const [threadId, setThreadId] = useState(initialThread || null);
   // The open thread's Changes / Browser / Terminal panel, a third column (full screen on a phone).
   const side = useThreadSide(threadId);
+  // Files and artifacts from the Context tab open in a side panel of their own. Only one side panel
+  // shows at a time: opening a thread's panel closes this one, and opening a file closes the thread's.
+  const docs = useProjectDocs();
+  const threadPanelOpen = !!side.side;
+  useEffect(() => {
+    if (threadPanelOpen) docs.close();
+  }, [threadPanelOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+  const openDoc = (item) => {
+    side.close();
+    docs.open(item);
+  };
   const [mobileView, setMobileView] = useState(initialThread ? 'panel' : ['context', 'threads', 'view'].includes(initialTab) ? 'panel' : 'chat');
   const [settings, setSettings] = useState(initialTab === 'settings' ? 'general' : null);
   const [showNew, setShowNew] = useState(false);
@@ -73,7 +85,8 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
     );
   const waiting = project.threads.filter((t) => t.status === 'waiting').length;
   const thread = threadId ? project.threads.find((t) => t.id === threadId) : null;
-  const sideOpen = !!(side.side && thread);
+  const threadSideOpen = !!(side.side && thread);
+  const sideOpen = threadSideOpen || docs.isOpen;
   // Three columns need a wide window; below that the project chat steps aside while the panel is open.
   const showChat = narrow ? mobileView === 'chat' : !sideOpen || roomy;
   const showPanel = !narrow || mobileView === 'panel';
@@ -129,10 +142,11 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
               </button>
             </div>
           )}
-          <ProjectPanel project={project} tab={panel} setTab={setPanel} threadId={threadId} openThread={openThread} onSelect={onSelect} onError={onError} onNewThread={() => setShowNew(true)} reload={reload} onFullUsage={() => setSettings('usage')} side={side} />
+          <ProjectPanel project={project} tab={panel} setTab={setPanel} threadId={threadId} openThread={openThread} onSelect={onSelect} onError={onError} onNewThread={() => setShowNew(true)} reload={reload} onFullUsage={() => setSettings('usage')} side={side} docs={{ ...docs, open: openDoc }} />
         </div>
       )}
-      {sideOpen && showPanel && <ThreadSide project={project} thread={thread} ctl={side} sessions={sessions} onCreate={onCreate} onError={onError} />}
+      {docs.isOpen && showPanel && <ProjectDocs ctl={docs} />}
+      {threadSideOpen && showPanel && <ThreadSide project={project} thread={thread} ctl={side} sessions={sessions} onCreate={onCreate} onError={onError} />}
       {showNew && <NewThreadDialog project={project} onClose={() => setShowNew(false)} onError={onError} onDone={(tid) => { reload(); if (tid) openThread(tid); }} />}
       {settings && <ProjectSettingsModal project={project} section={settings} setSection={setSettings} onClose={() => setSettings(null)} onSelect={onSelect} onError={onError} reload={reload} onDeleted={onDeleted} projects={projects} />}
     </div>

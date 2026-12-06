@@ -127,7 +127,7 @@ export function threadLine(t, decisions) {
 }
 
 // ---------------------------------------------------------------- the panel
-export default function ProjectPanel({ project, tab, setTab, threadId, openThread, onSelect, onError, onNewThread, reload, onFullUsage, side }) {
+export default function ProjectPanel({ project, tab, setTab, threadId, openThread, onSelect, onError, onNewThread, reload, onFullUsage, side, docs }) {
   const waiting = project.threads.filter((t) => t.status === 'waiting').length;
   if (threadId && project.threads.some((t) => t.id === threadId))
     return <ThreadPane project={project} threadId={threadId} onBack={() => openThread(null)} onSelect={onSelect} openThread={openThread} onError={onError} onFullUsage={onFullUsage} reload={reload} side={side} />;
@@ -159,7 +159,7 @@ export default function ProjectPanel({ project, tab, setTab, threadId, openThrea
           </IconButton>
         )}
       </div>
-      {tab === 'view' && project.view ? <ViewTab project={project} onError={onError} reload={reload} onRemoved={() => setTab('threads')} /> : tab === 'context' ? <ContextTab project={project} onError={onError} reload={reload} /> : <ThreadsList project={project} openThread={openThread} />}
+      {tab === 'view' && project.view ? <ViewTab project={project} onError={onError} reload={reload} onRemoved={() => setTab('threads')} /> : tab === 'context' ? <ContextTab project={project} onError={onError} reload={reload} docs={docs} /> : <ThreadsList project={project} openThread={openThread} />}
     </div>
   );
 }
@@ -947,7 +947,7 @@ function ActivityRow({ a, project, onRetract }) {
   return null;
 }
 
-function ContextTab({ project, onError, reload }) {
+function ContextTab({ project, onError, reload, docs }) {
   const [open, setOpen] = useState({ instructions: true, memory: false, files: true, artifacts: true, activity: false });
   const [arts, setArts] = useState(null);
   const [mem, setMem] = useState(null);
@@ -1020,18 +1020,30 @@ function ContextTab({ project, onError, reload }) {
   const href = (p) => `/api/cprojects/${project.id}/library/file?path=${encodeURIComponent(p)}`;
   const toggle = (k) => setOpen((o) => ({ ...o, [k]: !o[k] }));
   const instr = project.settings.instructions || '';
-  const FileRow = ({ f, name, depth = 0 }) => (
-    <div className="pjp-ctx-row file" style={{ paddingLeft: 30 + depth * 18 }}>
-      <span className="pjp-ico">▤</span>
-      <a className="pjp-ctx-name" href={href(f.path)} download title={`${f.path} · ${kb(f.size)}`}>
-        {name}
-      </a>
-      <button className="pjp-ctx-del" title="Delete" onClick={() => del(f.path)}>
-        ✕
-      </button>
-      <span className="pjp-row-time">{short(f.modified)}</span>
-    </div>
-  );
+  // A file or artifact opens in the project page's side panel; Enter does the same from the keyboard.
+  const openRow = (item) => ({
+    role: 'button',
+    tabIndex: 0,
+    onClick: () => docs?.open(item),
+    onKeyDown: (e) => e.key === 'Enter' && e.target === e.currentTarget && docs?.open(item),
+  });
+  const shownKey = docs?.isOpen ? docs.tab : null;
+  const FileRow = ({ f, name, depth = 0 }) => {
+    const key = 'lib:' + f.path;
+    return (
+      <div className={`pjp-ctx-row file ${shownKey === key ? 'on' : ''}`} style={{ paddingLeft: 30 + depth * 18 }} title={`${f.path} · ${kb(f.size)}`} {...openRow({ key, title: f.path.split('/').pop(), path: f.path, url: f.url || href(f.path) })}>
+        <span className="pjp-ico">▤</span>
+        <span className="pjp-ctx-name">{name}</span>
+        <a className="pjp-ctx-del" title="Download" href={href(f.path)} download onClick={(e) => e.stopPropagation()}>
+          ⤓
+        </a>
+        <button className="pjp-ctx-del" title="Delete" onClick={(e) => (e.stopPropagation(), del(f.path))}>
+          ✕
+        </button>
+        <span className="pjp-row-time">{short(f.modified)}</span>
+      </div>
+    );
+  };
   return (
     <div
       className="pjp-body pjp-ctx"
@@ -1127,11 +1139,9 @@ function ContextTab({ project, onError, reload }) {
         <>
           {arts?.length === 0 && <div className="pjp-ctx-row muted">No artifacts yet. Pages and documents that threads publish show up here.</div>}
           {arts?.map((a) => (
-            <div key={a.sessionId + a.path} className="pjp-ctx-row file">
+            <div key={a.sessionId + a.path} className={`pjp-ctx-row file ${shownKey === 'art:' + a.sessionId + a.path ? 'on' : ''}`} title={a.path} {...openRow({ key: 'art:' + a.sessionId + a.path, title: a.title || a.name, path: a.path, url: a.url })}>
               <span className="pjp-ico">◰</span>
-              <a className="pjp-ctx-name" href={a.url} target="_blank" rel="noreferrer" title={a.path}>
-                {a.title || a.name}
-              </a>
+              <span className="pjp-ctx-name">{a.title || a.name}</span>
               <span className="muted pjp-ctx-desc">{project.threads.find((t) => t.id === a.sessionId)?.title || a.sessionName || ''}</span>
               <span className="pjp-row-time">{short(a.mtime)}</span>
             </div>

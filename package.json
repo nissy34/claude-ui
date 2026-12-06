@@ -15,6 +15,7 @@
     "test:ui": "node scripts/test-ui.mjs",
     "test:resize": "node scripts/test-resize.mjs",
     "test:thread-panels": "node scripts/test-thread-panels.mjs",
+    "test:project-docs": "node scripts/test-project-docs.mjs",
     "test:thread-images": "node scripts/test-thread-images.mjs",
     "test:thread-quote": "node scripts/test-thread-quote.mjs",
     "test:thread-perms": "node scripts/test-thread-perms.mjs",

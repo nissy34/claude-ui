@@ -278,6 +278,9 @@
 .pjp-ctx-row.file .pjp-ctx-name { flex: 1; }
 .pjp-ctx-del { border: 0; background: none; color: var(--muted); cursor: pointer; visibility: hidden; }
 .pjp-ctx-row:hover .pjp-ctx-del { visibility: visible; }
+.pjp-ctx-row.on { background: var(--active); }
+a.pjp-ctx-del { text-decoration: none; }
+@media (hover: none) { .pjp-ctx-del { visibility: visible; } }
 .pjp-ctx-edit { padding: var(--sp-1) var(--sp-1) var(--sp-2) 30px; display: flex; flex-direction: column; gap: var(--sp-2); }
 .pjp-ctx-actions { display: flex; align-items: center; gap: var(--sp-2); }
 .pjp-ctx-add { align-self: flex-start; margin-left: 30px; padding: var(--sp-1) 0; }
