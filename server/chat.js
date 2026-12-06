@@ -467,6 +467,8 @@ export class ChatSession {
     for (const d of envx.addDirs) args.push('--add-dir', d);
     const fork = this.forkAt;
     this.forkAt = undefined;
+    // A project thread's home folder goes when it is resolved with nothing left in it to keep; reopened, it comes back empty.
+    if (m.home && m.cwd && !fs.existsSync(m.cwd)) fs.mkdirSync(m.cwd, { recursive: true });
     if (fork && fork.from && fs.existsSync(transcriptPath(m.cwd, fork.from))) {
       args.push('--resume', fork.from, '--fork-session');
       if (fork.at) args.push('--resume-session-at', fork.at);

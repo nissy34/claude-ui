@@ -671,6 +671,16 @@ async function main() {
   );
   const t5 = await tOf();
   check(!t5.repos, "the thread lists no repos any more", t5.repos);
+  if (sid) {
+    check(fs.existsSync(home), "its home folder stays while its open side question works there");
+    await api(`/api/cprojects/${pid}/threads/${sid}/resolve`, { method: "POST" });
+  }
+  await until(() => !fs.existsSync(home), 10_000, "home folder removed").catch(() => {});
+  check(!fs.existsSync(home), "its home folder goes once nothing open works there");
+  await api(`/api/cprojects/${pid}/threads/${tid}/message`, { method: "POST", body: { text: "@@say back again" } }).catch(() => {});
+  await until(() => fakeLog().some((l) => l.prompt?.includes?.("back again") || JSON.stringify(l).includes("back again")), 10_000, "reopened turn").catch(() => {});
+  check(fs.existsSync(home) && (await tOf()).cwd === home, "reopened, it works in the same home folder again (made anew)", (await tOf()).cwd);
+  check(!fakeLog().some((l) => l.error && /ENOENT|spawn/.test(String(l.error))), "and its CLI starts there");
 
   console.log("Worktrees turned off");
   await api(`/api/cprojects/${pid}`, {
