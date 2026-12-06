@@ -1,12 +1,16 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { withQuote } from './quote.js';
 
-// Select text in a message and reply to just that passage.
-// A small "Reply" button appears by the selection (under it on touch, clear of the system copy menu).
-// Pressing it puts the passage in the message box as a quote card; nothing is sent until the user sends.
+// Select text in a message and reply to just that passage, like Claude Desktop.
+// Mouse: a popover with the passage and a note box appears by the selection. Enter adds the passage
+// (and the note) to the main message box as a card, without sending; Cmd/Ctrl+Enter sends it as a reply now.
+// Touch: a small "Reply" button appears under the selection (clear of the system copy menu)
+// and adds the passage to the main message box as a card, where the keyboard has room.
 
 const QUOTABLE = '.msg.assistant .md, .msg.user .bubble, .thinking-body';
 const elOf = (n) => (n?.nodeType === 1 ? n : n?.parentElement);
+const hasHighlights = typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight !== 'undefined';
 
 function ReplyIcon() {
   return (
@@ -17,6 +21,17 @@ function ReplyIcon() {
   );
 }
 
+function AddIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M10 3.2c-4 0-7 2.6-7 5.9 0 1.6.7 3 1.9 4.1L4.3 16.6l3.6-1.6c.7.2 1.4.3 2.1.3" />
+      <path d="M17 9.1c0-3.3-3-5.9-7-5.9" />
+      <path d="M15 12.5v5M12.5 15h5" />
+    </svg>
+  );
+}
+const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
 export function QuoteMark() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden>
@@ -25,30 +40,45 @@ export function QuoteMark() {
   );
 }
 
-// The passage waiting in the message box, shown as a card like an attachment.
-export function QuoteCard({ text, onRemove }) {
+// The passage waiting in the message box, shown as a card like an attachment: the note if there is one,
+// else the passage. Hovering it shows both.
+export function QuoteCard({ quote, onRemove }) {
+  if (!quote) return null;
+  const { text, note } = typeof quote === 'string' ? { text: quote, note: '' } : quote;
   return (
-    <div className="quote-card" title={text}>
-      <div className="qc-text">{text}</div>
-      <span className="qc-tag">Reply</span>
-      <button className="qc-x" onClick={onRemove} aria-label="Remove quote" title="Remove quote">
-        ✕
-      </button>
+    <div className="quote-card-wrap">
+      <div className="quote-card" tabIndex={0}>
+        <div className="qc-text">{note || text}</div>
+        <span className="qc-tag">Reply</span>
+        <button className="qc-x" onClick={onRemove} aria-label="Remove quote" title="Remove quote">
+          ✕
+        </button>
+      </div>
+      <div className="qc-peek" role="tooltip">
+        <div className="qr-quote">{text}</div>
+        {note && <div className="qc-note">{note}</div>}
+      </div>
     </div>
   );
 }
 
-export default function QuoteReply({ listRef, onQuote, quotable = QUOTABLE }) {
+export default function QuoteReply({ listRef, onSend, onQuote, disabled, quotable = QUOTABLE }) {
   const [pop, setPop] = useState(null); // { text, range, touch }
+  const [reply, setReply] = useState('');
   const [, setTick] = useState(0);
   const popRef = useRef(null);
+  const taRef = useRef(null);
+  const addRef = useRef(null);
   const mouseDown = useRef(false);
   const lastPointer = useRef('mouse');
-  const engaged = useRef(false); // a press on the button is in progress
+  const engaged = useRef(false); // a press inside the popover is in progress
   const state = useRef({});
-  state.current = { pop };
+  state.current = { pop, reply };
 
-  const close = useCallback(() => setPop(null), []);
+  const close = useCallback(() => {
+    setPop(null);
+    setReply('');
+  }, []);
 
   const read = () => {
     const sel = window.getSelection();
@@ -67,12 +97,17 @@ export default function QuoteReply({ listRef, onQuote, quotable = QUOTABLE }) {
     const evaluate = () => {
       if (mouseDown.current) return;
       const got = read();
-      const { pop: cur } = state.current;
+      const { pop: cur, reply: typed } = state.current;
       if (got) {
-        if (!cur || cur.text !== got.text) setPop({ ...got, touch: lastPointer.current !== 'mouse' });
+        if (!cur || cur.text !== got.text) {
+          setReply('');
+          setPop({ ...got, touch: lastPointer.current !== 'mouse' });
+        }
         return;
       }
-      if (!cur || engaged.current) return;
+      // Selection went away: keep the popover while someone is using it.
+      if (!cur || engaged.current || typed.trim()) return;
+      if (popRef.current?.contains(document.activeElement)) return;
       close();
     };
     const onSel = () => {
@@ -86,29 +121,25 @@ export default function QuoteReply({ listRef, onQuote, quotable = QUOTABLE }) {
         return;
       }
       if (e.pointerType === 'mouse' && e.button === 0) mouseDown.current = true;
-      // A press elsewhere dismisses the button; a new selection brings it back.
-      if (state.current.pop) close();
+      // A press elsewhere dismisses an untouched popover; a new selection brings it back.
+      const { pop: cur, reply: typed } = state.current;
+      if (cur && !typed.trim()) close();
     };
     const onUp = () => {
       mouseDown.current = false;
       setTimeout(() => (engaged.current = false), 400);
       onSel();
     };
-    const onKey = (e) => {
-      if (e.key === 'Escape' && state.current.pop) close();
-    };
     document.addEventListener('selectionchange', onSel);
     document.addEventListener('pointerdown', onDown, true);
     document.addEventListener('pointerup', onUp, true);
     document.addEventListener('pointercancel', onUp, true);
-    document.addEventListener('keydown', onKey, true);
     return () => {
       clearTimeout(timer);
       document.removeEventListener('selectionchange', onSel);
       document.removeEventListener('pointerdown', onDown, true);
       document.removeEventListener('pointerup', onUp, true);
       document.removeEventListener('pointercancel', onUp, true);
-      document.removeEventListener('keydown', onKey, true);
     };
   }, [listRef, close, quotable]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -127,6 +158,38 @@ export default function QuoteReply({ listRef, onQuote, quotable = QUOTABLE }) {
     };
   }, [pop, listRef]);
 
+  // Keep the passage highlighted after focus moves into the reply box.
+  useEffect(() => {
+    if (!hasHighlights || !pop || pop.touch) return;
+    CSS.highlights.set('cw-quote', new Highlight(pop.range));
+    return () => CSS.highlights.delete('cw-quote');
+  }, [pop]);
+
+  // Start typing while the popover is up and the keys go to the reply box (copy shortcuts still work).
+  useEffect(() => {
+    if (!pop || pop.touch) return;
+    const onKey = (e) => {
+      if (e.key === 'Escape') return close();
+      const t = e.target;
+      if (t.closest?.('textarea, input, [contenteditable="true"]')) return;
+      // Enter with nothing typed adds the passage to the message box.
+      if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        return addRef.current?.();
+      }
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) taRef.current?.focus();
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [pop, close]);
+
+  useLayoutEffect(() => {
+    const ta = taRef.current;
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = Math.min(ta.scrollHeight, 140) + 'px';
+  }, [reply]);
+
   if (!pop || !listRef.current) return null;
 
   const rects = [...pop.range.getClientRects()].filter((r) => r.width || r.height);
@@ -137,10 +200,19 @@ export default function QuoteReply({ listRef, onQuote, quotable = QUOTABLE }) {
   const lr = listRef.current.getBoundingClientRect();
   const vw = window.innerWidth;
 
-  const toComposer = () => {
-    onQuote(pop.text);
+  const finish = () => {
     window.getSelection()?.removeAllRanges();
     close();
+  };
+  // Add the passage (and the note typed so far) to the message box as a card. Sends nothing.
+  const toComposer = () => {
+    onQuote({ text: pop.text, note: reply.trim() });
+    finish();
+  };
+  addRef.current = toComposer;
+  const sendReply = () => {
+    if (!reply.trim() || disabled) return;
+    if (onSend(withQuote(pop.text, reply.trim())) !== false) finish();
   };
 
   let style;
@@ -151,26 +223,59 @@ export default function QuoteReply({ listRef, onQuote, quotable = QUOTABLE }) {
     const left = Math.min(Math.max(last.right - w / 2, 8), vw - w - 8);
     style = { top, left };
   } else {
-    // Above the start of the selection, or under its end when there is no room above.
-    const w = popRef.current?.offsetWidth || 96;
-    const h = popRef.current?.offsetHeight || 34;
+    const w = Math.min(380, vw - 16);
+    const h = popRef.current?.offsetHeight || 112;
+    const left = Math.min(Math.max(box.left + box.width / 2 - w / 2, 8), vw - w - 8);
     let top = first.top - h - 8;
-    let left = first.left;
-    if (top < lr.top + 4) {
-      top = last.bottom + 8;
-      left = last.right - w;
-    }
+    if (top < lr.top + 4) top = last.bottom + 8;
     top = Math.min(Math.max(top, lr.top + 4), lr.bottom - h - 4);
-    left = Math.min(Math.max(left, 8), vw - w - 8);
-    style = { top, left };
+    style = { top, left, width: w };
   }
 
   return createPortal(
-    <div className={'qr-pill' + (pop.touch ? '' : ' mouse')} ref={popRef} style={style}>
-      <button onMouseDown={(e) => e.preventDefault()} onClick={toComposer} title="Quote this in the message box">
-        <ReplyIcon /> Reply
-      </button>
-    </div>,
+    pop.touch ? (
+      <div className="qr-pill" ref={popRef} style={style}>
+        <button onClick={toComposer}>
+          <ReplyIcon /> Reply
+        </button>
+      </div>
+    ) : (
+      <div className="qr-pop" ref={popRef} style={style} role="dialog" aria-label="Reply to the selected text">
+        <div className="qr-quote">{pop.text}</div>
+        <div className="qr-row">
+          <textarea
+            ref={taRef}
+            rows={1}
+            value={reply}
+            placeholder="Write a reply"
+            onChange={(e) => setReply(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                if (e.metaKey || e.ctrlKey) sendReply();
+                else toComposer();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                close();
+              }
+            }}
+          />
+          <span className="qr-add">
+            <button className="qr-btn" aria-label="Add to message" onClick={toComposer}>
+              <AddIcon />
+            </button>
+            <span className="qr-keys" role="tooltip">
+              <span>
+                Add to message <kbd>↵</kbd>
+              </span>
+              <span className={!reply.trim() || disabled ? 'off' : ''}>
+                Send reply <kbd>{MAC ? '⌘' : 'Ctrl'} ↵</kbd>
+              </span>
+            </span>
+          </span>
+        </div>
+      </div>
+    ),
     document.body
   );
 }

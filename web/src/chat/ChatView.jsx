@@ -1214,6 +1214,8 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
           )}
           <QuoteReply
             listRef={listRef}
+            disabled={conn !== 'open'}
+            onSend={(text) => submit(text, [])}
             onQuote={(q) => {
               setQuote(q);
               // Focus inside the tap itself so phones open the keyboard.

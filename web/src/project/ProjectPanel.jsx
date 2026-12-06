@@ -408,7 +408,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
   };
   const send = async () => {
     const v = images.attach(text);
-    if (!v || sending || images.uploading) return;
+    if ((!v && !quote?.note) || sending || images.uploading) return;
     slash.close();
     setSending(true);
     try {
@@ -431,6 +431,10 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
       onError(e);
     }
     setSending(false);
+  };
+  // Cmd/Ctrl+Enter in the select-to-reply popover sends straight away.
+  const sendReply = (v) => {
+    post(v).catch(onError);
   };
   const sideQuestion = async () => {
     setMenu(false);
@@ -707,6 +711,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
       <QuoteReply
         listRef={ref}
         quotable={THREAD_QUOTABLE}
+        onSend={sendReply}
         onQuote={(q) => {
           setQuote(q);
           // Focus inside the tap itself so phones open the keyboard.
@@ -716,7 +721,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
       <div className="pjp-composer">
         {slash.menu}
         {quote && (
-          <QuoteCard text={quote} onRemove={() => setQuote(null)} />
+          <QuoteCard quote={quote} onRemove={() => setQuote(null)} />
         )}
         <ImageThumbs images={images} />
         <textarea
@@ -743,7 +748,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
           <span className="spacer" />
           <ThreadModelMenu project={project} t={t} reload={reload} onError={onError} />
           <ProjectUsageRing project={project} context={t.context} currentThread={t.id} onOpenThread={openThread} onFullUsage={onFullUsage} />
-          <button className="pjp-send" disabled={(!text.trim() && !images.pasted.length) || sending || images.uploading} onClick={send} aria-label="Send">
+          <button className="pjp-send" disabled={(!text.trim() && !images.pasted.length && !quote?.note) || sending || images.uploading} onClick={send} aria-label="Send">
             ↵
           </button>
         </div>

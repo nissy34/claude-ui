@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Select-to-reply in a project thread, the project chat and a normal chat: select part of Claude's
-// message and a Reply button appears; pressing it puts the passage in the message box as a quote card
-// and sends nothing. The message the user then sends reaches Claude with the passage as a Markdown
-// blockquote and the sent bubble shows it set apart. Uses the fake CLI.
+// message. Mouse: a popover with a reply box; Enter adds the passage and the reply to the message box as
+// a card and sends nothing, Cmd/Ctrl+Enter sends now. Touch: a Reply button adds the passage as a card.
+// The message reaches Claude with the passage as a Markdown blockquote and the sent bubble shows it
+// set apart. Uses the fake CLI.
 // Run: npm run build && node scripts/test-thread-quote.mjs   (SHOTS=<dir> saves screenshots)
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -139,33 +140,69 @@ try {
     const before = prompts().length;
     await selectIn(page, ".pjp-thread .pjp-msg .md", PASSAGE, phone);
 
-    // A Reply button by the selection (under it on touch) puts the passage in the message box as a card.
-    const pill = page.locator(".qr-pill button");
-    await pill.waitFor({ timeout: 5_000 });
-    check((await pill.innerText()).trim() === "Reply", "a Reply button appears by the selection");
-    check((await page.locator(".qr-pop").count()) === 0, "no popover with its own reply box");
-    if (shots) await page.screenshot({ path: path.join(shots, `thread-${label}-pill.png`) });
-    if (phone) await pill.tap();
-    else await pill.click();
     const card = page.locator(".pjp-composer .quote-card");
-    await card.waitFor({ timeout: 5_000 });
-    check((await card.locator(".qc-text").innerText()).includes(PASSAGE), "the quote card sits in the thread's message box");
-    check((await card.locator(".qc-tag").innerText()).trim() === "Reply", "the card is labelled Reply");
-    check(await page.locator(".pjp-composer textarea").evaluate((el) => el === document.activeElement), "the message box has focus");
-    await sleep(1200);
-    check(prompts().length === before, "pressing Reply sends nothing", prompts().slice(before));
-    await page.locator(".pjp-composer textarea").fill("why a time limit?");
-    if (shots) await page.screenshot({ path: path.join(shots, `thread-${label}-card.png`) });
-    if (phone) await page.locator(".pjp-composer .pjp-send").tap();
-    else await page.keyboard.press("Enter");
+    if (!phone) {
+      // Mouse: the popover; Enter adds the passage and the reply to the message box, sending nothing.
+      const pop = page.locator(".qr-pop");
+      await pop.waitFor({ timeout: 5_000 });
+      check((await pop.locator(".qr-quote").innerText()).includes(PASSAGE), "the popover shows the selected passage");
+      await page.keyboard.type("why a time limit?");
+      await page.locator(".qr-add button").hover();
+      check(await page.locator(".qr-keys").isVisible(), "hovering the button names Add to message and Send reply");
+      if (shots) await page.screenshot({ path: path.join(shots, `thread-${label}-popover.png`) });
+      await page.keyboard.press("Enter");
+      await pop.waitFor({ state: "detached", timeout: 5_000 });
+      await card.waitFor({ timeout: 5_000 });
+      check((await card.locator(".qc-text").innerText()).includes("why a time limit?"), "Enter adds a card showing the reply to the message box");
+      await sleep(1200);
+      check(!prompts().slice(before).some((x) => x.prompt.includes("why a time limit?")), "Enter sends nothing", prompts().slice(before));
+      await card.hover();
+      check((await page.locator(".pjp-composer .qc-peek").innerText()).includes(PASSAGE), "hovering the card shows the passage and the reply");
+      check(await page.locator(".pjp-composer textarea").evaluate((el) => el === document.activeElement), "the message box has focus");
+      if (shots) await page.screenshot({ path: path.join(shots, `thread-${label}-card.png`) });
+      await page.locator(".pjp-composer textarea").focus();
+      await page.keyboard.press("Enter"); // nothing typed in the box: the card alone is sent
+    } else {
+      // Touch: a Reply pill under the selection adds the passage to the message box as a card.
+      const pill = page.locator(".qr-pill button");
+      await pill.waitFor({ timeout: 5_000 });
+      if (shots) await page.screenshot({ path: path.join(shots, `thread-${label}-pill.png`) });
+      await pill.tap();
+      await card.waitFor({ timeout: 5_000 });
+      check((await card.locator(".qc-text").innerText()).includes(PASSAGE), "the quote card sits in the thread's message box");
+      check(await page.locator(".pjp-composer textarea").evaluate((el) => el === document.activeElement), "the message box has focus (keyboard opens)");
+      await sleep(1200);
+      check(prompts().length === before, "pressing Reply sends nothing");
+      await page.locator(".pjp-composer textarea").fill("why a time limit?");
+      if (shots) await page.screenshot({ path: path.join(shots, `thread-${label}-card.png`) });
+      await page.locator(".pjp-composer .pjp-send").tap();
+    }
     await card.waitFor({ state: "detached", timeout: 5_000 });
     const p = await until(() => prompts().slice(before).find((x) => x.sessionId && x.prompt.includes("why a time limit?")), 20_000, "thread gets the reply");
-    check(quoted(p), "the thread's Claude gets the passage as a blockquote", p.prompt.slice(0, 400));
+    check(p.prompt.includes(`> ${PASSAGE}\n\nwhy a time limit?`), "the thread's Claude gets the passage as a blockquote, the reply under it", p.prompt.slice(0, 400));
     const bq = page.locator(".pjp-thread .pjp-msg.user .bubble-quote").last();
     await bq.waitFor({ timeout: 10_000 });
     check((await bq.innerText()).includes(PASSAGE), "the sent bubble shows the quote set apart, not raw '>' lines");
     await sleep(500);
     if (shots) await page.screenshot({ path: path.join(shots, `thread-${label}-sent.png`) });
+    await ctx.close();
+  }
+
+  console.log("thread, desktop: Cmd/Ctrl+Enter sends the reply now");
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1400, height: 860 } });
+    await ctx.addCookies([{ name: cookie.split("=")[0], value: cookie.split("=").slice(1).join("="), url: base }]);
+    const page = await ctx.newPage();
+    await page.goto(`${base}/#p=${project.id}&t=${t.id}`);
+    await page.locator(".pjp-thread .pjp-msg .md").first().waitFor({ timeout: 15_000 });
+    const before = prompts().length;
+    await selectIn(page, ".pjp-thread .pjp-msg .md", PASSAGE, false);
+    await page.locator(".qr-pop").waitFor({ timeout: 5_000 });
+    await page.keyboard.type("send this now");
+    await page.keyboard.press("Control+Enter");
+    const p = await until(() => prompts().slice(before).find((x) => x.prompt.includes("send this now")), 20_000, "thread gets the sent reply");
+    check(p.prompt.includes(`> ${PASSAGE}`), "Ctrl+Enter sends the reply with the passage right away");
+    check((await page.locator(".pjp-composer .quote-card").count()) === 0, "and leaves no card in the message box");
     await ctx.close();
   }
 
@@ -177,7 +214,8 @@ try {
     await page.goto(`${base}/#p=${project.id}&t=${t.id}`);
     await page.locator(".pjp-thread .pjp-msg .md").first().waitFor({ timeout: 15_000 });
     await selectIn(page, ".pjp-thread .pjp-msg .md", PASSAGE, false);
-    await page.locator(".qr-pill button").click();
+    await page.locator(".qr-pop").waitFor({ timeout: 5_000 });
+    await page.keyboard.press("Enter");
     const chip = page.locator(".pjp-composer .quote-card");
     await chip.waitFor({ timeout: 5_000 });
     await page.locator(".pjp-composer textarea").fill("draft");
@@ -203,7 +241,10 @@ try {
     const before = prompts().length;
     await selectIn(page, sel, PASSAGE, phone);
     if (phone) await page.locator(".qr-pill button").tap();
-    else await page.locator(".qr-pill button").click();
+    else {
+      await page.locator(".qr-pop").waitFor({ timeout: 5_000 });
+      await page.keyboard.press("Enter"); // no reply typed: the card holds the passage
+    }
     const chip = page.locator(".pj-composer-box .quote-card");
     await chip.waitFor({ timeout: 5_000 });
     check(true, "the quote card sits in the project chat box");
@@ -240,22 +281,28 @@ try {
     await page.locator(sel).filter({ hasText: PASSAGE }).first().waitFor({ timeout: 15_000 });
     const before = prompts().length;
     await selectIn(page, sel, PASSAGE, phone);
-    const pill = page.locator(".qr-pill button");
-    await pill.waitFor({ timeout: 5_000 });
-    if (phone) await pill.tap();
-    else await pill.click();
     const card = page.locator(".composer .quote-card");
-    await card.waitFor({ timeout: 5_000 });
-    check((await card.innerText()).includes(PASSAGE), "the quote card sits in the chat's message box");
+    if (phone) {
+      await page.locator(".qr-pill button").tap();
+      await card.waitFor({ timeout: 5_000 });
+      check((await card.innerText()).includes(PASSAGE), "the quote card sits in the chat's message box");
+      await box.click();
+      await page.keyboard.type("and after that?");
+    } else {
+      await page.locator(".qr-pop").waitFor({ timeout: 5_000 });
+      await page.keyboard.type("and after that?");
+      await page.keyboard.press("Enter");
+      await card.waitFor({ timeout: 5_000 });
+      check((await card.innerText()).includes("and after that?"), "Enter adds a card with the reply to the chat's message box");
+      await box.click();
+    }
     await sleep(1200);
-    check(prompts().length === before, "pressing Reply sends nothing");
-    await box.click();
-    await page.keyboard.type("and after that?");
+    check(prompts().length === before, "adding the quote sends nothing");
     if (shots) await page.screenshot({ path: path.join(shots, `normal-${label}-card.png`) });
     if (phone) await page.locator("button.send").click();
     else await page.keyboard.press("Enter");
     const p = await until(() => prompts().slice(before).find((x) => x.prompt.includes("and after that?")), 20_000, "chat gets the message");
-    check(quoted(p), "the chat's Claude gets the passage as a blockquote", p.prompt.slice(0, 400));
+    check(p.prompt.includes(`> ${PASSAGE}\n\nand after that?`), "the chat's Claude gets the passage as a blockquote, the reply under it", p.prompt.slice(0, 400));
     await ctx.close();
   }
 } catch (e) {

@@ -415,7 +415,7 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
   };
 
   const ready = attachments.filter((a) => a.path);
-  const empty = !text.trim() && !images.length && !ready.length;
+  const empty = !text.trim() && !images.length && !ready.length && !quote?.note;
   const submit = () => {
     if (disabled || empty || attachments.some((a) => a.uploading)) return;
     recRef.current?.stop();
@@ -559,7 +559,7 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
           </div>
         )}
         {quote && (
-          <QuoteCard text={quote} onRemove={onClearQuote} />
+          <QuoteCard quote={quote} onRemove={onClearQuote} />
         )}
         {/^!\s*\S/.test(text) && <div className="shell-hint">Shell command: runs in the chat's folder, and Claude sees the output with your next message.</div>}
         <MentionInput
