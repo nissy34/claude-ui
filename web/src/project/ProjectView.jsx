@@ -21,6 +21,7 @@ import { withQuote } from '../chat/quote.js';
 import { parseSlash, useSlashMenu } from '../chat/SlashMenu.jsx';
 import { TEAMS_COMMAND, teamsCommand, teamsUpdateCommand, updatesProject, askUpdateEvery } from '../chat/teams.js';
 import './project.css';
+import { localizeResets } from '../chat/localTime.js';
 
 export default function ProjectView({ projectId, tab: initialTab, thread: initialThread, onSelect, onCreate, onMenu, onError, onDeleted, projects, onReloadProjects, sessions }) {
   const [project, reload] = useProject(projectId, onError);
@@ -595,7 +596,7 @@ function FeedItem({ e, project, threads, decisions, onSelect, onError, openDoc, 
       const who = b.session === project.coordinatorId ? 'Claude' : threads[b.session]?.title || 'A thread';
       return (
         <div className="pj-notice warn">
-          {who} couldn't finish: {b.text}
+          {who} couldn't finish: {localizeResets(b.text)}
         </div>
       );
     }
@@ -613,7 +614,7 @@ function FeedItem({ e, project, threads, decisions, onSelect, onError, openDoc, 
       // An automatic reset is housekeeping the user can't act on; only a restart they asked for shows.
       return b.manual ? <div className="pj-notice">Coordinator restarted</div> : null;
     case 'notice':
-      return <div className="pj-notice">{b.text}</div>;
+      return <div className="pj-notice">{localizeResets(b.text)}</div>;
     case 'memory.changed':
       return <MemoryUpdate body={b} ts={e.ts} />;
     case 'pr.updated':
@@ -642,7 +643,7 @@ function ActivityText({ text }) {
   if (open) return <Md text={text} />;
   return (
     <span className="pj-activity-text" onClick={() => long && setOpen(true)}>
-      {long ? text.slice(0, 220) + '…' : text}
+      {long ? localizeResets(text).slice(0, 220) + '…' : localizeResets(text)}
     </span>
   );
 }
@@ -985,7 +986,7 @@ export function ThreadConversation({ session, onSelect, onError }) {
           if (e.type === 'reminder.due') return <div key={e.id} className="pj-notice">⏰ Reminder due</div>;
           if (e.type === 'thread.resolved') return <div key={e.id} className="pj-notice">✓ Resolved{b.auto ? ` (${b.auto})` : ''}</div>;
           if (e.type === 'thread.reopened') return <div key={e.id} className="pj-notice">Reopened</div>;
-          if (e.type === 'notice') return <div key={e.id} className="pj-notice">{b.text}</div>;
+          if (e.type === 'notice') return <div key={e.id} className="pj-notice">{localizeResets(b.text)}</div>;
           return null;
         })}
       </div>

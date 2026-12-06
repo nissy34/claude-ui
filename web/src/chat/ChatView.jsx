@@ -28,6 +28,7 @@ import { TEAMS_COMMAND, teamsCommand, teamsUpdateCommand, followSession, updates
 import { RELOAD_MCP_COMMAND, reloadMcpCommand, reloadMcp } from './reloadMcp.js';
 import { copyText } from '../ui/clipboard.js';
 import { useGatewayMode, useOAuthTokenMode } from '../Gateway.jsx';
+import { localizeResets } from './localTime.js';
 
 /** How the running claude process signs in, from its init message. */
 function signedInWith(m) {
@@ -1080,14 +1081,14 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
                   case 'result':
                     return (
                       <div key={n} className={`turn-end ${it.isError ? 'err' : ''}`}>
-                        {it.isError ? it.text || `Stopped (${it.subtype})` : null}
+                        {it.isError ? localizeResets(it.text) || `Stopped (${it.subtype})` : null}
                         {!it.isError && <span className="muted">{[fmtDuration(it.durationMs), it.cost ? `$${it.cost.toFixed(3)}` : ''].filter(Boolean).join(' · ')}</span>}
                       </div>
                     );
                   case 'error':
                     return (
                       <div key={n} className="sys-error-wrap">
-                        <pre className="sys-error">{it.text}</pre>
+                        <pre className="sys-error">{localizeResets(it.text)}</pre>
                         {it.resumable && n === lastResumable && (
                           <Button variant="primary" size="sm" disabled={conn !== 'open'} onClick={() => send({ t: 'resume' })}>
                             ↻ Resume
@@ -1109,7 +1110,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
                   case 'notice':
                     return (
                       <div key={n} className="notice">
-                        {it.text}
+                        {localizeResets(it.text)}
                       </div>
                     );
                   default:

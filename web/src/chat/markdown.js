@@ -3,6 +3,7 @@ import DOMPurify from 'dompurify';
 import hljs from 'highlight.js/lib/common';
 import { copyText } from '../ui/clipboard.js';
 import './mermaid.js';
+import { localizeResets } from './localTime.js';
 
 const marked = new Marked({
   gfm: true,
@@ -36,7 +37,7 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
 });
 
 export function renderMarkdown(src) {
-  return DOMPurify.sanitize(marked.parse(src || ''));
+  return DOMPurify.sanitize(marked.parse(localizeResets(src || '')));
 }
 
 export function highlight(code, path) {
