@@ -782,7 +782,9 @@ export class Project {
     if (ev.type === 'thread.resolved') this.dependencyLanded(ev.thread);
     if (ev.type === 'files.changed') this.overlapCheck(ev.thread);
     if (ev.type === 'memory.changed') this.memoryNotice(ev);
-    if (ev.type === 'thread.resolved') setTimeout(() => this.engine.cleanupWorktree(this, ev.thread).catch((e) => console.warn('worktree cleanup:', e.message)), 2000).unref?.();
+    // A resolved thread gives back its worktrees, also when its last PR merges or closes after it was resolved.
+    const prsLanded = ev.type === 'pr.updated' && this.state.threads[ev.thread]?.resolved && (ev.body?.prs || []).length > 0 && ev.body.prs.every((x) => x.state === 'MERGED' || x.state === 'CLOSED');
+    if (ev.type === 'thread.resolved' || prsLanded) setTimeout(() => this.engine.cleanupWorktree(this, ev.thread).catch((e) => console.warn('worktree cleanup:', e.message)), 2000).unref?.();
     // Follow-ups: the coordinator asked to hear when these threads change state.
     if (['turn.started', 'turn.ended', 'thread.post', 'thread.resolved', 'decision.requested', 'session.error'].includes(ev.type)) this.checkFollowUps();
   }
@@ -2464,7 +2466,7 @@ export class ProjectEngine {
     if (!t?.resolved || !s || s.isBusy()) return;
     const main = s.meta.worktree && !s.meta.worktreeRemoved ? s.meta.worktree : null;
     const extras = (s.meta.worktrees || []).filter((w) => w.path !== s.meta.worktree?.path);
-    if (!main && !extras.length) return;
+    if (!main && !extras.length) return this.removeHome(p, s);
     const prsDone = threadPrs(t).length > 0 && threadPrs(t).every((x) => x.state === 'MERGED' || x.state === 'CLOSED');
     const ready = async (wt) => prsDone || (await worktreeMerged(wt));
     const goMain = main && (await ready(main));
@@ -2490,7 +2492,24 @@ export class ProjectEngine {
       }
     }
     this.store.save();
+    if (!this.liveWorktrees(s).length) await this.removeHome(p, s);
     if (removed.length) p.append({ type: 'notice', thread: sid, body: { text: removed.length > 1 ? `Removed the worktrees of "${t.title}" in ${removed.join(', ')} (its work is merged).` : `Removed the worktree of "${t.title}" (its branch is merged).` } });
+  }
+
+  /**
+   * A resolved home-folder thread with no worktrees left gives back its home folder (scratch files
+   * only: its work is in its worktrees and the library). Not while another open thread works there
+   * (a side question shares its parent's folder). The path stays the thread's folder: it is made
+   * again, empty, if the thread is reopened, so its conversation (stored per folder) resumes.
+   */
+  async removeHome(p, s) {
+    const home = s.meta.home && s.meta.cwd;
+    if (!home || !inside(path.resolve(home), p.file('homes')) || path.resolve(home) === p.file('homes') || !fs.existsSync(home)) return;
+    if (!p.state.threads[s.meta.id]?.resolved || s.isBusy?.()) return;
+    const shared = Object.keys(p.state.threads).some((id) => id !== s.meta.id && !p.state.threads[id].resolved && this.store.get(id)?.meta.cwd === home);
+    if (shared) return;
+    await s.stopAndWait?.();
+    fs.rmSync(home, { recursive: true, force: true });
   }
 
   // ------------------------------------------------------------------ worktrees in other repos
