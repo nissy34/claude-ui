@@ -21,7 +21,7 @@ import { parseSlash, useSlashMenu } from '../chat/SlashMenu.jsx';
 import { TEAMS_COMMAND, teamsCommand, teamsUpdateCommand, updatesProject, askUpdateEvery } from '../chat/teams.js';
 import './project.css';
 
-export default function ProjectView({ projectId, tab: initialTab, thread: initialThread, onSelect, onCreate, onMenu, onError, onDeleted, projects, sessions }) {
+export default function ProjectView({ projectId, tab: initialTab, thread: initialThread, onSelect, onCreate, onMenu, onError, onDeleted, projects, onReloadProjects, sessions }) {
   const [project, reload] = useProject(projectId, onError);
   const narrow = useNarrow();
   // Room for three columns (project chat, thread, side panel): measured on the page, not the window,
@@ -148,7 +148,7 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
       {docs.isOpen && showPanel && <ProjectDocs ctl={docs} />}
       {threadSideOpen && showPanel && <ThreadSide project={project} thread={thread} ctl={side} sessions={sessions} onCreate={onCreate} onError={onError} />}
       {showNew && <NewThreadDialog project={project} onClose={() => setShowNew(false)} onError={onError} onDone={(tid) => { reload(); if (tid) openThread(tid); }} />}
-      {settings && <ProjectSettingsModal project={project} section={settings} setSection={setSettings} onClose={() => setSettings(null)} onSelect={onSelect} onError={onError} reload={reload} onDeleted={onDeleted} projects={projects} />}
+      {settings && <ProjectSettingsModal project={project} section={settings} setSection={setSettings} onClose={() => setSettings(null)} onSelect={onSelect} onError={onError} reload={reload} onDeleted={onDeleted} projects={projects} onReloadProjects={onReloadProjects} />}
     </div>
   );
 }

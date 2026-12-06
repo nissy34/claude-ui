@@ -279,7 +279,7 @@ export default function App() {
       <div className="scrim" onClick={() => setDrawer(false)} />
       <main className="main">
         {projectRoute && !active ? (
-          <ProjectView key={projectRoute.id} projectId={projectRoute.id} tab={projectRoute.tab} thread={projectRoute.thread} projects={projects} sessions={sessions} onSelect={select} onCreate={createSession} onMenu={openMenu} onError={showError} onDeleted={() => select(null)} />
+          <ProjectView key={projectRoute.id} projectId={projectRoute.id} tab={projectRoute.tab} thread={projectRoute.thread} projects={projects} onReloadProjects={loadProjects} sessions={sessions} onSelect={select} onCreate={createSession} onMenu={openMenu} onError={showError} onDeleted={() => select(null)} />
         ) : active && active.kind === 'chat' ? (
           <ChatView
             key={active.id}
@@ -321,6 +321,7 @@ export default function App() {
       {dialog?.type === 'new-project' && (
         <NewProjectDialog
           projects={projects}
+          onReloadProjects={loadProjects}
           defaultFolder={active?.project && !active.noFolder ? active.project : ''}
           onClose={() => setDialog(null)}
           onError={showError}

@@ -7,7 +7,8 @@ import { confirmDialog } from '../ui/dialogs.jsx';
 import { fmtTok } from './ProjectUsage.jsx';
 import { fmtReset, windowName } from '../chat/Composer.jsx';
 import { ProjectIcon } from './ProjectView.jsx';
-import { envToText } from '../Environments.jsx';
+import { envToText, FolderIcon, GitIcon } from '../Environments.jsx';
+import { FolderBrowser, CloneDialog } from './FolderBrowser.jsx';
 
 const PROJECT_COLORS = ['orange', 'blue', 'green', 'purple', 'pink', 'teal', 'yellow', 'red'];
 
@@ -58,35 +59,77 @@ export function ModelPicker({ label, hint, value, onChange }) {
   );
 }
 
-function FolderPicker({ folders, onChange, projects }) {
+function FolderPicker({ folders, onChange, projects, onReloadProjects }) {
+  const [browse, setBrowse] = useState(null); // { index } (-1 = add a new folder)
+  const [cloning, setCloning] = useState(false);
   const list = projects?.projects || [];
+  // Rows can hold a name in the folders root or a full path; compare them as full paths.
+  const full = (p) => {
+    p = p.trim().replace(/(.)[\\/]+$/, '$1');
+    if (!p || /^([\\/]|~|[A-Za-z]:)/.test(p) || !projects?.root) return p;
+    return projects.root.replace(/[\\/]+$/, '') + (projects.root.includes('\\') && !projects.root.includes('/') ? '\\' : '/') + p;
+  };
+  const paths = folders.map((f) => full(f.path)).filter(Boolean);
+  const isGit = (p) => list.find((x) => x.path === full(p))?.git;
+  const put = (i, path) => {
+    if (i < 0 || i >= folders.length) {
+      // Fill an empty row first, else add one. A folder already in the list isn't added twice.
+      if (paths.includes(path)) return;
+      const empty = folders.findIndex((f) => !f.path.trim());
+      onChange(empty >= 0 ? folders.map((x, j) => (j === empty ? { path } : x)) : [...folders, { path }]);
+    } else onChange(folders.map((x, j) => (j === i ? { path } : x)));
+  };
   return (
     <div className="pj-folders">
       {folders.map((f, i) => (
         <div key={i} className="pj-folder-row">
-          <Input mono list="pj-folder-list" value={f.path} placeholder="Folder (name in your folders root, or a full path)" onChange={(e) => onChange(folders.map((x, j) => (j === i ? { path: e.target.value } : x)))} />
-          <Button type="button" variant="ghost" size="sm" onClick={() => onChange(folders.filter((_, j) => j !== i))}>
+          <span className="pj-folder-ico" title={i === 0 ? 'Threads work here' : undefined}>
+            {isGit(f.path) ? <GitIcon /> : <FolderIcon />}
+          </span>
+          <Input mono value={f.path} placeholder="Choose a folder, or type a name in your folders root or a full path" aria-label={`Folder ${i + 1}`} onChange={(e) => onChange(folders.map((x, j) => (j === i ? { path: e.target.value } : x)))} />
+          <Button type="button" size="sm" onClick={() => setBrowse({ index: i })} title="Browse folders">
+            Browse…
+          </Button>
+          <Button type="button" variant="ghost" size="sm" onClick={() => onChange(folders.filter((_, j) => j !== i))} aria-label="Remove folder" title="Remove folder">
             ✕
           </Button>
         </div>
       ))}
-      <datalist id="pj-folder-list">
-        {list.map((p) => (
-          <option key={p.path} value={p.path}>
-            {p.name}
-          </option>
-        ))}
-      </datalist>
-      <Button type="button" size="sm" variant="ghost" onClick={() => onChange([...folders, { path: '' }])}>
-        ＋ Add folder
-      </Button>
+      <div className="pj-folder-add">
+        <Button type="button" size="sm" variant="ghost" onClick={() => setBrowse({ index: -1 })}>
+          <FolderIcon /> Add folder
+        </Button>
+        <Button type="button" size="sm" variant="ghost" onClick={() => setCloning(true)}>
+          <GitIcon /> Add git repository
+        </Button>
+      </div>
       <div className="muted small">The first folder is where each thread starts, in its own worktree and branch when it is a git repository. Threads read the other folders as they are, and the first time a thread edits another git folder it gets its own worktree there too, on the same branch name, with one pull request per repo.</div>
+      {browse && (
+        <FolderBrowser
+          start={browse.index >= 0 ? full(folders[browse.index]?.path || '') : ''}
+          recent={list.filter((x) => x.lastUsed)}
+          taken={paths.filter((_, j) => j !== browse.index)}
+          onClose={() => setBrowse(null)}
+          onPick={(path) => (put(browse.index, path), setBrowse(null))}
+        />
+      )}
+      {cloning && (
+        <CloneDialog
+          root={projects?.root}
+          onClose={() => setCloning(false)}
+          onDone={async (path) => {
+            setCloning(false);
+            put(-1, path);
+            await onReloadProjects?.();
+          }}
+        />
+      )}
     </div>
   );
 }
 
 /** The editable part shared by New project and Project settings. */
-function SettingsFields({ s, set, projects, full }) {
+function SettingsFields({ s, set, projects, onReloadProjects, full }) {
   const p = s.policy;
   const setP = (patch) => set({ ...s, policy: { ...p, ...patch } });
   return (
@@ -101,7 +144,7 @@ function SettingsFields({ s, set, projects, full }) {
       </label>
       <div className="pj-field">
         <div className="pj-model-label">Folders</div>
-        <FolderPicker folders={s.folders} onChange={(folders) => set({ ...s, folders })} projects={projects} />
+        <FolderPicker folders={s.folders} onChange={(folders) => set({ ...s, folders })} projects={projects} onReloadProjects={onReloadProjects} />
       </div>
       <div className="pj-field">
         <div className="pj-model-label">Models</div>
@@ -182,7 +225,7 @@ const DEFAULTS = {
 
 const clean = (s) => ({ ...s, folders: s.folders.filter((f) => f.path.trim()), policy: { ...s.policy, askRules: (s.policy.askRules || []).map((r) => r.trim()).filter(Boolean) } });
 
-export function NewProjectDialog({ onClose, onCreated, onError, projects, defaultFolder }) {
+export function NewProjectDialog({ onClose, onCreated, onError, projects, onReloadProjects, defaultFolder }) {
   const [s, set] = useState(() => ({ ...DEFAULTS, folders: [{ path: defaultFolder || '' }] }));
   const [first, setFirst] = useState('');
   const [busy, setBusy] = useState(false);
@@ -201,7 +244,7 @@ export function NewProjectDialog({ onClose, onCreated, onError, projects, defaul
     <Modal as="form" size="wide" onSubmit={submit} onClose={onClose}>
       <ModalHead title="New project" onClose={onClose} />
       <ModalBody className="fields pj-form">
-        <SettingsFields s={s} set={set} projects={projects} />
+        <SettingsFields s={s} set={set} projects={projects} onReloadProjects={onReloadProjects} />
         <label>
           First message <span className="muted small">(optional)</span>
           <Textarea rows={3} value={first} onChange={(e) => setFirst(e.target.value)} placeholder="What should happen first?" />
@@ -246,7 +289,7 @@ function Row({ label, hint, children, stack }) {
 }
 
 /** Project settings, in a window with sections (General, Memory, Environment, Usage, Advanced). */
-export function ProjectSettingsModal({ project, section, setSection, onClose, onSelect, onError, reload, onDeleted, projects }) {
+export function ProjectSettingsModal({ project, section, setSection, onClose, onSelect, onError, reload, onDeleted, projects, onReloadProjects }) {
   const [s, set] = useState(() => ({ ...project.settings, folders: project.settings.folders.length ? project.settings.folders : [{ path: '' }] }));
   const [saved, setSaved] = useState(false);
   const [envText, setEnvText] = useState(() => envToText(project.settings.env));
@@ -370,7 +413,7 @@ export function ProjectSettingsModal({ project, section, setSection, onClose, on
             <>
               <h3>Environment</h3>
               <Row label="Folders" stack>
-                <FolderPicker folders={s.folders} onChange={(folders) => set({ ...s, folders })} projects={projects} />
+                <FolderPicker folders={s.folders} onChange={(folders) => set({ ...s, folders })} projects={projects} onReloadProjects={onReloadProjects} />
               </Row>
               <Row label="Give each thread its own git worktree" hint="In the first folder from the start, and in another git folder the first time the thread edits it. Off: threads work in the folders as they are">
                 <Toggle value={p.worktrees} onChange={(v) => setP({ worktrees: v })} label="Worktrees" />

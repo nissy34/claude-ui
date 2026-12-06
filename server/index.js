@@ -718,6 +718,26 @@ app.delete(
 );
 
 // ---------- projects ----------
+// The folder a chat counts for in folder lists: a worktree chat counts for its repo (project threads
+// keep their worktree under <repo>/.claude/worktrees/<id>), and Claude UI's own folders (project
+// coordinators under the data dir) are not the user's folders at all.
+let coordDirs;
+function folderOfSession(s) {
+  const p = s.project || s.cwd;
+  if (!p) return null;
+  if (!coordDirs) {
+    const d = path.join(config.dataDir, 'cprojects');
+    let real = d;
+    try {
+      real = fs.realpathSync(d);
+    } catch {}
+    coordDirs = [...new Set([d, real])];
+  }
+  if (coordDirs.some((d) => p === d || p.startsWith(d + path.sep))) return null;
+  const m = p.match(/^(.*?)[\\/]\.claude[\\/]worktrees[\\/][^\\/]+$/);
+  return m ? m[1] : p;
+}
+
 async function listProjects() {
   const root = config.projectsRoot;
   const entries = await fs.promises.readdir(root, { withFileTypes: true });
@@ -725,7 +745,7 @@ async function listProjects() {
   const counts = {};
   const lastUsed = {};
   for (const s of store.list()) {
-    const p = s.project || s.cwd;
+    const p = folderOfSession(s);
     if (!p || isScratch(p)) continue;
     counts[p] = (counts[p] || 0) + 1;
     lastUsed[p] = Math.max(lastUsed[p] || 0, s.lastActivity || s.createdAt || 0);
@@ -773,6 +793,53 @@ app.post(
     if (fs.existsSync(p)) throw new Error('Already exists');
     fs.mkdirSync(p);
     res.json({ path: fs.realpathSync(p) });
+  })
+);
+
+// Folder picker (project settings > Folders): the subfolders of one folder, the projects root by
+// default. Any folder the server's user can read can be browsed, as a full path can be typed anyway.
+app.get(
+  '/api/folders/browse',
+  wrap(async (req, res) => {
+    const root = fs.realpathSync(config.projectsRoot);
+    const asked = String(req.query.path || '').trim();
+    const want = asked ? path.resolve(root, asked.replace(/^~(?=$|[\\/])/, os.homedir())) : root;
+    let dir;
+    try {
+      dir = fs.realpathSync(want);
+      if (!fs.statSync(dir).isDirectory()) throw new Error('not a folder');
+    } catch {
+      return res.status(404).json({ error: `No folder at ${want}` });
+    }
+    // Same rule as the folders a project or chat may use (resolveDir): inside the root unless
+    // CW_ALLOW_ANY_DIR=1.
+    const inRoot = (p) => p === root || p.startsWith(root + path.sep);
+    if (!config.allowAnyDir && !inRoot(dir)) return res.status(403).json({ error: `Folders must be inside ${root} (set CW_ALLOW_ANY_DIR=1 to lift this)` });
+    const hidden = req.query.hidden === '1';
+    let entries = [];
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch (e) {
+      return res.status(403).json({ error: `Can't open ${dir}: ${e.code || e.message}` });
+    }
+    const exists = (p) => fs.promises.access(p).then(() => true, () => false);
+    const cands = entries.filter((e) => (hidden || !e.name.startsWith('.')) && (e.isDirectory() || e.isSymbolicLink()));
+    cands.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
+    const dirs = [];
+    // Checked in batches, off the event loop, and only up to what's shown.
+    for (let i = 0; i < cands.length && dirs.length < 2000; i += 64) {
+      const batch = await Promise.all(
+        cands.slice(i, i + 64).map(async (e) => {
+          const p = path.join(dir, e.name);
+          if (e.isSymbolicLink() && !(await fs.promises.stat(p).then((st) => st.isDirectory(), () => false))) return null;
+          return { name: e.name, path: p, git: await exists(path.join(p, '.git')) };
+        })
+      );
+      dirs.push(...batch.filter(Boolean));
+    }
+    const parent = path.dirname(dir);
+    const up = parent !== dir && (config.allowAnyDir || inRoot(parent)) ? parent : null;
+    res.json({ path: dir, parent: up, root, home: config.allowAnyDir ? os.homedir() : null, anyDir: config.allowAnyDir, git: await exists(path.join(dir, '.git')), dirs: dirs.slice(0, 2000), more: Math.max(0, cands.length - 2000) });
   })
 );
 
