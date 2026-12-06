@@ -195,9 +195,11 @@ main()
     console.error(e);
   })
   .finally(async () => {
-    server?.kill('SIGTERM');
+    // Wait for the server to exit before deleting its data dir: it still writes while shutting
+    // down, which made rmSync fail with ENOTEMPTY after every check had passed.
+    if (server && server.exitCode === null) await new Promise((r) => (server.once('exit', r), server.kill('SIGTERM'), setTimeout(r, 5000)));
     console.log(`\n${passes} passed, ${failures} failed`);
-    if (!process.env.KEEP) fs.rmSync(tmp, { recursive: true, force: true });
+    if (!process.env.KEEP) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     else console.log('kept', tmp);
     process.exit(failures ? 1 : 0);
   });
