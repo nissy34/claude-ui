@@ -46,13 +46,13 @@ export function FolderBrowser({ start, recent = [], taken = [], onPick, onClose 
       const r = await api(`/api/folders/browse?path=${encodeURIComponent(p || '')}${(opts.hidden ?? hidden) ? '&hidden=1' : ''}`);
       if (n !== seq.current) return;
       setDir(r);
-      setErr('');
+      if (!opts.keepErr) setErr('');
       setFilter('');
       setTyped(null);
     } catch (e) {
       if (n !== seq.current) return;
       setErr(e.message);
-      if (!dir && p) return go(''); // a folder that's gone: start at the root instead
+      if (!dir && p) return go('', { keepErr: true }); // a folder that's gone: start at the root instead
     }
     if (n === seq.current) setLoading(false);
   };
@@ -89,7 +89,7 @@ export function FolderBrowser({ start, recent = [], taken = [], onPick, onClose 
               <div className="fb-crumbs" role="navigation" aria-label="Folder path" onDoubleClick={() => setTyped(dir?.path || '')} ref={(el) => el && (el.scrollLeft = el.scrollWidth)}>
                 {crumbs(dir?.path).map((c, i, a) => (
                   <React.Fragment key={c.path}>
-                    {i > 0 && a[i - 1].name !== '/' && a[i - 1].name !== '\\' && <span className="fb-sep">/</span>}
+                    {i > 0 && a[i - 1].name !== '/' && a[i - 1].name !== '\\' && <span className="fb-sep">{sep(dir.path)}</span>}
                     <button type="button" className={i === a.length - 1 ? 'on' : ''} onClick={() => go(c.path)}>
                       {c.name}
                     </button>

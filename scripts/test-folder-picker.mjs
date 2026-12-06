@@ -104,13 +104,14 @@ try {
   check(b0.path === root && b0.root === root, "starts at the folders root", b0);
   check(JSON.stringify(b0.dirs.map((d) => d.name)) === JSON.stringify(["app", "lib", "services"]), "lists subfolders by name, hidden ones left out", b0.dirs);
   check(b0.dirs.find((d) => d.name === "app").git && !b0.dirs.find((d) => d.name === "lib").git, "marks git repositories");
-  check(b0.parent === tmp, "gives the parent folder", b0.parent);
+  check(b0.parent === null && b0.home === null, "no way above the folders root (CW_ALLOW_ANY_DIR off)", b0);
   const b1 = await api(`/api/folders/browse?path=services`);
   check(b1.path === path.join(root, "services") && b1.dirs.length === 2, "a name is taken from the folders root", b1);
   const b2 = await api(`/api/folders/browse?hidden=1`);
   check(b2.dirs.some((d) => d.name === ".hidden-stuff"), "hidden=1 shows hidden folders");
-  const b3 = await api(`/api/folders/browse?path=${encodeURIComponent(tmp)}`);
-  check(b3.dirs.some((d) => d.name === "projects"), "a full path outside the root can be browsed");
+  const b3 = await api(`/api/folders/browse?path=${encodeURIComponent(tmp)}`).catch((e) => e);
+  check(b3.status === 403, "a folder outside the root is refused, like saving it would be", b3.message);
+  check((await api(`/api/folders/browse?path=services`)).parent === root, "a subfolder's parent is the root");
   const nf = await api(`/api/folders/browse?path=nope`).catch((e) => e);
   check(nf.status === 404, "a missing folder is a 404", nf.message);
 
@@ -204,6 +205,15 @@ try {
     await useBtn.click();
     await fb.waitFor({ state: "detached" });
     check((await rows.nth(1).locator("input").inputValue()) === path.join(root, "lib"), `${label}: Browse… replaces that row's folder`);
+    // A folder typed as a name in the folders root counts as added too.
+    await rows.nth(1).locator("input").fill("lib/");
+    await modal.getByRole("button", { name: /Add folder/ }).click();
+    await fb.locator(".fb-row", { hasText: "lib" }).click();
+    await fb.locator(".fb-crumbs button.on", { hasText: "lib" }).waitFor();
+    check((await useBtn.innerText()) === "Already added", `${label}: a folder typed by name is seen as already added`);
+    await fb.getByRole("button", { name: "Cancel" }).click();
+    await fb.waitFor({ state: "detached" });
+    await rows.nth(1).locator("input").fill(path.join(root, "lib"));
     check((await page.locator(".modal-card").count()) === 1, `${label}: the settings dialog stays open`);
 
     // Add git repository: clone into the folders root, added as a folder.

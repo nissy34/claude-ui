@@ -63,8 +63,14 @@ function FolderPicker({ folders, onChange, projects, onReloadProjects }) {
   const [browse, setBrowse] = useState(null); // { index } (-1 = add a new folder)
   const [cloning, setCloning] = useState(false);
   const list = projects?.projects || [];
-  const paths = folders.map((f) => f.path.trim()).filter(Boolean);
-  const isGit = (p) => list.find((x) => x.path === p)?.git;
+  // Rows can hold a name in the folders root or a full path; compare them as full paths.
+  const full = (p) => {
+    p = p.trim().replace(/(.)[\\/]+$/, '$1');
+    if (!p || /^([\\/]|~|[A-Za-z]:)/.test(p) || !projects?.root) return p;
+    return projects.root.replace(/[\\/]+$/, '') + (projects.root.includes('\\') && !projects.root.includes('/') ? '\\' : '/') + p;
+  };
+  const paths = folders.map((f) => full(f.path)).filter(Boolean);
+  const isGit = (p) => list.find((x) => x.path === full(p))?.git;
   const put = (i, path) => {
     if (i < 0 || i >= folders.length) {
       // Fill an empty row first, else add one. A folder already in the list isn't added twice.
@@ -100,7 +106,7 @@ function FolderPicker({ folders, onChange, projects, onReloadProjects }) {
       <div className="muted small">The first folder is where threads work. When it is a git repository each thread gets its own worktree and branch; other folders are added read-mostly.</div>
       {browse && (
         <FolderBrowser
-          start={browse.index >= 0 ? folders[browse.index]?.path : ''}
+          start={browse.index >= 0 ? full(folders[browse.index]?.path || '') : ''}
           recent={list.filter((x) => x.lastUsed)}
           taken={paths.filter((_, j) => j !== browse.index)}
           onClose={() => setBrowse(null)}
