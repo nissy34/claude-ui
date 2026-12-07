@@ -991,8 +991,15 @@ export class Project {
   decisionNote(ev) {
     const d = this.state.decisions[ev.body.id];
     if (!d) return;
-    const text = clipText(`"${d.question}" → "${ev.body.label}"${ev.body.note ? `, with the note: "${ev.body.note}"` : ''}`, 600);
     const asker = d.thread || this.state.coordinator;
+    // Skipped: nothing was decided, so no durable note or memory. Only when the asker gets no wake (relayed) does a note tell it.
+    if (ev.body.skipped) {
+      if (!ev.body.relayed || !asker) return;
+      this.append({ type: 'note.shared', from: { kind: 'user' }, trust: 'principal', thread: d.thread || undefined, body: { id: newId('note'), kind: 'decision', text: clipText(`"${d.question}": the user skipped this card and left the choice to you`, 600), files: [], durable: false, pushTo: [asker], decision: d.id } });
+      return;
+    }
+    const picked = ev.body.other ? `none of the options; in the user's own words: "${ev.body.other}"` : `"${ev.body.label}"`;
+    const text = clipText(`"${d.question}" → ${picked}${ev.body.note ? `, with the note: "${ev.body.note}"` : ''}`, 2600);
     // Closed from the chat and already passed on with message_thread: the asker gets no wake, so the note tells it the card is closed.
     const pushTo = this.openThreads().map((t) => t.id).filter((x) => x !== asker || ev.body.relayed);
     const id = newId('note');
@@ -1493,7 +1500,7 @@ export class Project {
           case 'user.message':
             return b.text;
           case 'decision.answered':
-            return `Decision answered: ${b.label}${b.note ? ` (${b.note})` : ''}`;
+            return `Decision ${b.skipped ? 'skipped' : `answered: ${b.other ? `Other: ${b.other}` : b.label}`}${b.note ? ` (${b.note})` : ''}`;
           case 'thread.post':
             return `${this.state.threads[e.thread]?.title || 'Thread'} (${b.kind}): ${b.text}`;
           case 'reminder.due':
@@ -2367,8 +2374,10 @@ export class ProjectEngine {
     const base = { type: 'decision.answered', from: { kind: by }, trust: by === 'user' ? 'principal' : 'relay', thread: d.thread || undefined, ...(cites?.length ? { cites } : {}) };
     const extra = { note: clipText(String(note || ''), 2000), ...(relayed ? { relayed: true } : {}) };
     if (skip === true || choice === 'skip') return p.append({ ...base, body: { id, choice: -2, label: 'Skipped', skipped: true, ...extra } });
-    if (own && (choice === undefined || choice === null || choice === 'other' || Number(choice) === -1)) return p.append({ ...base, body: { id, choice: -1, label: `Other: ${clipText(own, 200)}`, other: own, ...extra } });
+    // The user's own words win over an option index sent alongside them.
+    if (own) return p.append({ ...base, body: { id, choice: -1, label: `Other: ${clipText(own, 200)}`, other: own, ...extra } });
     if (choice === 'other' || Number(choice) === -1) throw new Error('An "Other" answer needs the user\'s own words in other');
+    if (choice === undefined || choice === null || choice === '') throw new Error(`choice is required: 0 to ${d.options.length - 1}, or give other or skip`);
     const i = Number(choice);
     if (!Number.isInteger(i) || i < 0 || i >= d.options.length) throw new Error(`choice must be 0 to ${d.options.length - 1}, or give other`);
     return p.append({ ...base, body: { id, choice: i, label: d.options[i].label, ...extra } });

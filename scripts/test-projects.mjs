@@ -211,7 +211,9 @@ async function main() {
   const decO = await until(async () => (await detail(id)).decisions.find((x) => x.question === 'Pick a font' && !x.answer), 10_000, 'font card');
   const emptyOther = await api(`/api/cprojects/${id}/decisions/${decO.id}`, { method: 'POST', body: { choice: 'other', other: '  ' }, allowError: true });
   check(/needs the user/.test(emptyOther.error || ''), 'an empty Other answer is refused', emptyOther);
-  await api(`/api/cprojects/${id}/decisions/${decO.id}`, { method: 'POST', body: { other: 'Monospace, like the terminal' } });
+  const nullChoice = await api(`/api/cprojects/${id}/decisions/${decO.id}`, { method: 'POST', body: { choice: null }, allowError: true });
+  check(/choice is required/.test(nullChoice.error || ''), 'a missing choice is refused, not taken as option 1', nullChoice);
+  await api(`/api/cprojects/${id}/decisions/${decO.id}`, { method: 'POST', body: { choice: 0, other: 'Monospace, like the terminal' } });
   const ansO = (await detail(id)).decisions.find((x) => x.id === decO.id).answer;
   check(ansO?.choice === -1 && ansO.other === 'Monospace, like the terminal' && ansO.label === 'Other: Monospace, like the terminal', 'an Other answer is stored with the user\'s words', ansO);
   await until(() => fs.readFileSync(env.FAKE_CLAUDE_LOG, 'utf8').includes('none of your options. The user\'s own answer: \\"Monospace, like the terminal\\"'), 8000, 'thread woken with the Other answer');
@@ -225,6 +227,9 @@ async function main() {
   check(ansS?.skipped === true && ansS.label === 'Skipped', 'a skipped card is closed as Skipped', ansS);
   await until(() => fs.readFileSync(env.FAKE_CLAUDE_LOG, 'utf8').includes('The user skipped your decision card \\"Pick a size\\" and won\'t answer it. Go with your recommended option (\\"Large\\")'), 8000, 'thread woken with the skip');
   check(true, 'the thread hears the skip and is told to go with its recommendation');
+  await sleep(500);
+  check(!(await detail(id)).notes.some((n) => n.kind === 'decision' && n.text.includes('Pick a size')), 'a skip leaves no decision note');
+  check((await detail(id)).notes.some((n) => n.kind === 'decision' && n.text.includes('Monospace, like the terminal')), "an Other answer's note carries the user's words");
 
   console.log('Trust: a body cannot fake an envelope header');
   const marker = (await api('/api/sessions')).sessions.find((s) => s.id === project.coordinatorId).wakeMarker;

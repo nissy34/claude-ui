@@ -267,7 +267,7 @@ export function DecisionCard({ projectId, decision, threadTitle, onError, onOpen
                 value={other}
                 onChange={(e) => setOther(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && other.trim()) {
+                  if (e.key === 'Enter' && !e.shiftKey && other.trim() && !busy) {
                     e.preventDefault();
                     answer('other');
                   }

@@ -718,9 +718,9 @@ function NewThreadDialog({ project, onClose, onError, onDone }) {
 // instead of the bottom once its feed is on screen.
 let focusDecisionNext = false;
 function focusOpenDecision(root = document) {
+  focusDecisionNext = false; // one try: a stale flag must not hijack a later scroll to the bottom
   const card = root.querySelector('.pj-conversation .pj-decision:not(.answered)');
   if (!card) return false;
-  focusDecisionNext = false;
   card.scrollIntoView({ block: 'start' });
   card.classList.add('flash');
   setTimeout(() => card.classList.remove('flash'), 1200);
@@ -730,7 +730,7 @@ export function ThreadBar({ session, onSelect, onError, view = 'log', setView })
   const [project] = useProject(session.cproject, onError);
   const [open, setOpen] = useState(false);
   // Open decisions sit behind a compact chip: as full cards they filled the view above the log.
-  const [decOpen, setDecOpen] = useState(false);
+  const [decOpen, setDecOpen] = useState(!setView); // no Conversation to jump to: show the cards, collapsible
   if (!project) return null;
   const isCoord = project.coordinatorId === session.id;
   const t = project.threads.find((x) => x.id === session.id);
