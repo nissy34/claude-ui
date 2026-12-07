@@ -97,12 +97,25 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
   const waiting = project.threads.filter(needsYou).length;
   const thread = threadId ? project.threads.find((t) => t.id === threadId) : null;
   const threadSideOpen = !!(side.side && thread);
-  // Three columns need a wide window. Below that the reader takes the place of the column it was not
-  // opened from: from a thread, the project chat steps aside and the thread stays beside it; from the
-  // project chat, the panel does. A thread's own panel (Changes, Browser, Terminal) moves the chat.
-  const docsMain = docs.isOpen && !narrow;
-  const showChat = narrow ? mobileView === 'chat' : threadSideOpen ? roomy : !docsMain || docs.from === 'chat' || roomy;
-  const showPanel = narrow ? mobileView === 'panel' : !docsMain || docs.from !== 'chat' || roomy;
+  // The reader is one big popup over the whole app (like the native Claude app): the file on the left and
+  // the thread (or the Threads / Context panel) on the right, inside the popup, still usable. A thread's
+  // own panel (Changes, Browser, Terminal) closes it. On a phone the reader covers the screen.
+  const docsPop = docs.isOpen && !narrow;
+  const showChat = narrow ? mobileView === 'chat' : threadSideOpen && !docsPop ? roomy : true;
+  const showPanel = narrow ? mobileView === 'panel' : true;
+  const panelCol = (
+        <div className={`pj-right ${showChat || docsPop ? '' : 'grow'}`} ref={resize.ref} style={resize.style}>
+          {resize.handle}
+          {narrow && (
+            <div className="pj-mobile-back">
+              <button className="linklike" onClick={() => setMobileView('chat')}>
+                ‹ {project.name} chat
+              </button>
+            </div>
+          )}
+          <ProjectPanel project={project} tab={panel} setTab={setPanel} threadId={threadId} openThread={openThread} onSelect={onSelect} onError={onError} onNewThread={() => setShowNew(true)} reload={reload} onFullUsage={() => setSettings('usage')} side={side} docs={{ ...docs, open: openDoc }} />
+        </div>
+  );
   return (
     <div className="pj pj-split" ref={pjRef}>
       {showChat && (
@@ -145,20 +158,15 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
           <ProjectChat project={project} reload={reload} openThread={openThread} onSelect={onSelect} onError={onError} onFullUsage={() => setSettings('usage')} onModels={() => setSettings('general')} openDoc={openChatDoc} shownDoc={docs.isOpen ? docs.tab : null} />
         </div>
       )}
-      {docsMain && <ProjectDocs ctl={docs} />}
-      {showPanel && (
-        <div className={`pj-right ${showChat || docsMain ? '' : 'grow'}`} ref={resize.ref} style={resize.style}>
-          {resize.handle}
-          {narrow && (
-            <div className="pj-mobile-back">
-              <button className="linklike" onClick={() => setMobileView('chat')}>
-                ‹ {project.name} chat
-              </button>
-            </div>
-          )}
-          <ProjectPanel project={project} tab={panel} setTab={setPanel} threadId={threadId} openThread={openThread} onSelect={onSelect} onError={onError} onNewThread={() => setShowNew(true)} reload={reload} onFullUsage={() => setSettings('usage')} side={side} docs={{ ...docs, open: openDoc }} />
+      {/* The same elements with or without the popup (display: contents when closed), so opening it
+          doesn't remount the panel and lose its state (open folders, scroll, drafts). */}
+      <div className={docsPop ? 'pj-pop' : 'pj-pop-off'}>
+        {docsPop && <div className="pj-pop-scrim" onClick={docs.close} aria-hidden="true" />}
+        <div className={docsPop ? 'pj-pop-card' : 'pj-pop-off'} role={docsPop ? 'dialog' : undefined} aria-modal={docsPop || undefined} aria-label={docsPop ? 'Reader' : undefined}>
+          {docsPop && <ProjectDocs ctl={docs} popup />}
+          {showPanel && panelCol}
         </div>
-      )}
+      </div>
       {docs.isOpen && narrow && <ProjectDocs ctl={docs} />}
       {threadSideOpen && showPanel && <ThreadSide project={project} thread={thread} ctl={side} sessions={sessions} onCreate={onCreate} onError={onError} />}
       {showNew && <NewThreadDialog project={project} onClose={() => setShowNew(false)} onError={onError} onDone={(tid) => { reload(); if (tid) openThread(tid); }} />}

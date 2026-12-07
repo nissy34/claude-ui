@@ -499,9 +499,17 @@ a.pjp-ctx-del { text-decoration: none; }
 .pj-published.on { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
 .pj-activity-art { border-left: 0; padding-left: 0; }
 
-/* The reader (ProjectDocs): a large column beside the conversation it was opened from. */
-.pj-split > .pj-docs { flex: 1.25 1 0; width: auto; max-width: none; min-width: 360px; }
-.pj-split > .pj-docs:first-child { border-left: 0; }
+/* The reader popup: one big window over the whole app, the file (ProjectDocs) on the left and the
+   thread / panel (.pj-right) on the right inside it, like the native Claude app. */
+.pj-pop-off { display: contents; }
+.pj-pop { position: fixed; inset: 0; z-index: var(--z-drawer); display: flex; padding: var(--sp-6, 24px); }
+.pj-pop-scrim { position: absolute; inset: 0; background: rgb(0 0 0 / 32%); animation: pj-pop-fade 0.14s ease-out; }
+.pj-pop-card { position: relative; flex: 1; min-width: 0; display: flex; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--shadow-pop); overflow: hidden; animation: pj-pop-in 0.16s ease-out; }
+.pj-pop-card > .pj-docs { flex: 1.25 1 0; width: auto; max-width: none; min-width: 360px; border-left: 0; }
+.pj-pop-card > .pj-right { max-width: calc(100% - 360px); }
+@keyframes pj-pop-fade { from { opacity: 0; } }
+@keyframes pj-pop-in { from { opacity: 0; transform: scale(0.985); } }
+@media (prefers-reduced-motion: reduce) { .pj-pop-scrim, .pj-pop-card { animation: none; } }
 .pj-docs-head { gap: var(--sp-1); }
 .pj-docs-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-2); font-size: var(--fs-md); }
 .pj-docs-ico { color: var(--muted); }

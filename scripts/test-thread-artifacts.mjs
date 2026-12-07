@@ -142,12 +142,18 @@ try {
     const docs = page.locator(".side-panel.pj-docs");
     await docs.locator(".art-doc .md h1", { hasText: "Test plan" }).waitFor({ timeout: 10_000 });
     check(true, `${label}: picking one opens it in the reader`);
-    // Layout: reader on the left, the thread on the right with its composer; the project chat steps aside.
-    const d = await box(docs), th = await box(page.locator(".pj-right"));
-    check(d.right <= th.x + 1, `${label}: the reader sits to the left of the thread`, { d, th });
-    check(d.w > th.w, `${label}: the reader is the larger column`, { d: d.w, th: th.w });
+    // Layout: one big popup over the whole app, the file on the left and the thread inside it on the right.
+    await page.waitForTimeout(250); // the popup's open animation
+    const pop = await box(page.locator(".pj-pop-card")), d = await box(docs), th = await box(page.locator(".pj-right"));
+    check((await page.locator(".pj-pop-card > .pj-docs").count()) === 1 && (await page.locator(".pj-pop-card > .pj-right").count()) === 1, `${label}: the reader and the thread are both inside the popup`);
+    check(pop.w > 1400 * 0.9 && pop.x < 60, `${label}: the popup covers most of the window, sidebar included`, pop);
+    check(d.right <= th.x + 1 && d.w > th.w, `${label}: the file on the left (larger), the thread on the right`, { d, th });
     check(await page.locator(".pj-right .pjp-composer textarea").isVisible(), `${label}: the thread's composer stays visible`);
-    check((await page.locator(".pj-left").count()) === 0, `${label}: the project chat steps aside`);
+    await page.locator(".pj-right .pjp-composer textarea").fill("still usable");
+    check((await page.locator(".pj-right .pjp-composer textarea").inputValue()) === "still usable" && (await docs.count()) === 1, `${label}: the thread can be typed in with the popup open`);
+    await page.keyboard.press("Escape");
+    check((await docs.count()) === 1, `${label}: Esc while typing doesn't close the popup`);
+    await page.locator(".pj-right .pjp-composer textarea").fill("");
     check((await docs.locator(".pj-docs-nav").innerText()).includes("2 of 3"), `${label}: the reader says "2 of 3"`, await docs.locator(".pj-docs-nav").innerText().catch(() => ""));
     if (shots) await page.screenshot({ path: path.join(shots, `${label}-reader-beside-thread.png`) });
     await docs.locator('button[aria-label="Next artifact"]').click();
@@ -194,14 +200,22 @@ try {
       await docs.locator(".art-doc .md h1", { hasText: "Test plan" }).waitFor({ timeout: 10_000 });
       check((await docs.locator(".pj-docs-nav").innerText()).includes("2 of 3"), "desktop: the feed's card opens it with the thread's list too");
       await docs.locator('button[title="Close panel"]').click();
-      await page.locator(".pj-left").waitFor({ timeout: 5_000 });
-      check((await page.locator(".side-panel.pj-docs").count()) === 0, "desktop: closing the reader brings the project chat back");
-      // From the project chat: the reader sits beside the chat, the thread steps aside.
+      await page.waitForTimeout(150);
+      check((await page.locator(".side-panel.pj-docs").count()) === 0, "desktop: ✕ closes the popup");
+      // From the project chat: the same popup over the chat, the thread stays on the right.
       await page.locator(".pj-left .pj-published", { hasText: "Design notes" }).click();
       await docs.locator(".art-doc .md h1", { hasText: "Design notes" }).waitFor({ timeout: 10_000 });
-      const c = await box(page.locator(".pj-left")), d2 = await box(docs);
-      check(c.right <= d2.x + 1 && (await page.locator(".pj-right").count()) === 0, "desktop: opened from the project chat, it sits to the chat's right", { c, d2 });
+      check((await page.locator(".pj-pop-card > .pj-docs").count()) === 1 && (await page.locator(".pj-pop-card > .pj-right").count()) === 1, "desktop: opened from the project chat, the same popup with the panel inside it");
       if (shots) await page.screenshot({ path: path.join(shots, `desktop-reader-beside-chat.png`) });
+      await page.locator(".pj-pop-scrim").click({ position: { x: 6, y: 6 } });
+      await page.waitForTimeout(150);
+      check((await docs.count()) === 0, "desktop: clicking outside the popup closes it");
+      await page.locator(".pj-left .pj-published", { hasText: "Design notes" }).click();
+      await docs.locator(".art-doc .md h1", { hasText: "Design notes" }).waitFor({ timeout: 10_000 });
+      await docs.locator(".art-bar").click();
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(150);
+      check((await docs.count()) === 0, "desktop: Esc closes it");
     }
     await ctx.close();
   }
