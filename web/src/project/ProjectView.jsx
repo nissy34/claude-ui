@@ -502,7 +502,7 @@ function AboutLabel({ ids, threads, onSelect }) {
       {open && (
         <Menu place="up" className="pj-about-pop">
           {list.map((t) => (
-            <button key={t.id} role="menuitem" onClick={() => (setOpen(false), onSelect(t.id))} title={`${t.title} · ${STATUS_LABEL[t.status] || t.status}`}>
+            <button key={t.id} role="menuitem" onClick={() => (setOpen(false), onSelect(t.id))} title={`${t.title} · ${t.statusLabel || STATUS_LABEL[t.status] || t.status}`}>
               <span className="pj-about-st">{isWorking(t) ? <WorkingDots /> : <StatusIcon status={t.status === 'idle' ? 'resolved' : t.status} />}</span>
               <span className="pj-about-title">{t.title}</span>
             </button>
@@ -719,7 +719,7 @@ export function ThreadBar({ session, onSelect, onError, view = 'log', setView })
         <button className="linklike" onClick={back}>
           ◂ {project.name}
         </button>
-        <StatusPill status={t.status} stuck={t.stuck} needsYou={t.needsYou} />
+        <StatusPill status={t.status} stuck={t.stuck} needsYou={t.needsYou} background={t.backgroundOnly ? t.background : 0} />
         {t.progress && (
           <button className="linklike small" onClick={() => setOpen((o) => !o)}>
             {t.checklist?.title || 'Checklist'} {t.progress.done}/{t.progress.total} {open ? '▾' : '▸'}
@@ -853,7 +853,7 @@ export function ProjectList({ projects, activeId, onOpen, onNew, onError, onDele
         >
           <ProjectIcon project={p} />
           <span className={`sname ${p.unread ? 'unread' : ''}`}>{p.name}</span>
-          {p.attention > 0 ? <span className="count">{p.attention}</span> : p.unread ? <span className="dot attn" title="Unread" /> : p.coordinatorBusy || p.counts?.working ? <span className="dot busy" title="Working" /> : <span className="when">{timeAgo(p.lastActivity)}</span>}
+          {p.attention > 0 ? <span className="count">{p.attention}</span> : p.unread ? <span className="dot attn" title="Unread" /> : p.coordinatorBusy || p.counts?.working ? <span className="dot busy" title={!p.coordinatorBusy && p.backgroundThreads && p.backgroundThreads === p.counts?.working ? 'Working in the background' : 'Working'} /> : <span className="when">{timeAgo(p.lastActivity)}</span>}
           <span className="menu-wrap row-menu" onClick={(e) => e.stopPropagation()}>
             <IconButton title="More" onClick={() => setMenu(menu === p.id ? null : p.id)}>
               ⋯
