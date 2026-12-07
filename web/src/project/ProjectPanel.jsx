@@ -134,7 +134,7 @@ export function threadLine(t, decisions) {
 export default function ProjectPanel({ project, tab, setTab, threadId, openThread, onSelect, onError, onNewThread, reload, onFullUsage, side, docs }) {
   const waiting = project.threads.filter(needsYou).length;
   if (threadId && project.threads.some((t) => t.id === threadId))
-    return <ThreadPane project={project} threadId={threadId} onBack={() => openThread(null)} onSelect={onSelect} openThread={openThread} onError={onError} onFullUsage={onFullUsage} reload={reload} side={side} docs={docs} />;
+    return <ThreadPane project={project} threadId={threadId} backLabel={tab === 'context' ? 'Context' : tab === 'view' ? 'Custom view' : 'Threads'} onBack={() => openThread(null)} onSelect={onSelect} openThread={openThread} onError={onError} onFullUsage={onFullUsage} reload={reload} side={side} docs={docs} />;
   return (
     <div className="pjp">
       <div className="pjp-head">
@@ -323,6 +323,10 @@ function ThreadRow({ t, project, onOpen }) {
 }
 
 // ---------------------------------------------------------------- one thread, in the panel
+/** The folder name a thread's library files go in (server cprojects.js slug()). */
+export const librarySlug = (s) =>
+  String(s || 'thread').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'thread';
+
 /**
  * What a thread made, oldest first, as reader items: pages it published (its feed's cards) and the
  * files it left in its library folder. Each carries the whole list, so the reader can step through it.
@@ -372,7 +376,7 @@ function ThreadArtifacts({ list, docs }) {
   );
 }
 
-function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, onFullUsage, reload, side, docs }) {
+function ThreadPane({ project, threadId, backLabel = 'Threads', onBack, onSelect, openThread, onError, onFullUsage, reload, side, docs }) {
   const t = project.threads.find((x) => x.id === threadId);
   const [feedRaw, setFeed] = useState(null);
   // The feed of the thread shown (null while it loads, also right after switching threads).
@@ -382,6 +386,13 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
   // step through all of it.
   const arts = useMemo(() => threadArtifacts(feed, files), [feed, files]);
   const openArt = (d) => docs?.open(arts.find((x) => x.key === d.key) || d);
+  // Opened from elsewhere (the Context tab), the shown item gets this thread's list once it loads.
+  const shownDoc = docs?.isOpen ? docs.items.find((x) => x.key === docs.tab) : null;
+  useEffect(() => {
+    if (!shownDoc || shownDoc.group) return;
+    const mine = arts.find((x) => x.key === shownDoc.key);
+    if (mine) docs.open(mine);
+  }, [arts, shownDoc?.key, !!shownDoc?.group]); // eslint-disable-line react-hooks/exhaustive-deps
   const [perms, setPerms] = useState([]);
   const [text, setText] = useState('');
   const [menu, setMenu] = useState(false);
@@ -529,7 +540,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
       <div className="pjp-head">
         <div className="pjp-crumbs">
           <button className="linklike" onClick={onBack}>
-            Threads
+            {backLabel}
           </button>
           <span className="sep">›</span>
           <span className="pjp-crumb-title" title={t.title}>
@@ -1117,10 +1128,12 @@ function ContextTab({ project, onError, reload, docs }) {
     onKeyDown: (e) => e.key === 'Enter' && e.target === e.currentTarget && docs?.open(item),
   });
   const shownKey = docs?.isOpen ? docs.tab : null;
+  // A file in a thread's library folder (library/<thread title>) opens with that thread beside it.
+  const libThread = (rel) => rel.includes('/') && project.threads.find((t) => librarySlug(t.title) === rel.split('/')[0])?.id;
   const FileRow = ({ f, name, depth = 0 }) => {
     const key = 'lib:' + f.path;
     return (
-      <div className={`pjp-ctx-row file ${shownKey === key ? 'on' : ''}`} style={{ paddingLeft: 30 + depth * 18 }} title={`${f.path} · ${kb(f.size)}`} {...openRow({ key, title: f.path.split('/').pop(), path: f.path, url: f.url || href(f.path) })}>
+      <div className={`pjp-ctx-row file ${shownKey === key ? 'on' : ''}`} style={{ paddingLeft: 30 + depth * 18 }} title={`${f.path} · ${kb(f.size)}`} {...openRow({ key, title: f.path.split('/').pop(), path: f.path, url: f.url || href(f.path), thread: libThread(f.path) || undefined })}>
         <span className="pjp-ico">▤</span>
         <span className="pjp-ctx-name">{name}</span>
         <a className="pjp-ctx-del" title="Download" href={href(f.path)} download onClick={(e) => e.stopPropagation()}>
@@ -1228,7 +1241,7 @@ function ContextTab({ project, onError, reload, docs }) {
         <>
           {arts?.length === 0 && <div className="pjp-ctx-row muted">No artifacts yet. Pages and documents that threads publish show up here.</div>}
           {arts?.map((a) => (
-            <div key={a.sessionId + a.path} className={`pjp-ctx-row file ${shownKey === 'art:' + a.sessionId + a.path ? 'on' : ''}`} title={a.path} {...openRow({ key: 'art:' + a.sessionId + a.path, title: a.title || a.name, path: a.path, url: a.url })}>
+            <div key={a.sessionId + a.path} className={`pjp-ctx-row file ${shownKey === 'art:' + a.sessionId + a.path ? 'on' : ''}`} title={a.path} {...openRow({ key: 'art:' + a.sessionId + a.path, title: a.title || a.name, path: a.path, url: a.url, thread: project.threads.some((t) => t.id === a.sessionId) ? a.sessionId : undefined })}>
               <span className="pjp-ico">◰</span>
               <span className="pjp-ctx-name">{a.title || a.name}</span>
               <span className="muted pjp-ctx-desc">{project.threads.find((t) => t.id === a.sessionId)?.title || a.sessionName || ''}</span>

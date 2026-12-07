@@ -131,11 +131,22 @@ try {
     await panel.locator(".art-doc .md h1").waitFor({ timeout: 10_000 });
     check((await panel.locator(".art-doc").innerText()).includes("scenarios passed"), `${label}: the artifact opens in the side panel`);
     if (phone) check(await panel.evaluate((el) => el.getBoundingClientRect().width >= 389), `${label}: the panel covers the screen`);
-    else check((await ctxTab.locator(".pjp-ctx-row.on", { hasText: "Phase 2 coverage" }).count()) === 1, `${label}: its row shows as open`);
+    else {
+      // It opens with the thread that made it beside it; going back returns to the Context tab.
+      check((await page.locator(".pjp-crumb-title").innerText()) === "Brainstorm ATP" && (await page.locator(".pjp-crumbs button.linklike").innerText()) === "Context", `${label}: the thread that published it opens beside it`);
+      check(await page.locator(".pj-right .pjp-composer textarea").isVisible(), `${label}: with its composer`);
+    }
     if (shots) await page.screenshot({ path: path.join(shots, `${label}-artifact.png`) });
+    if (!phone) {
+      await page.locator(".pjp-crumbs button.linklike").click();
+      await ctxTab.waitFor({ timeout: 5_000 });
+      const onRow = await ctxTab.locator(".pjp-ctx-row.on", { hasText: "Phase 2 coverage" }).waitFor({ timeout: 5_000 }).then(() => true, () => false);
+      check(onRow, `${label}: back on Context, its row shows as open`);
+    }
 
     // A library file in a folder: open the folder, then the HTML page.
     if (phone) await panel.locator('button[title="Close panel"]').click();
+    if (await page.locator(".pjp-crumbs").count()) await page.locator(".pjp-crumbs button.linklike").click();
     const folder = ctxTab.locator(".pjp-ctx-row", { hasText: "brainstorm-atp" });
     if (!(await ctxTab.locator(".pjp-ctx-row", { hasText: "atp-dry-run.html" }).count())) await folder.click();
     await ctxTab.locator(".pjp-ctx-row", { hasText: "atp-dry-run.html" }).click();
@@ -147,10 +158,13 @@ try {
     if (shots) await page.screenshot({ path: path.join(shots, `${label}-html.png`) });
 
     if (phone) await panel.locator('button[title="Close panel"]').click();
+    if (await page.locator(".pjp-crumbs").count()) await page.locator(".pjp-crumbs button.linklike").click();
+    if (!(await ctxTab.locator(".pjp-ctx-row", { hasText: "atp-harness-design.md" }).count())) await folder.click();
     await ctxTab.locator(".pjp-ctx-row", { hasText: "atp-harness-design.md" }).click();
     await panel.locator(".art-doc .md").waitFor({ timeout: 10_000 });
     check((await panel.locator(".art-doc").innerText()).includes("replays TC flows"), `${label}: a Markdown file renders`);
     if (phone) await panel.locator('button[title="Close panel"]').click();
+    if (await page.locator(".pjp-crumbs").count()) await page.locator(".pjp-crumbs button.linklike").click();
     await ctxTab.locator(".pjp-ctx-row", { hasText: "run.log" }).click();
     await panel.locator(".art-text").waitFor({ timeout: 10_000 });
     const logText = await until(async () => { const x = await panel.locator(".art-text").innerText(); return x.includes("step 2") && x; }, 5_000, "log text").catch(() => panel.locator(".art-text").innerText());

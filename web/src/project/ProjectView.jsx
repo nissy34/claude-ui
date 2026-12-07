@@ -46,6 +46,12 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
   const openDoc = (item, from = 'panel') => {
     side.close();
     docs.open(item, from);
+    // Something a thread made (opened from the Context tab) opens with that thread beside it.
+    // The panel's tab stays as it was, so going back from the thread returns to the Context tab.
+    if (item.thread && item.thread !== threadId) {
+      setThreadId(item.thread);
+      writeHash(panel, item.thread);
+    }
   };
   const openChatDoc = (item) => openDoc(item, 'chat');
   const [mobileView, setMobileView] = useState(initialThread ? 'panel' : ['context', 'threads', 'view'].includes(initialTab) ? 'panel' : 'chat');
