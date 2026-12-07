@@ -38,6 +38,37 @@ function configure(mermaid, t) {
   });
 }
 
+// In a sequence diagram a ";" ends the statement, so "A->>B: x; y" doesn't parse, but Claude often
+// writes one inside a message or note. When the source fails as written, try again with the ";" after
+// a line's first ":" written as mermaid's entity #59; (drawn as ";").
+function lenient(src) {
+  if (!/^\s*sequenceDiagram\b/.test(src)) return null;
+  const out = src
+    .split('\n')
+    .map((line) => {
+      const i = line.indexOf(':');
+      return i < 0 ? line : line.slice(0, i + 1) + line.slice(i + 1).replace(/;/g, '#59;');
+    })
+    .join('\n');
+  return out === src ? null : out;
+}
+
+async function parseable(mermaid, src) {
+  try {
+    await mermaid.parse(src);
+    return src;
+  } catch (e) {
+    const alt = lenient(src);
+    if (alt) {
+      try {
+        await mermaid.parse(alt);
+        return alt;
+      } catch {}
+    }
+    throw e;
+  }
+}
+
 function draw(src, t) {
   const key = `${t}\n${src}`;
   if (cache.has(key)) return Promise.resolve(cache.get(key));
@@ -52,9 +83,9 @@ function draw(src, t) {
     }
     try {
       configure(mermaid, t);
-      await mermaid.parse(src);
+      const ok = await parseable(mermaid, src);
       const id = `mermaid-svg-${++seq}`;
-      const { svg } = await mermaid.render(id, src);
+      const { svg } = await mermaid.render(id, ok);
       // Sanitized like the rest of rendered markdown; flowchart labels are HTML inside <foreignObject>.
       out = { svg: DOMPurify.sanitize(svg, { ADD_TAGS: ['foreignObject'], HTML_INTEGRATION_POINTS: { foreignobject: true } }), id };
     } catch (e) {
@@ -81,6 +112,7 @@ async function render(block) {
   const res = await draw(src, t);
   if (block.dataset.mermaidKey !== key) return; // re-rendered meanwhile
   const toggle = block.querySelector('.mermaid-toggle');
+  block.querySelector('.mermaid-error')?.remove();
   if (res.retry) {
     delete block.dataset.mermaidKey; // try again shortly
     setTimeout(schedule, 5000);
@@ -101,6 +133,11 @@ async function render(block) {
     block.classList.remove('drawn');
     block.classList.add('failed');
     block.title = `Couldn't draw this diagram: ${res.error}`;
+    // Said on the block too: a tooltip alone is easy to miss and never shows on a phone.
+    const note = document.createElement('div');
+    note.className = 'mermaid-error';
+    note.textContent = `Couldn't draw this diagram: ${res.error}`;
+    view.after(note);
     if (toggle) toggle.hidden = true;
   }
 }

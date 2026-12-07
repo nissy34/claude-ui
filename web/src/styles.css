@@ -158,6 +158,7 @@
 /* (also in mermaid's scratch node, where it measures text) */
 .mermaid-view .label, [id^="dmermaid-svg-"] .label { font: inherit; text-transform: none; letter-spacing: normal; }
 .mermaid-block.drawn .mermaid-view { display: block; }
+.mermaid-error { padding: var(--sp-2) var(--sp-3) 0; color: var(--muted); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .mermaid-block.drawn pre { display: none; }
 .mermaid-block.drawn.show-code .mermaid-view { display: none; }
 .mermaid-block.drawn.show-code pre { display: block; }
