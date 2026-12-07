@@ -69,6 +69,7 @@ export function QuoteCards({ quotes, onRemove }) {
 // The quoted passages at the top of a sent bubble (from splitQuote), each with its note.
 export function BubbleQuotes({ quotes }) {
   if (!quotes?.length) return null;
+  // Each passage, then its own reply under it.
   return quotes.map((q, i) => (
     <React.Fragment key={i}>
       <div className="bubble-quote">{q.quote}</div>

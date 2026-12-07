@@ -248,7 +248,8 @@ try {
     if (phone) await page.locator(".qr-pill button").tap();
     else {
       await page.locator(".qr-pop").waitFor({ timeout: 5_000 });
-      await page.keyboard.press("Enter"); // no reply typed: the card holds the passage
+      await page.keyboard.type("is that new?");
+      await page.keyboard.press("Enter");
     }
     const chip = page.locator(".pj-composer-box .quote-card");
     await chip.first().waitFor({ timeout: 5_000 });
@@ -269,12 +270,16 @@ try {
     if (shots) await page.screenshot({ path: path.join(shots, `chat-${label}-chip.png`) });
     await page.locator(".pj-composer-box .pjp-send").click();
     const p = await until(() => prompts().slice(before).find((x) => x.prompt.includes("when does it land?")), 20_000, "coordinator gets the message");
-    const both = phone ? `> ${PASSAGE}\n\n> Started a thread\n\nwhen does it land?` : `> ${PASSAGE}\n\n> Started a thread\n\nwhich thread?\n\nwhen does it land?`;
-    check(p.prompt.includes(both), "the coordinator gets both passages as blockquotes, each with its reply", p.prompt.slice(0, 400));
+    const M = "<!-- reply -->";
+    const both = phone ? `${M}\n> ${PASSAGE}\n\n${M}\n> Started a thread\n\nwhen does it land?` : `${M}\n> ${PASSAGE}\n\nis that new?\n\n${M}\n> Started a thread\n\nwhich thread?\n\nwhen does it land?`;
+    check(p.prompt.includes(both), "the coordinator gets both passages, each marked <!-- reply --> with its reply under it", p.prompt.slice(0, 400));
     const bubble = page.locator(".pj-chat .msg.user").filter({ hasText: "when does it land?" }).last();
     await bubble.waitFor({ timeout: 10_000 });
     check((await bubble.locator(".bubble-quote").count()) === 2, "the sent bubble shows both quotes set apart");
-    if (!phone) check((await bubble.innerText()).includes("which thread?"), "with the reply under its quote");
+    if (!phone) {
+      check((await bubble.locator(".bubble-quote-note").first().innerText()).includes("is that new?"), "the first quote's reply sits right under it, before the second quote");
+      check(/time limits[\s\S]*is that new\?[\s\S]*Started a thread[\s\S]*which thread\?/.test(await bubble.innerText()), "quote, reply, quote, reply in order");
+    }
     if (shots) await page.screenshot({ path: path.join(shots, `chat-${label}-sent.png`) });
     await ctx.close();
   }

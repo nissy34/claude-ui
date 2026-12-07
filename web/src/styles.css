@@ -818,6 +818,9 @@ a.attach:hover { background: var(--hover); }
 .qc-peek .qc-note { margin-top: 8px; font-size: var(--fs-lg); line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
 .quote-card-wrap:hover .qc-peek, .quote-card:focus + .qc-peek { display: block; }
 .bubble-quote-note { margin: 0 0 8px; white-space: pre-wrap; }
+.bubble-quote { margin: 0; }
+.bubble-quote-group { display: flex; flex-direction: column; gap: 4px; padding: var(--sp-2) var(--sp-2h); border-radius: var(--r-lg); background: color-mix(in srgb, var(--text) 5%, transparent); }
+.bubble-quote-note { white-space: pre-wrap; }
 .bubble-quote { border-left: 2px solid var(--line-strong); padding: 0 0 0 var(--sp-2h); margin: 2px 0 8px; color: var(--muted); font-size: .93em; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
 .clone-head .pl-ico { color: var(--muted); }
 .pl-warn.err { background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--text); }
