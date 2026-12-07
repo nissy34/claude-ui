@@ -8,7 +8,7 @@ import ToolCard, { Todos, ToolGroup, ImageLightbox } from './ToolCard.jsx';
 import Permission from './Permission.jsx';
 import { Elicitation, McpSignInBar, startSignIn, needsSignIn, deliverCallback, LOCAL_CALLBACK } from './McpAuth.jsx';
 import Composer from './Composer.jsx';
-import QuoteReply from './QuoteReply.jsx';
+import QuoteReply, { BubbleQuotes } from './QuoteReply.jsx';
 import { splitQuote } from './quote.js';
 import Linkify from './Linkify.jsx';
 import { MentionText, chatToken } from './mentions.jsx';
@@ -142,7 +142,7 @@ function SentImages({ images }) {
 }
 
 function QueuedMessage({ item, busy, onNow, onEdit, onRemove, onOpen, chats }) {
-  const [quoted, body] = splitQuote(splitAttachments(item.text)[0]);
+  const [quoted, body, split] = splitQuote(splitAttachments(item.text)[0]);
   const [open, setOpen] = useState(false);
   const long = item.text.length > 600 || item.text.split('\n').length > 8;
   return (
@@ -163,7 +163,7 @@ function QueuedMessage({ item, busy, onNow, onEdit, onRemove, onOpen, chats }) {
         </div>
       )}
       <div className={`bubble ${long && !open ? 'clamped' : ''}`} onClick={long && !open ? () => setOpen(true) : undefined}>
-        {quoted && <div className="bubble-quote">{quoted}</div>}
+        <BubbleQuotes quotes={quoted} split={split} />
         <SentImages images={item.images} />
         <MentionText text={body} chats={withRefs(chats, item.refs)} onOpenChat={onOpen} />
         {offText(item.refs, body).length > 0 && (
@@ -200,7 +200,7 @@ function QueuedMessage({ item, busy, onNow, onEdit, onRemove, onOpen, chats }) {
 
 function UserMessage({ item, canEdit, onEdit, onOpen, onFork, chats }) {
   const [full, attached] = splitAttachments(item.text);
-  const [quoted, body] = splitQuote(full);
+  const [quoted, body, split] = splitQuote(full);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(item.text);
   if (editing) {
@@ -249,7 +249,7 @@ function UserMessage({ item, canEdit, onEdit, onOpen, onFork, chats }) {
         </div>
       )}
       <div className="bubble">
-        {quoted && <div className="bubble-quote">{quoted}</div>}
+        <BubbleQuotes quotes={quoted} split={split} />
         <SentImages images={item.images} />
         <MentionText text={body} chats={withRefs(chats, item.refs)} onOpenChat={onOpen} />
         {offText(item.refs, body).length > 0 && (
@@ -445,7 +445,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
   const [insert, setInsert] = useState(null); // {text, key}: put a queued message back in the box
   const [side, setSide] = useState(null); // { q } while the side chat is open
   const [verbose, setVerbose] = useState(() => localStorage.getItem('cw.verbose') === '1');
-  const [quote, setQuote] = useState(null); // passage quoted into the main message box
+  const [quote, setQuote] = useState([]); // passages quoted into the main message box, one card each
   const [tasks, setTasks] = useState([]); // background shells, Monitor watches and agents
   const [taskFocus, setTaskFocus] = useState(null);
   // Tool call id -> its background task, for the "Running in background" tag on tool cards.
@@ -1217,7 +1217,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
             disabled={conn !== 'open'}
             onSend={(text) => submit(text, [])}
             onQuote={(q) => {
-              setQuote(q);
+              setQuote((qs) => [...qs, q]);
               // Focus inside the tap itself so phones open the keyboard.
               listRef.current?.closest('.chat-view')?.querySelector('.composer textarea')?.focus();
             }}
@@ -1242,7 +1242,8 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
             sessionId={session.id}
             initialDraft={meta.draft}
             quote={quote}
-            onClearQuote={() => setQuote(null)}
+            onClearQuote={() => setQuote([])}
+            onRemoveQuote={(i) => setQuote((qs) => qs.filter((_, j) => j !== i))}
             disabled={conn !== 'open'}
             busy={busy}
             onSend={submit}

@@ -10,6 +10,7 @@ import { api } from '../api.js';
 import { IconButton } from '../ui/index.jsx';
 import { ImageLightbox } from '../chat/ToolCard.jsx';
 import { splitQuote } from '../chat/quote.js';
+import { BubbleQuotes } from '../chat/QuoteReply.jsx';
 import { sendableImage } from '../chat/Composer.jsx';
 
 const MAX_FILE = 50 * 1024 * 1024;
@@ -217,10 +218,10 @@ export function SentFiles({ projectId, project, files, onOpen }) {
 export function TextWithImages({ projectId, project, text, onOpen }) {
   const [noImgs, imgs] = splitImages(text);
   const [rest, files] = splitFiles(noImgs);
-  const [quoted, body] = splitQuote(rest); // a select-to-reply passage leads the message
+  const [quoted, body, split] = splitQuote(rest); // a select-to-reply passage leads the message
   return (
     <>
-      {quoted && <div className="bubble-quote">{quoted}</div>}
+      <BubbleQuotes quotes={quoted} split={split} />
       {imgs.length > 0 && <PastedImages projectId={projectId} project={project} rels={imgs} onOpen={onOpen} />}
       {body}
       {files.length > 0 && <SentFiles projectId={projectId} project={project} files={files} onOpen={onOpen} />}

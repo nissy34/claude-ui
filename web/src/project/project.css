@@ -447,6 +447,8 @@ a.pjp-ctx-del { text-decoration: none; }
 .pj-usage-pop .meter.hot > span { background: var(--red); }
 .pj-composer-box:has(.pj-thumbs) { flex-wrap: wrap; }
 .pj-thumbs { flex-basis: 100%; margin-bottom: 0; }
+.pj-composer-box:has(.quote-cards) { flex-wrap: wrap; }
+.pj-composer-box .quote-cards { flex-basis: 100%; margin-bottom: 0; }
 .thumb.uploading img { opacity: 0.5; }
 
 /* Model chip in the project chat and thread composers (menu: chat/ModelMenu.jsx) */

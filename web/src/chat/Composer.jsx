@@ -5,8 +5,8 @@ import { getPrefs, onPrefs } from '../prefs.js';
 import { needsSignIn } from './McpAuth.jsx';
 import { findModel, useModels } from '../models.js';
 import ModelMenu from './ModelMenu.jsx';
-import { withQuote } from './quote.js';
-import { QuoteCard } from './QuoteReply.jsx';
+import { withQuote, quotesHaveNote } from './quote.js';
+import { QuoteCards } from './QuoteReply.jsx';
 import { Button, Menu, useDismiss } from '../ui/index.jsx';
 import MentionInput from './MentionInput.jsx';
 import { chatToken } from './mentions.jsx';
@@ -218,7 +218,7 @@ function UsageButton({ usage }) {
   );
 }
 
-export default function Composer({ sessionId, disabled, busy, onSend, onStop, mode, onMode, model, activeModel, onModel, effort, onEffort, commands, footer, onError, placeholder, context, onCompact, insert, usage, mcpServers, onMcpSignIn, onMcpRefresh, onSettings, onBrowser, chats, initialDraft, quote, onClearQuote, nextPrompt }) {
+export default function Composer({ sessionId, disabled, busy, onSend, onStop, mode, onMode, model, activeModel, onModel, effort, onEffort, commands, footer, onError, placeholder, context, onCompact, insert, usage, mcpServers, onMcpSignIn, onMcpRefresh, onSettings, onBrowser, chats, initialDraft, quote, onClearQuote, onRemoveQuote, nextPrompt }) {
   const draftKey = `cw.draft.${sessionId}`;
   const [text, setText] = useState(() => {
     try {
@@ -284,7 +284,7 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
     if (!isTouch) taRef.current?.focus();
   }, []);
   useEffect(() => {
-    if (quote && !isTouch) taRef.current?.focus();
+    if (quote?.length && !isTouch) taRef.current?.focus();
   }, [quote]);
   // Edit on a queued message: it comes back into the box (after anything already typed).
   useEffect(() => {
@@ -415,7 +415,7 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
   };
 
   const ready = attachments.filter((a) => a.path);
-  const empty = !text.trim() && !images.length && !ready.length && !quote?.note;
+  const empty = !text.trim() && !images.length && !ready.length && !quotesHaveNote(quote);
   const submit = () => {
     if (disabled || empty || attachments.some((a) => a.uploading)) return;
     recRef.current?.stop();
@@ -433,7 +433,7 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
 
   const [showGhost, setShowGhost] = useState(() => getPrefs().suggestions);
   useEffect(() => onPrefs((p) => setShowGhost(p.suggestions)), []);
-  const ghost = showGhost && nextPrompt && !text && !quote && !images.length && !attachments.length ? nextPrompt : null;
+  const ghost = showGhost && nextPrompt && !text && !quote?.length && !images.length && !attachments.length ? nextPrompt : null;
   const takeGhost = () => {
     setText(ghost);
     caretRef.current = ghost.length;
@@ -558,9 +558,7 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
             ))}
           </div>
         )}
-        {quote && (
-          <QuoteCard quote={quote} onRemove={onClearQuote} />
-        )}
+        <QuoteCards quotes={quote} onRemove={(i) => onRemoveQuote?.(i)} />
         {/^!\s*\S/.test(text) && <div className="shell-hint">Shell command: runs in the chat's folder, and Claude sees the output with your next message.</div>}
         <MentionInput
           ref={taRef}

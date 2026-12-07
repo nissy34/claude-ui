@@ -8,21 +8,53 @@ export function quoteMd(text) {
     .join('\n');
 }
 
-// quote: the passage, or { text, note } from the composer's quote card (the note goes right under it).
+// Marks where each quoted passage starts, like Claude's own apps: "<!-- reply -->" then the passage as a
+// blockquote, then the reply to it. Several passages follow one another the same way.
+const MARK = '<!-- reply -->';
+const MARK_RE = /^<!--\s*reply\b[^>]*-->\s*$/;
+// Like Claude's own apps, two blank lines (not one) set the text typed in the message box apart from
+// the reply to the last passage.
+const isGap = (lines, i) => lines[i] === '' && lines[i + 1] === '' && i + 2 < lines.length;
+
+// quote: a passage, a { text, note } from a quote card, or a list of them (several passages replied to
+// at once). reply: what was typed in the message box, after them.
 export function withQuote(quote, reply) {
-  if (!quote) return reply;
-  const { text, note } = typeof quote === 'string' ? { text: quote, note: '' } : quote;
-  return [quoteMd(text), note, reply].filter((s) => s && s.trim()).join('\n\n');
+  const list = (Array.isArray(quote) ? quote : quote ? [quote] : []).map((q) => (typeof q === 'string' ? { text: q, note: '' } : q));
+  if (!list.length) return reply;
+  const parts = list.map((q) => [`${MARK}\n${quoteMd(q.text)}`, q.note?.trim()].filter(Boolean).join('\n\n'));
+  const head = parts.join('\n\n');
+  return reply && reply.trim() ? `${head}\n\n\n${reply.trim()}` : head;
 }
 
-// Split a user message into its leading blockquote (if any) and the rest, for the bubble.
+// Whether any quote card carries a note (then the message can go with nothing else typed).
+export const quotesHaveNote = (quotes) => !!quotes?.some((q) => q.note?.trim());
+
+// Split a user message into its quoted passages and the rest, for the bubble:
+// [[{ quote, note }, …] or null, rest, split]. Each passage's reply is the text up to the next passage.
+// After the last one, two blank lines split its reply from the rest (split: true when it has a reply);
+// without them, all of that text is the rest. Also reads a plain leading blockquote (older messages).
 export function splitQuote(text) {
-  const m = /^((?:>[^\n]*(?:\n|$))+)\n*/.exec(text || '');
-  if (!m) return [null, text];
-  const quote = m[1]
-    .trimEnd()
-    .split('\n')
-    .map((l) => l.replace(/^> ?/, ''))
-    .join('\n');
-  return [quote, text.slice(m[0].length)];
+  const lines = (text || '').split('\n');
+  const marked = MARK_RE.test(lines[0] || '');
+  if (!marked && !/^>/.test(text || '')) return [null, text];
+  const pairs = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (marked) {
+      if (!MARK_RE.test(lines[i])) break;
+      i++;
+    } else if (!lines[i].startsWith('>')) break;
+    const q = [];
+    while (i < lines.length && lines[i].startsWith('>')) q.push(lines[i++].replace(/^> ?/, ''));
+    const after = [];
+    while (i < lines.length && !isGap(lines, i) && !(marked ? MARK_RE.test(lines[i]) : lines[i].startsWith('>') && after[after.length - 1] === '')) after.push(lines[i++]);
+    pairs.push({ quote: q.join('\n').trim(), note: after.join('\n').trim() });
+    if (isGap(lines, i)) {
+      const rest = lines.slice(i).join('\n').trim();
+      return [pairs, rest, !!pairs[pairs.length - 1].note && !!rest];
+    }
+  }
+  const rest = [pairs[pairs.length - 1].note, ...lines.slice(i)].join('\n').trim();
+  pairs[pairs.length - 1].note = '';
+  return [pairs, rest, false];
 }

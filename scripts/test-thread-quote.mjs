@@ -179,7 +179,8 @@ try {
     }
     await card.waitFor({ state: "detached", timeout: 5_000 });
     const p = await until(() => prompts().slice(before).find((x) => x.sessionId && x.prompt.includes("why a time limit?")), 20_000, "thread gets the reply");
-    check(p.prompt.includes(`> ${PASSAGE}\n\nwhy a time limit?`), "the thread's Claude gets the passage as a blockquote, the reply under it", p.prompt.slice(0, 400));
+    // Desktop: the reply was on the card; phone: it was typed in the box, after two blank lines.
+    check(p.prompt.includes(phone ? `> ${PASSAGE}\n\n\nwhy a time limit?` : `> ${PASSAGE}\n\nwhy a time limit?`), "the thread's Claude gets the passage as a blockquote, the reply under it", p.prompt.slice(0, 400));
     const bq = page.locator(".pjp-thread .pjp-msg.user .bubble-quote").last();
     await bq.waitFor({ timeout: 10_000 });
     check((await bq.innerText()).includes(PASSAGE), "the sent bubble shows the quote set apart, not raw '>' lines");
@@ -216,13 +217,18 @@ try {
     await selectIn(page, ".pjp-thread .pjp-msg .md", PASSAGE, false);
     await page.locator(".qr-pop").waitFor({ timeout: 5_000 });
     await page.keyboard.press("Enter");
-    const chip = page.locator(".pjp-composer .quote-card");
+    await selectIn(page, ".pjp-thread .pjp-msg .md", "Started a thread", false);
+    await page.locator(".qr-pop").waitFor({ timeout: 5_000 });
+    await page.keyboard.press("Enter");
+    const cards = page.locator(".pjp-composer .quote-card");
+    await until(async () => (await cards.count()) === 2, 5_000, "two cards");
+    const chip = cards.first();
     await chip.waitFor({ timeout: 5_000 });
     await page.locator(".pjp-composer textarea").fill("draft");
     await chip.hover();
     await chip.locator(".qc-x").click();
-    await chip.waitFor({ state: "detached", timeout: 5_000 });
-    check(true, "✕ removes the quote");
+    await until(async () => (await cards.count()) === 1, 5_000, "one card left");
+    check((await cards.first().innerText()).includes("Started a thread"), "✕ removes only that card");
     check((await page.locator(".pjp-composer textarea").inputValue()) === "draft", "what was typed stays");
     await ctx.close();
   }
@@ -243,21 +249,41 @@ try {
     if (phone) await page.locator(".qr-pill button").tap();
     else {
       await page.locator(".qr-pop").waitFor({ timeout: 5_000 });
-      await page.keyboard.press("Enter"); // no reply typed: the card holds the passage
+      await page.keyboard.type("is that new?");
+      await page.keyboard.press("Enter");
     }
     const chip = page.locator(".pj-composer-box .quote-card");
-    await chip.waitFor({ timeout: 5_000 });
+    await chip.first().waitFor({ timeout: 5_000 });
     check(true, "the quote card sits in the project chat box");
+    // A second passage adds a second card instead of replacing the first.
+    await selectIn(page, sel, "Started a thread", phone);
+    if (phone) await page.locator(".qr-pill button").tap();
+    else {
+      await page.locator(".qr-pop").waitFor({ timeout: 5_000 });
+      await page.keyboard.type("which thread?");
+      await page.keyboard.press("Enter");
+    }
+    await until(async () => (await chip.count()) === 2, 5_000, "a second card");
+    check((await chip.count()) === 2, "a second Reply adds a second card");
     await sleep(1200);
     check(prompts().length === before, "pressing Reply sends nothing");
     await page.locator(".pj-composer-box textarea").fill("when does it land?");
     if (shots) await page.screenshot({ path: path.join(shots, `chat-${label}-chip.png`) });
     await page.locator(".pj-composer-box .pjp-send").click();
     const p = await until(() => prompts().slice(before).find((x) => x.prompt.includes("when does it land?")), 20_000, "coordinator gets the message");
-    check(quoted(p), "the coordinator gets the passage as a blockquote", p.prompt.slice(0, 400));
-    const bq = page.locator(".pj-chat .msg.user .bubble-quote").last();
-    await bq.waitFor({ timeout: 10_000 });
-    check((await bq.innerText()).includes(PASSAGE), "the sent bubble shows the quote");
+    const M = "<!-- reply -->";
+    const both = phone ? `${M}\n> ${PASSAGE}\n\n${M}\n> Started a thread\n\n\nwhen does it land?` : `${M}\n> ${PASSAGE}\n\nis that new?\n\n${M}\n> Started a thread\n\nwhich thread?\n\n\nwhen does it land?`;
+    check(p.prompt.includes(both), "the coordinator gets both passages, each marked <!-- reply --> with its reply under it", p.prompt.slice(0, 400));
+    const bubble = page.locator(".pj-chat .msg.user").filter({ hasText: "when does it land?" }).last();
+    await bubble.waitFor({ timeout: 10_000 });
+    check((await bubble.locator(".bubble-quote").count()) === 2, "the sent bubble shows both quotes set apart");
+    if (!phone) {
+      check((await bubble.locator(".bubble-quote-note").first().innerText()).includes("is that new?"), "the first quote's reply sits right under it, before the second quote");
+      check(/time limits[\s\S]*is that new\?[\s\S]*Started a thread[\s\S]*which thread\?/.test(await bubble.innerText()), "quote, reply, quote, reply in order");
+      check((await bubble.locator("hr.bubble-quote-split").count()) === 1, "a line sets the box text apart from the last quote's reply");
+      check(!(await bubble.innerText()).includes("<!--"), "no markers show in the bubble");
+    }
+    if (shots) await page.screenshot({ path: path.join(shots, `chat-${label}-sent.png`) });
     await ctx.close();
   }
 
@@ -302,7 +328,7 @@ try {
     if (phone) await page.locator("button.send").click();
     else await page.keyboard.press("Enter");
     const p = await until(() => prompts().slice(before).find((x) => x.prompt.includes("and after that?")), 20_000, "chat gets the message");
-    check(p.prompt.includes(`> ${PASSAGE}\n\nand after that?`), "the chat's Claude gets the passage as a blockquote, the reply under it", p.prompt.slice(0, 400));
+    check(p.prompt.includes(phone ? `> ${PASSAGE}\n\n\nand after that?` : `> ${PASSAGE}\n\nand after that?`), "the chat's Claude gets the passage as a blockquote, the reply under it", p.prompt.slice(0, 400));
     await ctx.close();
   }
 } catch (e) {
