@@ -100,7 +100,7 @@ const PROJECT_TOOLS = [
   {
     name: 'project_answer_decision',
     description: "Answer an open decision card for the user, when the user told you their choice. Cards about steps that can't be undone can only be answered in the web UI.",
-    inputSchema: { type: 'object', properties: { project_id: { type: 'string' }, decision_id: { type: 'string' }, choice: { type: 'number', description: 'Option index from 0.' }, note: { type: 'string' } }, required: ['project_id', 'decision_id', 'choice'] },
+    inputSchema: { type: 'object', properties: { project_id: { type: 'string' }, decision_id: { type: 'string' }, choice: { type: 'number', description: 'Option index from 0.' }, other: { type: 'string', description: "The user's own answer when it is none of the options; give it instead of choice." }, skip: { type: 'boolean', description: 'true to skip the card: the thread goes on with its recommendation.' }, note: { type: 'string' } }, required: ['project_id', 'decision_id'] },
   },
   {
     name: 'project_answer_suggestion',
@@ -415,7 +415,7 @@ export function createDesktopMcp({ store, resolveDir, createWorktree, getChanges
       }
       case 'project_answer_decision': {
         const p = proj(a.project_id);
-        const ev = engine.answerDecision(p, String(a.decision_id || ''), { choice: a.choice, note: a.note }, { by: 'desktop' });
+        const ev = engine.answerDecision(p, String(a.decision_id || ''), { choice: a.choice, note: a.note, other: a.other, skip: a.skip === true }, { by: 'desktop' });
         return { ok: true, event_id: ev.id, answered: ev.body.label };
       }
       case 'project_update': {
