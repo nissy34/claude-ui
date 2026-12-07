@@ -1,7 +1,8 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api } from './api.js';
 import BrowserView from './chat/BrowserView.jsx';
 import { Button, IconButton, Modal } from './ui/index.jsx';
+import { SiteForm, UnlockForm, useSavedLogins } from './SavedLogins.jsx';
 
 // The sign-in window: tabs of the server's sign-in browser, where MCP servers and CLIs open their
 // sign-in pages (through the URL opener) and Sign in buttons open provider pages. It runs on the
@@ -50,6 +51,7 @@ export default function SigninWindow({ pages, active, infos, onPick, onClose, on
           <div className="empty-box signin-empty">All sign-ins finished.</div>
         )}
       </div>
+      {cur && !cur.done && <SavedLoginBar page={cur} onError={onError} />}
       <div className="signin-foot">
         <span className="muted">{cur?.done ? 'Signed in. This page closes by itself.' : 'Runs in the browser on the server. Your sign-in is kept there, so next time it may finish by itself.'}</span>
         {cur && !cur.done && (
@@ -59,5 +61,44 @@ export default function SigninWindow({ pages, active, infos, onPick, onClose, on
         )}
       </div>
     </Modal>
+  );
+}
+
+// What saved sign-ins did on this page, with Unlock when they are locked and a way to save one.
+const originOf = (u) => {
+  try {
+    const o = new URL(u);
+    return /^https?:$/.test(o.protocol) && !/^(127\.0\.0\.1|localhost|\[::1\])$/.test(o.hostname) ? o.origin : null;
+  } catch {
+    return null;
+  }
+};
+function SavedLoginBar({ page, onError }) {
+  const [s, post] = useSavedLogins(onError);
+  const [adding, setAdding] = useState(false);
+  const f = page.fill;
+  const origin = originOf(page.url);
+  if (!s) return null;
+  if (adding)
+    return (
+      <div className="signin-saved">
+        {s.unlocked ? <SiteForm initial={{ origin: origin || '' }} post={post} onError={onError} onDone={() => setAdding(false)} /> : <UnlockForm s={s} post={post} onError={onError} compact />}
+      </div>
+    );
+  let text = null;
+  if (f?.state === 'locked') text = `A password is saved for ${f.site}. Unlock saved sign-ins to fill it in:`;
+  else if (f?.state === 'filled') text = `Filled in your saved sign-in for ${f.site}.`;
+  else if (f?.state === 'failed') text = `${f.site} asked for the password again, so it was not sent twice. Finish here, and update the saved password in Settings > Sign-ins if it changed.`;
+  else if (f?.state === 'error') text = `Couldn't fill in the saved sign-in for ${f.site}. Finish here.`;
+  return (
+    <div className="signin-saved">
+      {text && <span className="muted">{text}</span>}
+      {f?.state === 'locked' && !s.unlocked && <UnlockForm s={s} post={post} onError={onError} compact />}
+      {!f && origin && (
+        <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>
+          Save a password for {new URL(origin).host}
+        </Button>
+      )}
+    </div>
   );
 }
