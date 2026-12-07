@@ -73,6 +73,8 @@ jobs:
         run: CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)" npm run test:pr-bar
       - name: Permission cards in a thread's conversation
         run: CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)" npm run test:thread-perms
+      - name: Any file attached in project threads and chat
+        run: CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)" npm run test:project-files
       - name: Upload screenshots on failure
         if: failure()
         uses: actions/upload-artifact@v4
