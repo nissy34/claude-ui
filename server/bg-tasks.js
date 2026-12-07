@@ -54,8 +54,32 @@ export const bgTaskMethods = {
     return n;
   },
 
+  /** Running background work a project thread's status counts: subagents, shells, workflows. A Monitor
+   *  only waits for something (often CI on an open PR), so it must not hide "Ready for review". */
+  liveWorkTaskCount() {
+    let n = 0;
+    for (const t of this.taskMap().values()) if (t.background && !t.ambient && t.kind !== 'monitor' && !ENDED.has(t.status)) n++;
+    return n;
+  },
+
+  liveTaskIds() {
+    return [...this.taskMap().values()].filter((t) => t.background && !t.ambient && !ENDED.has(t.status)).map((t) => t.id);
+  },
+
   broadcastTasks() {
     this.broadcast({ t: 'tasks', tasks: this.tasksSummary() });
+    // A project thread's status counts its running background work: tell the project when that number moves.
+    // Dropping to 0 waits a moment: Claude Code starts a turn by itself to read the result, and the status
+    // should go Working (background) -> Working without flashing "Ready for review" in between.
+    if (!this.meta?.cproject) return;
+    const live = this.liveWorkTaskCount();
+    if (live === (this._liveTasks || 0)) return;
+    this._liveTasks = live;
+    clearTimeout(this._liveTasksTimer);
+    const signal = () => this.store?.onSignal?.(this, 'tasks', { running: this.liveWorkTaskCount() });
+    if (live > 0) return signal();
+    this._liveTasksTimer = setTimeout(signal, 1500);
+    this._liveTasksTimer.unref?.();
   },
 
   taskFor(id, init) {

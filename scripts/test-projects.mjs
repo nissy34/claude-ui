@@ -341,12 +341,45 @@ async function main() {
   await aboutLabel();
   await noDoubleAsk();
   await decisionsFromChat();
+  await backgroundWork();
 
   await stop();
   console.log(`\n${passes} passed, ${failures} failed`);
   if (!process.env.KEEP) fs.rmSync(tmp, { recursive: true, force: true });
   else console.log(`kept ${tmp}`);
   process.exit(failures ? 1 : 0);
+}
+
+// A thread whose turn ended but whose background subagent still runs: "Working (background)", not idle
+// or "Ready for review", with the task count on its summary; back to normal once the task ends.
+async function backgroundWork() {
+  console.log('Background tasks keep a thread Working');
+  const brief = ['@@bgtask 6000 background job done', call('post_message', { kind: 'progress', text: 'handed off to a subagent' })].join('\n');
+  const { project: r } = await api('/api/cprojects', { method: 'POST', body: { name: 'Background work', folders: [repo], prompt: `bg\n${call('start_thread', { title: 'Run a background job', brief, new: true })}\n${call('post_message', { text: 'on it' })}` } });
+  const tid = await until(async () => Object.values((await detail(r.id)).threads || {})[0]?.id, 12_000, 'thread started');
+  const T = await until(async () => {
+    const t = (await detail(r.id)).threads.find((x) => x.id === tid);
+    return t?.backgroundOnly && t;
+  }, 12_000, 'turn over, background task running');
+  check(T.status === 'working' && T.statusLabel === 'Working (background)' && T.background === 1, 'a thread with no turn but a running background task shows Working (background) with the count', { status: T.status, label: T.statusLabel, background: T.background });
+  check(!T.needsYou, 'background work alone does not need you');
+  const list = (await api('/api/cprojects')).projects?.find((x) => x.id === r.id);
+  check(list?.counts?.working >= 1 && list.backgroundThreads === 1, 'the project summary counts it as working in the background', { counts: list?.counts, backgroundThreads: list?.backgroundThreads });
+  const after = await until(async () => {
+    const t = (await detail(r.id)).threads.find((x) => x.id === tid);
+    return t && t.background === 0 && t.status !== 'working' && t;
+  }, 20_000, 'background task ended');
+  check(!after.backgroundOnly && after.statusLabel !== 'Working (background)', 'once the task ends and its follow-up turn finishes, the thread settles', { status: after.status, label: after.statusLabel });
+
+  // Stop on a thread working only in the background stops its background tasks.
+  await api(`/api/cprojects/${r.id}/threads/${tid}/message`, { method: 'POST', body: { text: '@@bgtask 120000 should not be said' }, allowError: true });
+  await until(async () => (await detail(r.id)).threads.find((x) => x.id === tid)?.backgroundOnly, 12_000, 'second background task running');
+  await api(`/api/cprojects/${r.id}/threads/${tid}/stop`, { method: 'POST', body: {} });
+  const stopped = await until(async () => {
+    const t = (await detail(r.id)).threads.find((x) => x.id === tid);
+    return t && t.background === 0 && t.status !== 'working' && t;
+  }, 10_000, 'background task stopped');
+  check(!!stopped, 'Stop on a thread working in the background stops its background tasks', stopped?.status);
 }
 
 // A card the user answers in words in the project chat: the coordinator closes it (answer_decision), and a

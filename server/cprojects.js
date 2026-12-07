@@ -474,17 +474,26 @@ export function reduce(st, ev) {
 export function threadStatus(st, t, live = {}) {
   if (!t) return 'idle';
   if (t.resolved) return 'resolved';
+  // Background subagents, shells and monitors are work too, with or without a main turn: when one
+  // finishes, Claude Code starts a turn by itself to read its result.
+  const busy = live.busy || live.background > 0;
   const blocked = live.pending > 0 || !!t.error;
+  // Only a main turn hides an open card: a thread that ended its turn on a card waits for the answer.
   const waiting = blocked || (openCard(st, t) && !live.busy);
   if (t.snoozedUntil && t.snoozedUntil > (live.now || Date.now()) && !waiting) return 'snoozed';
   if (waiting) return 'waiting';
-  if (live.busy) return 'working';
+  if (busy) return 'working';
   if ((st.queue[t.id] || []).length || st.inflight[t.id]) return 'queued';
   if (st.limit && st.working[t.id]) return 'snoozed';
   const open = threadPrs(t).filter((x) => x.state === 'OPEN' || x.state === 'DRAFT');
   if (open.length && open.every((x) => x.state === 'OPEN' && (x.review === 'APPROVED' || x.autoMerge))) return 'landing';
   if (open.length) return 'review';
   return 'idle';
+}
+
+/** Working only through background tasks (no main turn) reads "Working (background)". */
+export function threadStatusLabel(status, live = {}) {
+  return status === 'working' && !live.busy && live.background > 0 ? 'Working (background)' : STATUS_LABEL[status];
 }
 
 const openCard = (st, t) => Object.values(st.decisions).some((d) => d.thread === t.id && !d.answer);
@@ -1136,7 +1145,7 @@ export class Project {
         const waits = [...(t.dependsOn || []).filter((d) => !this.state.threads[d]?.resolved).map((d) => `thread "${this.state.threads[d]?.title || d}"`), ...(this.needsYou(t.id) ? ['the user'] : [])];
         return {
           id: t.id,
-          text: `- ${t.id} "${t.title}" · ${STATUS_LABEL[st]}${step ? ` · now: ${clipText(step, 100)}` : ''}${t.checklist?.steps?.length ? ` (${t.checklist.steps.filter((x) => x.status === 'completed').length}/${t.checklist.steps.length})` : ''}\n  brief: ${clipText(String(t.brief || '').replace(/\s+/g, ' '), 140)}${t.lastPost ? `\n  last post (${t.lastPost.kind}): ${clipText(t.lastPost.text.replace(/\s+/g, ' '), 200)}` : ''}${t.changedFiles?.length ? `\n  changed: ${t.changedFiles.slice(0, 8).join(', ')}${t.changedFiles.length > 8 ? ` +${t.changedFiles.length - 8}` : ''}` : ''}${waits.length ? `\n  waits on: ${waits.join(', ')}` : ''}${threadPrs(t).map((x) => `\n  PR: ${x.url} (${String(x.state || '').toLowerCase()})`).join('')}`,
+          text: `- ${t.id} "${t.title}" · ${this.statusLabelOf(t.id)}${step ? ` · now: ${clipText(step, 100)}` : ''}${t.checklist?.steps?.length ? ` (${t.checklist.steps.filter((x) => x.status === 'completed').length}/${t.checklist.steps.length})` : ''}\n  brief: ${clipText(String(t.brief || '').replace(/\s+/g, ' '), 140)}${t.lastPost ? `\n  last post (${t.lastPost.kind}): ${clipText(t.lastPost.text.replace(/\s+/g, ' '), 200)}` : ''}${t.changedFiles?.length ? `\n  changed: ${t.changedFiles.slice(0, 8).join(', ')}${t.changedFiles.length > 8 ? ` +${t.changedFiles.length - 8}` : ''}` : ''}${waits.length ? `\n  waits on: ${waits.join(', ')}` : ''}${threadPrs(t).map((x) => `\n  PR: ${x.url} (${String(x.state || '').toLowerCase()})`).join('')}`,
         };
       });
   }
@@ -1176,11 +1185,19 @@ export class Project {
   // ------------------------------------------------------------------ status
   liveOf(sid) {
     const s = this.session(sid);
-    return { busy: !!s && s.turns > 0, pending: s ? s.pending.size + s.elicits.size : 0, now: Date.now() };
+    // busy is the main turn only (relays and turn-end logic depend on that); background counts running
+    // background tasks (subagents, shells, monitors) from the session's task list.
+    return { busy: !!s && s.turns > 0, background: s?.liveWorkTaskCount?.() || 0, pending: s ? s.pending.size + s.elicits.size : 0, now: Date.now() };
   }
 
   statusOf(sid) {
     return threadStatus(this.state, this.state.threads[sid], this.liveOf(sid));
+  }
+
+  /** The status as words, e.g. "Working (background)". */
+  statusLabelOf(sid) {
+    const live = this.liveOf(sid);
+    return threadStatusLabel(threadStatus(this.state, this.state.threads[sid], live), live);
   }
 
   needsYou(sid) {
@@ -1640,9 +1657,8 @@ export class Project {
       .filter((t) => includeResolved || !t.resolved)
       .sort((a, b) => a.createdAt - b.createdAt)
       .map((t) => {
-        const st = this.statusOf(t.id);
         const cl = t.checklist?.steps?.length ? ` · ${t.checklist.steps.filter((x) => x.status === 'completed').length}/${t.checklist.steps.length} steps` : '';
-        return `- ${t.id} "${t.title}" · ${STATUS_LABEL[st]}${cl}${threadPrs(t).map((x) => ` · PR ${x.url}`).join('')}${t.lastPost ? ` · last post (${t.lastPost.kind}): ${clipText(t.lastPost.text, 200)}` : ''}`;
+        return `- ${t.id} "${t.title}" · ${this.statusLabelOf(t.id)}${cl}${threadPrs(t).map((x) => ` · PR ${x.url}`).join('')}${t.lastPost ? ` · last post (${t.lastPost.kind}): ${clipText(t.lastPost.text, 200)}` : ''}`;
       })
       .join('\n');
   }
@@ -1794,6 +1810,11 @@ export class Project {
   }
 
   onSignal(s, kind, info) {
+    // A background task started or ended: its thread's status may have changed, and a follow-up may be due.
+    if (kind === 'tasks') {
+      this.checkFollowUps();
+      return this.engine.changed(this);
+    }
     // The gateway failover took over: nothing waits for the reset (the session continues itself).
     if (kind === 'rate_limit' && info?.status === 'rejected' && failoverEngaged()) return;
     if (kind === 'rate_limit' && info?.status === 'rejected' && info.resetsAt) {
@@ -1806,13 +1827,17 @@ export class Project {
   // ------------------------------------------------------------------ summaries for the UI
   threadSummary(t) {
     const s = this.session(t.id);
-    const status = this.statusOf(t.id);
+    const live = this.liveOf(t.id);
+    const status = threadStatus(this.state, t, live);
     const steps = t.checklist?.steps || [];
     return {
       id: t.id,
       title: t.title,
       status,
-      statusLabel: STATUS_LABEL[status],
+      statusLabel: threadStatusLabel(status, live),
+      // Running background tasks (subagents, shells, monitors); backgroundOnly when they are all of its work right now.
+      background: live.background,
+      backgroundOnly: status === 'working' && !live.busy && live.background > 0,
       // Waits on you (open card, permission prompt, error), also while it keeps working: the badge counts these.
       needsYou: this.needsYou(t.id),
       createdAt: t.createdAt,
@@ -1872,6 +1897,8 @@ export class Project {
       lastActivity: this.events[this.events.length - 1]?.ts || this.settings.createdAt,
       counts,
       threadCount: threads.length,
+      // Threads working only through background tasks, and how many such tasks run (sidebar tooltip).
+      backgroundThreads: threads.filter((t) => t.backgroundOnly).length,
       attention: needsYou + (counts.review || 0) + (coordinatorDecisions(this.state) ? 1 : 0) + (this.state.paused ? 1 : 0),
       openDecisions,
       coordinatorBusy: !!coord && coord.turns > 0,
@@ -1951,13 +1978,12 @@ export class Project {
       .filter((t) => !t.sideOf)
       .sort((a, b) => (b.lastActivity || 0) - (a.lastActivity || 0))
       .map((t) => {
-        const st = this.statusOf(t.id);
         const steps = t.checklist?.steps || [];
         const waits = [...(t.dependsOn || []).filter((d) => !this.state.threads[d]?.resolved).map((d) => this.state.threads[d]?.title || d), ...(this.needsYou(t.id) ? ['you'] : [])];
         return {
           id: t.id,
           title: t.title,
-          status: STATUS_LABEL[st],
+          status: this.statusLabelOf(t.id),
           resolved: !!t.resolved,
           step: (!t.resolved && steps.find((x) => x.status === 'in_progress')?.step) || null,
           progress: steps.length ? { done: steps.filter((x) => x.status === 'completed').length, total: steps.length } : null,
@@ -2316,6 +2342,8 @@ export class ProjectEngine {
     // Dropping its queued messages is part of the event, so a replay of the log drops them too.
     p.append({ type: 'thread.stopped', thread: sid, from: { kind: by }, trust: by === 'user' ? 'principal' : 'relay', body: { dropped: (p.state.queue[sid] || []).map((q) => q.e) } });
     if (s && s.turns > 0) await s.interrupt();
+    // Its background subagents and shells are its work too (they keep it "Working (background)").
+    if (s?.liveTaskIds) await Promise.all(s.liveTaskIds().map((id) => s.stopTask(id).catch(() => {})));
   }
 
   remind(p, sid, at, note, { by = 'user' } = {}) {
@@ -3031,7 +3059,7 @@ export class ProjectEngine {
             return {
               ok: false,
               started: false,
-              similar: similar.map((t) => ({ thread_id: t.id, title: t.title, status: STATUS_LABEL[p.statusOf(t.id)], brief: clipText(t.brief || '', 300), last_post: t.lastPost ? clipText(t.lastPost.text, 300) : null })),
+              similar: similar.map((t) => ({ thread_id: t.id, title: t.title, status: p.statusLabelOf(t.id), brief: clipText(t.brief || '', 300), last_post: t.lastPost ? clipText(t.lastPost.text, 300) : null })),
               note: 'Not started: these threads look similar. Send the work to one of them with message_thread (that reopens a resolved one), or call start_thread again with new: true if it is really separate work.',
             };
           }
@@ -3067,7 +3095,7 @@ export class ProjectEngine {
         if (isCoord) p.handedTo(info, to);
         if (isCoord && Array.isArray(a.cite_ids)) for (const cid of a.cite_ids) ((info.handedCites ||= new Map()).get(to) || info.handedCites.set(to, new Set()).get(to)).add(String(cid));
         const dup = info.answered?.has(to) ? ' (You closed its card with answer_decision this turn, which already gave it the answer: next time put extra words in that call\'s note instead.)' : '';
-        return { ok: true, event_id: ev.id, status: STATUS_LABEL[p.statusOf(to)], note: (this.store.get(to)?.isBusy?.() ? 'Delivered when that thread is idle.' : 'Delivered.') + dup };
+        return { ok: true, event_id: ev.id, status: p.statusLabelOf(to), note: (this.store.get(to)?.isBusy?.() ? 'Delivered when that thread is idle.' : 'Delivered.') + dup };
       }
       case 'message_coordinator': {
         const text = String(a.text ?? a.message ?? '').trim();

@@ -33,6 +33,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+const bgTimers = new Map(); // @@bgtask timers, by task id (stop_task clears one)
 const argv = process.argv.slice(2);
 const arg = (name) => {
   const i = argv.indexOf(name);
@@ -180,11 +181,12 @@ async function runTurn(text) {
       const [, ms, fixedId, words] = /^(\d+)\s*(?:#(\S+)\s*)?([\s\S]*)$/.exec(rest) || [, '500', null, ''];
       const taskId = fixedId || `task_${crypto.randomBytes(4).toString('hex')}`;
       out({ type: 'system', subtype: 'task_started', task_id: taskId, task_type: 'local_agent', description: 'fake agent', is_backgrounded: true, session_id: sessionId });
-      setTimeout(() => {
+      bgTimers.set(taskId, setTimeout(() => {
+        bgTimers.delete(taskId);
         out({ type: 'system', subtype: 'task_updated', task_id: taskId, patch: { status: 'completed' }, session_id: sessionId });
         queue.push(words ? `@@say ${words}` : '@@quiet');
         drain();
-      }, Number(ms));
+      }, Number(ms)));
     } else if (cmd === 'sleep') {
       await new Promise((r) => setTimeout(r, Number(rest) || 100));
     } else if (cmd === 'limit') {
@@ -314,6 +316,11 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     const sub = m.request?.subtype;
     out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: sub === 'initialize' ? { commands: fakeCommands, models: process.env.FAKE_CLAUDE_MODELS ? JSON.parse(process.env.FAKE_CLAUDE_MODELS) : [] } : {} } });
     if (sub === 'interrupt') queue.length = 0;
+    if (sub === 'stop_task' && bgTimers.has(m.request.task_id)) {
+      clearTimeout(bgTimers.get(m.request.task_id));
+      bgTimers.delete(m.request.task_id);
+      out({ type: 'system', subtype: 'task_updated', task_id: m.request.task_id, patch: { status: 'stopped' }, session_id: sessionId });
+    }
     if (sub === 'set_model') note({ sessionId, setModel: m.request.model });
     return;
   }
