@@ -539,3 +539,6 @@ a.pjp-ctx-del { text-decoration: none; }
 .pjp-art-menu { max-height: 320px; overflow: auto; min-width: 240px; }
 .pjp-art-menu .menu-item { display: flex; gap: var(--sp-2); align-items: center; }
 .pjp-art-menu .pjp-art-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pj-decision-note { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1h); }
+.pj-decision-note > textarea { flex-basis: 100%; }
+.pj-decision-note .spacer { flex: 1; }

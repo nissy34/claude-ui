@@ -277,7 +277,7 @@ export function reduce(st, ev) {
       break;
     case 'decision.answered': {
       const d = st.decisions[ev.body.id];
-      if (d) d.answer = { choice: ev.body.choice, label: ev.body.label, note: ev.body.note || '', ...(ev.body.other ? { other: ev.body.other } : {}), by: ev.from, ts: ev.ts };
+      if (d) d.answer = { choice: ev.body.choice, label: ev.body.label, note: ev.body.note || '', ...(ev.body.other ? { other: ev.body.other } : {}), ...(ev.body.skipped ? { skipped: true } : {}), by: ev.from, ts: ev.ts };
       break;
     }
     case 'decision.withdrawn': {
@@ -1617,7 +1617,7 @@ export class Project {
         // Cards the user answered in this thread since its last post, so the coordinator knows the choice.
         const prev = [...this.events].reverse().find((x) => x.thread === e.thread && x.type === 'thread.post' && x.id < e.id);
         const answered = Object.values(this.state.decisions).filter((d) => d.thread === e.thread && d.answer && !d.answer.withdrawn && (!prev || d.answer.ts > prev.ts));
-        const dec = answered.map((d) => `\nThe user answered this thread's card "${d.question}": "${d.answer.other ? `none of the options, in their own words: ${d.answer.other}` : d.answer.label}"${d.answer.note ? ` (note: ${d.answer.note})` : ''}${d.answer.by?.kind === 'user' ? '' : d.answer.by?.kind === 'coordinator' ? ' (said in the project chat)' : ' (via Claude Desktop)'}.`).join('');
+        const dec = answered.map((d) => `\nThe user answered this thread's card "${d.question}": "${d.answer.other ? `none of the options, in their own words: ${d.answer.other}` : d.answer.skipped ? 'skipped it (the thread goes on with its own judgment)' : d.answer.label}"${d.answer.note ? ` (note: ${d.answer.note})` : ''}${d.answer.by?.kind === 'user' ? '' : d.answer.by?.kind === 'coordinator' ? ' (said in the project chat)' : ' (via Claude Desktop)'}.`).join('');
         const open = Object.values(this.state.decisions).filter((d) => d.thread === e.thread && !d.answer);
         const asked = open.map((d) => `\nThis thread already asked the user with decision card ${d.id}: "${d.question}". The card is shown in the project chat and the answer goes to the thread. Don't ask it again.`).join('');
         const saw = b.userSaw ? '\nThe user was typing to this thread directly while it worked and has read this there: relay only what answers something they asked in the project chat, and do not repeat the rest.' : '';
@@ -1626,6 +1626,11 @@ export class Project {
       case 'decision.answered': {
         const d = this.state.decisions[b.id];
         const via = e.trust === 'principal' ? '' : e.from?.kind === 'coordinator' ? " The user said this in the project chat (their words are cited below) and the coordinator closed the card for them; nobody else will pass it on." : ' (Answered through Claude Desktop on behalf of the user.)';
+        if (b.skipped) {
+          const rec = d && Number.isInteger(d.recommended) && d.options?.[d.recommended] ? ` ("${d.options[d.recommended].label}")` : '';
+          const go = d?.irreversible ? "It was about a step that can't be undone, so don't take that step: leave it out and carry on with the rest." : `Go with your recommended option${rec}, or your best judgment, and say in your next report what you chose.`;
+          return `The user skipped your decision card "${d?.question}" and won't answer it. ${go}${b.note ? ` Note: ${b.note}` : ''}${via}`;
+        }
         const picked = b.other ? `none of your options. The user's own answer: "${b.other}"` : `option ${b.choice + 1}, "${b.label}"`;
         return `Your decision card "${d?.question}" was answered: ${picked}${b.note ? `. Note: ${b.note}` : ''}.${via}`;
       }
@@ -2352,7 +2357,8 @@ export class ProjectEngine {
   }
 
   // `other`: the user's own answer instead of one of the options (the card's "Other" choice).
-  answerDecision(p, id, { choice, note, other }, { by = 'user', cites, relayed = false } = {}) {
+  // `skip`: the user won't answer; the asker goes on with its recommendation or its own judgment.
+  answerDecision(p, id, { choice, note, other, skip }, { by = 'user', cites, relayed = false } = {}) {
     const d = p.state.decisions[id];
     if (!d) throw new Error('No such decision');
     if (d.answer) throw new Error(d.answer.withdrawn ? 'That decision was withdrawn' : 'That decision was already answered');
@@ -2360,6 +2366,7 @@ export class ProjectEngine {
     const own = typeof other === 'string' ? clipText(other.trim(), 2000) : '';
     const base = { type: 'decision.answered', from: { kind: by }, trust: by === 'user' ? 'principal' : 'relay', thread: d.thread || undefined, ...(cites?.length ? { cites } : {}) };
     const extra = { note: clipText(String(note || ''), 2000), ...(relayed ? { relayed: true } : {}) };
+    if (skip === true || choice === 'skip') return p.append({ ...base, body: { id, choice: -2, label: 'Skipped', skipped: true, ...extra } });
     if (own && (choice === undefined || choice === null || choice === 'other' || Number(choice) === -1)) return p.append({ ...base, body: { id, choice: -1, label: `Other: ${clipText(own, 200)}`, other: own, ...extra } });
     if (choice === 'other' || Number(choice) === -1) throw new Error('An "Other" answer needs the user\'s own words in other');
     const i = Number(choice);
@@ -3087,7 +3094,7 @@ export class ProjectEngine {
         if (!cites.length) throw new Error("cite_ids is required: the event id of the user's own message in the project chat, sent after the card was asked, that states the choice. Only the user decides; without their words, leave the card open.");
         // Skip the thread's wake only when this turn's message_thread to it already carried these same words.
         const relayed = !!d.thread && cites.some((cid) => info.handedCites?.get(d.thread)?.has(cid));
-        const ev = this.answerDecision(p, d.id, { choice: a.choice, note: a.note, other: a.other }, { by: 'coordinator', cites, relayed });
+        const ev = this.answerDecision(p, d.id, { choice: a.choice, note: a.note, other: a.other, skip: a.skip === true }, { by: 'coordinator', cites, relayed });
         (info.answered ||= new Set()).add(d.thread);
         const note = !d.thread
           ? 'Card closed with the user\'s answer.'

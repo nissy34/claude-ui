@@ -213,7 +213,7 @@ export function DecisionCard({ projectId, decision, threadTitle, onError, onOpen
   const answer = async (i) => {
     setBusy(true);
     try {
-      await api(`/api/cprojects/${projectId}/decisions/${d.id}`, { method: 'POST', body: i === 'other' ? { other: other.trim(), note } : { choice: i, note } });
+      await api(`/api/cprojects/${projectId}/decisions/${d.id}`, { method: 'POST', body: i === 'other' ? { other: other.trim(), note } : i === 'skip' ? { skip: true, note } : { choice: i, note } });
     } catch (e) {
       onError?.(e);
     }
@@ -300,12 +300,16 @@ export function DecisionCard({ projectId, decision, threadTitle, onError, onOpen
               Add a note
             </button>
           )}
+          <span className="spacer" />
+          <button className="linklike small muted" disabled={busy} title="Don't answer: the thread goes on with its recommendation, or its own judgment" onClick={() => answer('skip')}>
+            Skip
+          </button>
         </div>
       )}
       {d.answer?.withdrawn && <div className="muted small">Withdrawn</div>}
       {d.answer && !d.answer.withdrawn && (
         <div className="muted small">
-          Answered {timeAgo(d.answer.ts)}
+          {d.answer.skipped ? 'Skipped' : 'Answered'} {timeAgo(d.answer.ts)}
           {by}
           {d.answer.note ? ` · “${d.answer.note}”` : ''}
         </div>

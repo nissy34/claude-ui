@@ -76,6 +76,7 @@ const answerDecision = {
       decision_id: { type: 'string', description: 'The card id (dec_...), from the open cards list or the wake.' },
       choice: { type: 'number', description: 'Index of the option the user picked, from 0. Leave out when the user chose none of them.' },
       other: { type: 'string', description: "The user's own answer, when it is none of the options (the card's Other choice). Give it instead of choice." },
+      skip: { type: 'boolean', description: "true when the user said to skip the card or leave it to the thread (\"you decide\"). The thread goes on with its recommendation." },
       note: { type: 'string', description: "Anything else the user said that the thread needs, e.g. a condition on the choice." },
       cite_ids: { ...cite, description: "Event ids of the user's own messages in the project chat that state the choice. Required." },
     },
