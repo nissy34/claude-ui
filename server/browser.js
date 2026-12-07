@@ -136,6 +136,125 @@ async function launchSignin() {
   throw new Error(`Could not start the sign-in browser: ${last?.message?.split('\n')[0]}`);
 }
 
+// ---- autofill of saved sign-ins (vault.js) in sign-in tabs only ----
+// Claude's own tabs never get a saved password: Claude can read and script those pages. Sign-in tabs
+// are driven only by the user (the web UI's sign-in window), and evaluate is refused there.
+// A field is filled only in a frame whose own origin is the saved one, only when empty, and the form is
+// submitted once per step: if the site asks for the password again, it stops instead of retrying
+// (a wrong saved password must not lock the account).
+let autofillLookup = null;
+export function setAutofill(fn) {
+  autofillLookup = fn;
+}
+
+// Runs in the page: marks the username and password fields to fill. Returns what it found.
+function markLoginFields() {
+  document.querySelectorAll('[data-cw-fill]').forEach((el) => el.removeAttribute('data-cw-fill'));
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    const st = getComputedStyle(el);
+    return r.width > 4 && r.height > 4 && st.visibility !== 'hidden' && st.display !== 'none' && !el.disabled && !el.readOnly;
+  };
+  const inputs = [...document.querySelectorAll('input')].filter(visible);
+  const pass = inputs.find((el) => el.type === 'password' && !/new-password/i.test(el.autocomplete || ''));
+  const texty = (el) => ['text', 'email', 'tel', ''].includes((el.getAttribute('type') || '').toLowerCase());
+  const named = (el) => /user|e-?mail|login|ident|account|upn|loginfmt|j_username|signin|logon/i.test(`${el.autocomplete} ${el.name} ${el.id} ${el.getAttribute('aria-label') || ''} ${el.placeholder || ''}`);
+  let user = null;
+  if (pass) {
+    const before = inputs.filter((el) => texty(el) && el.compareDocumentPosition(pass) & Node.DOCUMENT_POSITION_FOLLOWING);
+    user = before.filter(named).pop() || (pass.form ? before.filter((el) => el.form === pass.form).pop() : null) || null;
+  } else {
+    const cands = inputs.filter((el) => texty(el) && named(el) && !/search|otp|code|captcha/i.test(`${el.name} ${el.id} ${el.autocomplete}`));
+    if (cands.length === 1) user = cands[0];
+  }
+  if (user) user.setAttribute('data-cw-fill', 'user');
+  if (pass) pass.setAttribute('data-cw-fill', 'pass');
+  return { doc: performance.timeOrigin, user: !!user, userEmpty: !!user && !user.value, pass: !!pass, passEmpty: !!pass && !pass.value };
+}
+
+/** Try again on open sign-in pages (after saved sign-ins are unlocked or changed). */
+export function refillSignins() {
+  for (const [id, t] of tabs) {
+    if (!isSigninId(id) || t.done) continue;
+    if (t.fill?.state === 'locked') setFill(t, null);
+    autofill(t).catch(() => {});
+  }
+}
+
+function setFill(t, fill) {
+  if (JSON.stringify(t.fill) === JSON.stringify(fill)) return;
+  t.fill = fill;
+  signinChanged();
+}
+
+// One run per tab at a time; a navigation during a run asks it to keep going a while longer.
+async function autofill(t) {
+  if (!autofillLookup) return;
+  t.fillUntil = Date.now() + 20_000; // single-page sign-ins draw their fields after load
+  if (t.filling) return;
+  t.filling = true;
+  try {
+    while (!t.done && !t.page.isClosed() && Date.now() < t.fillUntil) {
+      if ((await fillStep(t)) === 'stop') return;
+      await new Promise((r) => setTimeout(r, 700));
+    }
+  } finally {
+    t.filling = false;
+  }
+}
+
+// Fills through element handles: a handle belongs to one document, so if the frame navigates (say,
+// to another site) between the origin check and the fill, Playwright fails instead of typing into the
+// new page. Each field is filled at most once per origin per tab.
+async function fillStep(t) {
+  for (const frame of t.page.frames()) {
+    let cred;
+    try {
+      cred = autofillLookup(frame.url());
+    } catch {
+      cred = null;
+    }
+    if (!cred || cred.state === 'none') continue;
+    if (cred.state === 'locked') {
+      setFill(t, { state: 'locked', site: cred.site });
+      continue;
+    }
+    const origin = new URL(frame.url()).origin;
+    const seen = await frame.evaluate(markLoginFields).catch(() => null);
+    if (!seen || (!seen.user && !seen.pass)) continue;
+    t.submitted ||= {};
+    const sent = (t.submitted[origin] ||= {});
+    if (sent.passDoc && seen.pass && seen.passEmpty && seen.doc !== sent.passDoc) {
+      // A new page asks for the password again after we sent it: leave it to the user.
+      setFill(t, { state: 'failed', site: cred.site });
+      return 'stop';
+    }
+    const fields = [];
+    if (seen.user && seen.userEmpty && !sent.user) fields.push(['user', cred.username]);
+    if (seen.pass && seen.passEmpty && !sent.pass) fields.push(['pass', cred.password]);
+    if (!fields.length) continue;
+    let h = null;
+    try {
+      for (const [kind, value] of fields) {
+        h = await frame.$(`[data-cw-fill="${kind}"]`);
+        if (!h || (await h.evaluate((el) => el.ownerDocument.location.origin)) !== origin) return 'again';
+        sent[kind] = true; // before filling: never twice, even if this fails half way
+        if (kind === 'pass') sent.passDoc = seen.doc;
+        await h.fill(value, { timeout: 3000 });
+      }
+      setFill(t, { state: 'filled', site: cred.site });
+      await h.press('Enter', { timeout: 3000 });
+    } catch {
+      // The page moved on under us (element gone): look again. Otherwise leave it to the user.
+      // Never pass Playwright's message on.
+      if (h && (await h.evaluate(() => 1).catch(() => null)) === null) return 'again';
+      setFill(t, { state: 'error', site: cred.site });
+      return 'stop';
+    }
+  }
+  return 'again';
+}
+
 const LOOPBACK_PAGE = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\//i;
 const isCallback = (u) => LOOPBACK_PAGE.test(u) && /[?&](code|error)=/i.test(u) && /[?&]state=/i.test(u);
 
@@ -148,6 +267,7 @@ export async function openSignin(url) {
   const t = { context, page, console: [], listeners: new Set(), version: 0, signin: true, opened: Date.now(), done: false, start: normalizeUrl(url) };
   tabs.set(id, t);
   page.on('framenavigated', (f) => {
+    autofill(t).catch(() => {});
     if (f !== page.mainFrame()) return;
     bump(t);
     signinChanged();
@@ -194,7 +314,7 @@ export function signinSettled(id, ms) {
 export function signinList() {
   return [...tabs.entries()]
     .filter(([id]) => isSigninId(id))
-    .map(([id, t]) => ({ id, url: t.page.url(), done: t.done, opened: t.opened }));
+    .map(([id, t]) => ({ id, url: t.page.url(), done: t.done, opened: t.opened, fill: t.fill || null }));
 }
 
 export async function closeSignin(id) {
@@ -259,7 +379,7 @@ async function annotate(page) {
       if (r.width < 2 || r.height < 2 || st.visibility === 'hidden' || st.display === 'none') continue;
       n++;
       el.setAttribute('data-cw-ref', String(n));
-      const label = (el.getAttribute('aria-label') || el.innerText || el.value || el.placeholder || el.title || el.name || el.getAttribute('href') || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+      const label = (el.getAttribute('aria-label') || el.innerText || (el.type === 'password' ? '' : el.value) || el.placeholder || el.title || el.name || el.getAttribute('href') || '').replace(/\s+/g, ' ').trim().slice(0, 80);
       const tag = el.tagName.toLowerCase();
       const type = el.getAttribute('type');
       out.push(`[${n}] ${tag}${type ? `(${type})` : ''} ${label}${r.top > innerHeight || r.bottom < 0 ? ' (offscreen)' : ''}`);
@@ -285,7 +405,11 @@ async function snapshot(page) {
 }
 
 // ---- operations used by both the MCP tools and the UI ----
+const SIGNIN_OPS = new Set(['navigate', 'back', 'forward', 'reload', 'click', 'type', 'press', 'scroll', 'resize']);
+
 export async function run(sessionId, op, a = {}) {
+  // Sign-in tabs may hold saved passwords: only the actions a person uses in the window.
+  if (isSigninId(sessionId) && !SIGNIN_OPS.has(op)) throw new Error(`${op} is not available on sign-in pages`);
   const t = await tab(sessionId);
   const { page } = t;
   try {

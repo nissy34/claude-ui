@@ -1,0 +1,277 @@
+#!/usr/bin/env node
+// Saved SSO sign-ins (server/vault.js): encrypted at rest, never returned by the API, unlocked with a
+// passphrase (or a key file if "stay unlocked" is on), filled into sign-in window pages of the exact
+// saved site only, sent once per step (a wrong password is not retried), and never into Claude's tabs.
+// A fake two-step identity provider (username page, then password page, drawn after load like an SPA)
+// redirects to a 127.0.0.1 callback, the way an MCP OAuth sign-in does.
+// Run: npm run build && node scripts/test-saved-logins.mjs   (SHOTS=<dir> saves screenshots)
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const exe = process.env.CHROMIUM_PATH || (fs.existsSync('/opt/pw-browsers/chromium') ? '/opt/pw-browsers/chromium' : undefined);
+let failures = 0;
+const check = (cond, msg, extra) => {
+  if (!cond) failures++;
+  console.log(`  ${cond ? 'ok  ' : 'FAIL'} ${msg}`, !cond && extra !== undefined ? JSON.stringify(extra).slice(0, 400) : '');
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, ms, label) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const v = await fn().catch(() => null);
+    if (v) return v;
+    await sleep(200);
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cw-vault-')));
+const PASSWORD = 'Hunter2-correct-horse';
+
+// ---------- vault unit checks ----------
+console.log('Vault file');
+process.env.CW_DATA_DIR = path.join(tmp, 'unit');
+const { createVault, originOf } = await import('../server/vault.js');
+const vdir = path.join(tmp, 'unit-vault');
+fs.mkdirSync(vdir);
+let v = createVault({ dir: vdir });
+check(!v.status().setUp, 'starts not set up');
+check(/8 characters/.test((() => { try { v.setup('short'); } catch (e) { return e.message; } })()), 'refuses a short passphrase');
+v.setup('my passphrase');
+v.save({ origin: 'https://login.example.com/oauth2/authorize?x=1', label: 'Work', username: 'nissan@example.com', password: PASSWORD });
+const raw = fs.readFileSync(path.join(vdir, 'sign-in-vault.json'), 'utf8');
+check(!raw.includes(PASSWORD) && !raw.includes('nissan@example.com'), 'password and username are not in the file in plain text');
+check((fs.statSync(path.join(vdir, 'sign-in-vault.json')).mode & 0o777) === 0o600, 'vault file is 0600');
+check(!fs.existsSync(path.join(vdir, 'sign-in-vault.key')), 'no key file unless asked');
+check(v.status().sites[0].origin === 'https://login.example.com', 'saved under the page origin', v.status().sites);
+check(!JSON.stringify(v.status()).includes(PASSWORD), 'status never carries the password');
+check(v.lookup('https://login.example.com/login').state === 'ok', 'lookup matches the same origin');
+check(v.lookup('https://evil-login.example.com/').state === 'none' && v.lookup('http://login.example.com/').state === 'none' && v.lookup('https://login.example.com.evil.io/').state === 'none', 'other hosts, http, look-alike suffixes do not match');
+v = createVault({ dir: vdir });
+check(!v.status().unlocked && v.lookup('https://login.example.com/').state === 'locked', 'a restart starts locked');
+check(/Wrong passphrase/.test((() => { try { v.unlock('nope nope'); } catch (e) { return e.message; } })()), 'wrong passphrase refused');
+v.unlock('my passphrase');
+check(v.lookup('https://login.example.com/').password === PASSWORD, 'unlock opens it');
+v.save({ id: v.status().sites[0].id, origin: 'https://login.example.com', username: 'other@example.com', password: '' });
+check(v.lookup('https://login.example.com/').password === PASSWORD, 'editing with an empty password keeps the saved one');
+const dup = (() => { try { v.save({ origin: 'https://login.example.com', username: 'x', password: 'y' }); } catch (e) { return e.message; } })();
+check(/already saved/.test(dup || '') && v.status().sites.length === 1, 'a second sign-in for the same site is refused, not overwritten', dup);
+v.save({ origin: 'https://gone.example.com', username: 'gone-user', password: 'gone-password-123' });
+const goneId = v.status().sites.find((x) => x.origin === 'https://gone.example.com').id;
+v.lock();
+v.remove(goneId);
+v.unlock('my passphrase');
+v.lock();
+v = createVault({ dir: vdir });
+v.unlock('my passphrase');
+check(v.status().sites.length === 1 && v.lookup('https://gone.example.com/').state === 'none', 'removed while locked: gone after unlock');
+v.remember(true);
+check((fs.statSync(path.join(vdir, 'sign-in-vault.key')).mode & 0o777) === 0o600, 'stay unlocked writes a 0600 key file');
+check(createVault({ dir: vdir }).status().unlocked, 'with the key file, a restart starts unlocked');
+v.remember(false);
+check(!createVault({ dir: vdir }).status().unlocked, 'turning it off removes the key file');
+v.changePassphrase('my passphrase', 'new passphrase!');
+v = createVault({ dir: vdir });
+v.unlock('new passphrase!');
+check(v.lookup('https://login.example.com/').password === PASSWORD, 'passphrase change keeps the passwords');
+check(originOf('login.example.com') === 'https://login.example.com' && originOf('ftp://x') === null, 'originOf handles bare hosts and refuses other schemes');
+
+// ---------- the fake identity provider, on a non-loopback address ----------
+const ip = Object.values(os.networkInterfaces()).flat().find((a) => a && a.family === 'IPv4' && !a.internal)?.address;
+if (!ip) {
+  console.log('No non-loopback IPv4 address: skipping the browser part');
+  process.exit(failures ? 1 : 0);
+}
+const posts = { user: 0, pass: 0 };
+let cbHits = [];
+const cb = http.createServer((req, res) => {
+  cbHits.push(req.url);
+  res.end('<html><body>Signed in. You can close this.</body></html>');
+});
+await new Promise((r) => cb.listen(0, '127.0.0.1', r));
+const cbUrl = `http://127.0.0.1:${cb.address().port}/callback`;
+const page = (body) => `<!doctype html><html><head><title>Example SSO</title><style>body{font-family:sans-serif;display:grid;place-items:center;height:90vh}form{display:grid;gap:10px;width:300px;padding:24px;border:1px solid #ccc;border-radius:8px}</style></head><body>${body}</body></html>`;
+const idp = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://x');
+  let body = '';
+  req.on('data', (d) => (body += d));
+  req.on('end', () => {
+    const f = new URLSearchParams(body);
+    if (u.pathname === '/authorize') {
+      // Like an SPA: the field shows up after load.
+      return res.end(page(`<div id=app>Loading…</div><script>setTimeout(()=>{app.innerHTML='<form method=post action="/user?state=${u.searchParams.get('state')}"><h2>Sign in</h2><input name=loginfmt type=email placeholder="Email, phone, or Skype"><button>Next</button></form>'},600)</script>`));
+    }
+    if (u.pathname === '/user' && req.method === 'POST') {
+      posts.user++;
+      // slow=1: like a React page, the password box is cleared on submit and a spinner shows for 2 s.
+      const slow = u.searchParams.get('state').startsWith('slow') ? `<script>document.forms[0].addEventListener('submit',e=>{const f=e.target;if(f.dataset.go)return;e.preventDefault();f.real.value=f.passwd.value;f.passwd.value='';f.dataset.go=1;setTimeout(()=>{f.passwd.name='x';f.real.name='passwd';f.submit()},2000)})</script>` : '';
+      return res.end(page(`<form method=post action="/pass?state=${u.searchParams.get('state')}"><h2>Enter password</h2><div>${f.get('loginfmt')}</div><input type=hidden name=user value="${f.get('loginfmt')}"><input type=hidden name=real><input name=passwd type=password placeholder=Password><button>Sign in</button></form>${slow}`));
+    }
+    if (u.pathname === '/pass' && req.method === 'POST') {
+      posts.pass++;
+      if (f.get('user') === 'nissan@example.com' && f.get('passwd') === PASSWORD) {
+        res.writeHead(302, { location: `${cbUrl}?code=abc&state=${u.searchParams.get('state')}` });
+        return res.end();
+      }
+      return res.end(page(`<form method=post action="/pass?state=${u.searchParams.get('state')}"><h2>Your password is incorrect</h2><input type=hidden name=user value="${f.get('user')}"><input name=passwd type=password placeholder=Password><button>Sign in</button></form>`));
+    }
+    res.writeHead(404).end();
+  });
+});
+await new Promise((r) => idp.listen(0, '0.0.0.0', r));
+const idpOrigin = `http://${ip}:${idp.address().port}`;
+const authUrl = (state) => `${idpOrigin}/authorize?client_id=mcp&redirect_uri=${encodeURIComponent(cbUrl)}&state=${state}`;
+
+// ---------- the server ----------
+const port = 24000 + Math.floor(Math.random() * 1000);
+const base = `http://127.0.0.1:${port}`;
+const env = {
+  ...process.env,
+  CW_PORT: String(port),
+  CW_PASSWORD: 'pw',
+  CW_DATA_DIR: path.join(tmp, 'data'),
+  CW_PROJECTS_ROOT: tmp,
+  CW_CLAUDE_BIN: path.join(here, 'fake-claude.mjs'),
+  CW_GH_BIN: path.join(here, 'fake-gh.mjs'),
+  FAKE_GH_MODE: 'none',
+  CW_AUTO_TITLES: '0',
+  CLAUDE_CONFIG_DIR: path.join(tmp, 'claude'),
+  NO_PROXY: '*',
+};
+if (exe) env.CW_BROWSER_PATH = exe;
+for (const k of ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CW_BROWSER', 'HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy']) delete env[k];
+let cookie = '';
+async function api(p, opts = {}) {
+  const res = await fetch(base + p, { method: opts.method || 'GET', headers: { 'content-type': 'application/json', cookie }, body: opts.body ? JSON.stringify(opts.body) : undefined });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(`${p}: ${j.error || res.status}`), { status: res.status });
+  return j;
+}
+const serverLog = [];
+const server = spawn(process.execPath, [path.join(here, '..', 'server', 'index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+for (const s of [server.stdout, server.stderr]) s.on('data', (d) => (serverLog.push(String(d)), process.env.VERBOSE && process.stderr.write(d)));
+const pages = async () => (await api('/api/signin-pages')).pages;
+let ui;
+try {
+  await until(() => fetch(base + '/api/me').then(() => true), 15_000, 'server');
+  const res = await fetch(base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'pw' }) });
+  cookie = res.headers.get('set-cookie').split(';')[0];
+
+  console.log('API');
+  await api('/api/saved-logins/setup', { method: 'POST', body: { passphrase: 'test passphrase' } });
+  const st = await api('/api/saved-logins/save', { method: 'POST', body: { origin: idpOrigin, label: 'Example SSO', username: 'nissan@example.com', password: PASSWORD } });
+  check(st.sites.length === 1 && !JSON.stringify(st).includes(PASSWORD), 'saved; the answer has no password', st);
+  check(!JSON.stringify(await api('/api/saved-logins')).includes(PASSWORD), 'GET never returns the password');
+
+  console.log('Autofill in the sign-in window');
+  await api('/api/signin-page', { method: 'POST', body: { url: authUrl('s1') } });
+  await until(async () => cbHits.some((h) => h.includes('state=s1')), 30_000, 'callback after autofill');
+  check(posts.user === 1 && posts.pass === 1, 'username step and password step each sent once', posts);
+  check(cbHits.some((h) => h.includes('code=abc&state=s1')), 'the callback got the code');
+
+  console.log('Locked, then unlocked');
+  await api('/api/saved-logins/lock', { method: 'POST' });
+  await api('/api/signin-page', { method: 'POST', body: { url: authUrl('s2') } });
+  const locked = await until(async () => (await pages()).find((p) => p.fill?.state === 'locked'), 20_000, 'locked state');
+  check(locked.fill.site === 'Example SSO', 'the window says a password is saved but locked', locked);
+  const ev = await api(`/api/sessions/${locked.id}/browser/evaluate`, { method: 'POST', body: { script: 'document.title' } }).catch((e) => e);
+  check(ev.status >= 400 && /not available on sign-in pages/.test(ev.message), 'evaluate is refused on sign-in pages', ev.message);
+  const bad = await api('/api/saved-logins/unlock', { method: 'POST', body: { passphrase: 'wrong one' } }).catch((e) => e);
+  check(/Wrong passphrase/.test(bad.message), 'wrong passphrase refused');
+
+  if (process.env.SHOTS) {
+    const { chromium } = await import('playwright-core');
+    ui = await chromium.launch({ executablePath: exe, args: ['--no-sandbox'] });
+    fs.mkdirSync(process.env.SHOTS, { recursive: true });
+    const ctx = await ui.newContext({ viewport: { width: 1400, height: 900 }, deviceScaleFactor: 2, colorScheme: 'dark' });
+    await ctx.addCookies([{ name: cookie.split('=')[0], value: cookie.split('=').slice(1).join('='), url: base }]);
+    const p = await ctx.newPage();
+    await p.goto(base + '/');
+    await p.getByRole('button', { name: /Sign in/ }).first().waitFor({ timeout: 3000 }).catch(() => {});
+    // Reopen the sign-in page event so the window shows.
+    await api('/api/signin-page', { method: 'POST', body: { url: authUrl('s2b') } });
+    await p.locator('.signin-saved').first().waitFor({ timeout: 20_000 });
+    await sleep(1500);
+    await p.screenshot({ path: path.join(process.env.SHOTS, 'signin-locked.png') });
+  }
+
+  await api('/api/saved-logins/unlock', { method: 'POST', body: { passphrase: 'test passphrase' } });
+  await until(async () => cbHits.some((h) => h.includes('state=s2')), 30_000, 'callback after unlock');
+  check(true, 'unlocking fills the waiting page and finishes the sign-in');
+
+  console.log('A page that clears the password box on submit is not called a failure');
+  for (const x of await pages()) await api(`/api/signin-pages/${x.id}/close`, { method: 'POST' });
+  await sleep(1000);
+  posts.user = posts.pass = 0;
+  await api('/api/signin-page', { method: 'POST', body: { url: authUrl('slow1') } });
+  const states = new Set();
+  await until(async () => {
+    for (const x of await pages()) states.add(x.fill?.state);
+    return cbHits.some((h) => h.includes('state=slow1'));
+  }, 30_000, 'callback on the slow page');
+  check(posts.pass === 1, 'sent once and signed in', posts);
+  check(!states.has('failed') && states.has('filled'), 'never shown as "asked again" while the page works', [...states]);
+
+  console.log('Wrong saved password is sent once, not retried');
+  posts.pass = 0;
+  const siteId = (await api('/api/saved-logins')).sites[0].id;
+  await api('/api/saved-logins/save', { method: 'POST', body: { id: siteId, origin: idpOrigin, username: 'nissan@example.com', password: 'old-password' } });
+  await api('/api/signin-page', { method: 'POST', body: { url: authUrl('s3') } });
+  const failed = await until(async () => (await pages()).find((p) => p.fill?.state === 'failed'), 30_000, 'failed state');
+  await sleep(3000);
+  check(posts.pass === 1, 'the wrong password went once', posts);
+  check(!cbHits.some((h) => h.includes('state=s3')), 'no callback');
+
+  if (ui) {
+    const ctx = ui.contexts()[0];
+    const p = ctx.pages()[0];
+    await p.locator('.signin-saved').first().waitFor({ timeout: 10_000 });
+    await sleep(800);
+    await p.screenshot({ path: path.join(process.env.SHOTS, 'signin-failed.png') });
+    await api(`/api/signin-pages/${failed.id}/close`, { method: 'POST' });
+    for (const x of await pages()) await api(`/api/signin-pages/${x.id}/close`, { method: 'POST' });
+    await sleep(3000);
+    await p.keyboard.press('Escape');
+    await p.keyboard.press('Control+,');
+    await p.getByText('Sign-ins', { exact: true }).first().click();
+    await p.locator('.saved-logins').waitFor({ timeout: 5000 });
+    await p.locator('.saved-logins').scrollIntoViewIfNeeded();
+    await sleep(500);
+    await p.screenshot({ path: path.join(process.env.SHOTS, 'settings-saved.png') });
+    const ph = await ui.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+    await ph.addCookies([{ name: cookie.split('=')[0], value: cookie.split('=').slice(1).join('='), url: base }]);
+    const pp = await ph.newPage();
+    await pp.goto(base + '/');
+    await sleep(1000);
+    await pp.keyboard.press('Control+,');
+    await pp.getByText('Sign-ins', { exact: true }).first().click();
+    await pp.locator('.saved-logins').scrollIntoViewIfNeeded();
+    await sleep(500);
+    await pp.screenshot({ path: path.join(process.env.SHOTS, 'settings-phone.png') });
+  }
+
+  console.log('Claude never sees it');
+  const all = serverLog.join('');
+  check(!all.includes(PASSWORD) && !all.includes('old-password'), 'no password in the server log');
+  const token = fs.readFileSync(path.join(tmp, 'data', 'internal-token'), 'utf8').trim();
+  const internal = (op) => fetch(`${base}/internal/browser/signin-1/${op}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cw-token': token }, body: '{"script":"1"}' }).then(async (r) => [r.status, await r.text()]);
+  const [s1, b1] = await internal('snapshot');
+  const [s2] = await internal('evaluate');
+  check(s1 >= 400 && s2 >= 400 && /No such session/.test(b1), "Claude's browser routes (with its token) cannot reach sign-in tabs", [s1, s2, b1]);
+} catch (e) {
+  failures++;
+  console.log('FAIL', e.message);
+  if (process.env.VERBOSE) console.log(serverLog.join('').slice(-3000));
+} finally {
+  await ui?.close().catch(() => {});
+  server.kill();
+  idp.close();
+  cb.close();
+}
+console.log(failures ? `${failures} failure(s)` : 'all ok');
+process.exit(failures ? 1 : 0);

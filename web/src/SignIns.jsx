@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api } from './api.js';
 import { Button, Toggle } from './ui/index.jsx';
+import SavedLogins from './SavedLogins.jsx';
 
 const LABEL = {
   ok: 'Signed in',
@@ -98,6 +99,7 @@ export default function SignInsTab({ onError }) {
       <p className="muted set-note">
         Some logins cannot be kept alive by refreshing: a company sign-in that forces a new login every day or week, a refresh token the server revokes, and the Claude Code login's own fixed end date. Those still need a fresh sign-in when they end.
       </p>
+      <SavedLogins onError={onError} />
     </>
   );
 }

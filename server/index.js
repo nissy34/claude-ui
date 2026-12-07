@@ -34,6 +34,7 @@ import { libraryHandler, listArtifacts, markArtifactsSeen, publishArtifact, rawH
 import * as admin from './claude-admin.js';
 import { McpAdmin, onSignedIn, stopAllAdmins } from './mcp-admin.js';
 import { tokenKeeper } from './token-keeper.js';
+import { vault } from './vault.js';
 import { gatewayStatus, setGateway, gatewayModels, fixSettingsConflicts, importFromSettings, onGatewayChange, endFailover, startFailoverTimer, tokenStatus, setToken } from './gateway.js';
 import { getModels } from './models.js';
 import { applyGitIdentity, gitIdentityStatus, setGitIdentity, onCoauthorChange } from './git-identity.js';
@@ -356,7 +357,9 @@ function openSigninPage(url, { sid, server } = {}) {
   browser
     .openSignin(url)
     .then(async (id) => {
-      const finished = await browser.signinSettled(id, SIGNIN_QUIET_MS);
+      let finished = await browser.signinSettled(id, SIGNIN_QUIET_MS);
+      // A saved password is being filled in: give the site time to finish before popping up.
+      for (let i = 0; !finished && i < 3 && browser.signinList().find((p) => p.id === id)?.fill?.state === 'filled'; i++) finished = await browser.signinSettled(id, 5000);
       log(finished ? 'finished by itself' : 'waiting for you');
       if (finished) {
         // A server that signs in again on every call isn't keeping its login: say so once in a while.
@@ -388,6 +391,7 @@ app.post('/internal/open-url', (req, res) => {
 app.get(
   '/internal/browser/:sid/screenshot',
   wrap(async (req, res) => {
+    if (!store.get(req.params.sid)) throw new Error('No such session'); // never a sign-in tab
     const buf = await browser.screenshot(req.params.sid, { type: 'jpeg', quality: 75, fullPage: req.query.full === '1' });
     res.type('image/jpeg').send(buf);
   })
@@ -1322,6 +1326,45 @@ app.post(
     res.json(tokenKeeper.status());
   })
 );
+// Settings → Sign-ins → Saved passwords: SSO usernames/passwords filled into sign-in pages (server/vault.js).
+// No route ever returns a password. Wrong passphrases are slowed down.
+browser.setAutofill((url) => vault().lookup(url));
+vault().onChange(() => {
+  emitUi({ t: 'saved-logins' });
+  browser.refillSignins();
+});
+const unlockFails = { n: 0, until: 0 };
+app.get('/api/saved-logins', (req, res) => res.json(vault().status()));
+app.post(
+  '/api/saved-logins/:action',
+  wrap(async (req, res) => {
+    const b = req.body || {};
+    const v = vault();
+    const act = req.params.action;
+    if (act === 'unlock' || act === 'passphrase') {
+      if (Date.now() < unlockFails.until) throw new Error(`Too many wrong passphrases. Try again in ${Math.ceil((unlockFails.until - Date.now()) / 1000)} s.`);
+      try {
+        res.json(act === 'unlock' ? v.unlock(b.passphrase) : v.changePassphrase(b.passphrase, b.newPassphrase));
+        unlockFails.n = 0;
+      } catch (e) {
+        if (/Wrong passphrase/.test(e.message) && ++unlockFails.n >= 5) unlockFails.until = Date.now() + 30_000 * 2 ** Math.min(unlockFails.n - 5, 6);
+        throw e;
+      }
+      return;
+    }
+    if (act === 'setup') return res.json(v.setup(b.passphrase, { remember: !!b.remember }));
+    if (act === 'lock') return res.json(v.lock());
+    if (act === 'remember') return res.json(v.remember(!!b.remember));
+    if (act === 'save') return res.json(v.save({ id: b.id ? String(b.id) : undefined, origin: b.origin, label: b.label, username: b.username, password: b.password }));
+    if (act === 'remove') return res.json(v.remove(String(b.id || '')));
+    if (act === 'reset') {
+      if (b.confirm !== 'forget') throw new Error('Confirm with "forget"');
+      return res.json(v.reset());
+    }
+    throw new Error('Unknown action');
+  })
+);
+
 // After a sign-in anywhere, running chats (and other folders' helpers) pick the server up again.
 onSignedIn((name, from) => {
   tokenKeeper.signedIn(name);

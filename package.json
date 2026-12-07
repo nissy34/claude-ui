@@ -44,7 +44,8 @@
     "test:branch-picker": "node scripts/test-branch-picker.mjs",
     "test:mcp-reload": "node scripts/test-mcp-reload.mjs",
     "test:folder-picker": "node scripts/test-folder-picker.mjs",
-    "test:mermaid": "node scripts/test-mermaid.mjs"
+    "test:mermaid": "node scripts/test-mermaid.mjs",
+    "test:saved-logins": "node scripts/test-saved-logins.mjs"
   },
   "engines": {
     "node": ">=20.6"
