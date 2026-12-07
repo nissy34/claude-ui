@@ -20,9 +20,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { config } from './config.js';
 import { gatewayMode, failoverEngaged, oauthTokenMode } from './gateway.js';
-import { changedFiles, createWorktree, isGitRepo, removeWorktree, worktreeMerged } from './git.js';
-import { ownsPr, prStatus } from './pr-status.js';
+import { changedFiles, createWorktree, gitTop, isGitRepo, removeWorktree, worktreeMerged } from './git.js';
+import { carriedShellDir, ownsPr, prStatus } from './pr-status.js';
 import { prOpts } from './pr-cache.js';
+import { worktreesOf } from './workspace.js';
+import { HOOK_MATCHER, classifyPath, inside, realPath, touchedPaths } from './thread-worktrees.js';
 import { rawUrl } from './artifacts.js';
 import { cleanEnv, runSetup, sandboxSupport, setupSummary, SETUP_MAX, cleanNetwork, cleanDomain, domainAllowed, networkSettings } from './project-env.js';
 export { NETWORK_ACCESS, cleanDomain, domainAllowed, networkSettings } from './project-env.js';
@@ -34,6 +36,10 @@ import { NOTE_KINDS, NOTE_MAX_CHARS, NOTES_PER_HOUR, MEMORY_FILE_FOR, cleanFiles
 
 const ROOT = path.join(config.dataDir, 'cprojects');
 fs.mkdirSync(ROOT, { recursive: true });
+
+// The edit hook may make a worktree (a fetch, up to 30 s) and wait for the setup script: generous,
+// since a timed-out PreToolUse hook doesn't block the edit.
+const EDIT_HOOK_TIMEOUT_S = 150;
 
 export const STATUS_ORDER = ['waiting', 'review', 'working', 'queued', 'landing', 'snoozed', 'idle', 'resolved'];
 export const STATUS_LABEL = { resolved: 'Resolved', snoozed: 'Snoozed', waiting: 'Waiting on you', working: 'Working', queued: 'Queued', landing: 'Landing', review: 'Ready for review', idle: 'Idle' };
@@ -74,7 +80,7 @@ export const DEFAULT_SETTINGS = {
   name: 'Untitled project',
   goal: '',
   instructions: '',
-  folders: [], // [{ path }] the first is where threads work (a worktree per thread when it is a git repo)
+  folders: [], // [{ path }] the first is a thread's working folder (a worktree per thread when it is a git repo); other git folders get one the first time a thread edits them
   env: {}, // variables for every thread's processes
   setupScript: '', // runs in each new thread's folder before Claude starts there
   // What threads can reach on the network. full: anything, no prompts. limited: only allowedDomains
@@ -290,7 +296,14 @@ export function reduce(st, ev) {
       }
       break;
     case 'worktree.created':
-      if (t) t.branch = ev.body.branch;
+      if (!t) break;
+      // The working folder's worktree names the thread's branch; another repo's (body.extra) uses the
+      // same name, and is listed in t.repos so the UI can show every repo the thread changes.
+      if (!ev.body.extra || !t.branch) t.branch = ev.body.branch;
+      if (ev.body.extra) t.repos = [...(t.repos || []).filter((r) => r.path !== ev.body.path), { name: ev.body.repo, branch: ev.body.branch, path: ev.body.path }];
+      break;
+    case 'worktree.removed':
+      if (t?.repos) t.repos = t.repos.filter((r) => r.path !== ev.body.path);
       break;
     case 'thread.reopened':
       if (t) t.resolved = false;
@@ -453,11 +466,16 @@ export function reduce(st, ev) {
   return st;
 }
 
-/** Status precedence: anything that needs you wins over anything merely busy. */
+/**
+ * Status precedence: anything that blocks the thread on you wins over anything merely busy. An open
+ * decision card alone does not block a turn in progress (the thread keeps working on its recommended
+ * option), so a busy thread with only an open card shows Working; threadNeedsYou() still flags the card.
+ */
 export function threadStatus(st, t, live = {}) {
   if (!t) return 'idle';
   if (t.resolved) return 'resolved';
-  const waiting = Object.values(st.decisions).some((d) => d.thread === t.id && !d.answer) || live.pending > 0 || !!t.error;
+  const blocked = live.pending > 0 || !!t.error;
+  const waiting = blocked || (openCard(st, t) && !live.busy);
   if (t.snoozedUntil && t.snoozedUntil > (live.now || Date.now()) && !waiting) return 'snoozed';
   if (waiting) return 'waiting';
   if (live.busy) return 'working';
@@ -467,6 +485,14 @@ export function threadStatus(st, t, live = {}) {
   if (open.length && open.every((x) => x.state === 'OPEN' && (x.review === 'APPROVED' || x.autoMerge))) return 'landing';
   if (open.length) return 'review';
   return 'idle';
+}
+
+const openCard = (st, t) => Object.values(st.decisions).some((d) => d.thread === t.id && !d.answer);
+
+/** Something in this thread waits for you: an open decision card, a permission prompt or an error. Shown as a badge even while it works. */
+export function threadNeedsYou(st, t, live = {}) {
+  if (!t || t.resolved) return false;
+  return openCard(st, t) || live.pending > 0 || !!t.error;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -533,6 +559,21 @@ export function prChanges(before, now) {
   if (!lines.length) return { summary: '', quiet: true, wake: false, allMerged: false };
   if (now.filter(isOpenPr).length && merged) lines.push(`Still open: ${now.filter(isOpenPr).map(name).join(', ')}.`);
   return { summary: lines.join(' '), quiet: false, wake, allMerged: merged && !now.some(isOpenPr) };
+}
+
+/**
+ * artifact.published events as the page shows them: one card per published file (the newest, when
+ * a file was published again), each with its signed URL. unseen: paths not yet shown to the user.
+ */
+export function publishedCards(events, unseen = null) {
+  const key = (e) => e.body.session + '\0' + e.body.path;
+  const last = new Map();
+  events.forEach((e, i) => e.type === 'artifact.published' && last.set(key(e), i));
+  return events.flatMap((e, i) => {
+    if (e.type !== 'artifact.published') return [e];
+    if (last.get(key(e)) !== i) return [];
+    return [{ ...e, body: { ...e.body, url: rawUrl(e.body.session, e.body.path), ...(unseen?.has(e.body.path) ? { unseen: true } : {}) } }];
+  });
 }
 
 export class Project {
@@ -680,6 +721,11 @@ export class Project {
       case 'decision.answered': {
         const d = this.state.decisions[ev.body.id];
         if (!d) return [];
+        if (ev.from?.kind === 'coordinator') {
+          // Closed from the project chat: the coordinator knows already, and when it also handed the user's
+          // words to the thread this turn (message_thread), that message is the thread's wake. Skip the duplicate.
+          return d.thread && !ev.body.relayed ? [{ s: d.thread }] : [];
+        }
         const asker = d.thread || c;
         return asker ? [{ s: asker, user: ev.trust === 'principal' }] : [];
       }
@@ -730,13 +776,33 @@ export class Project {
     }
   }
 
+  // publish_artifact from this project's coordinator or one of its threads: a card in the thread's
+  // feed (and the project chat), so the page can open it. No one is woken.
+  // Returns 'thread' or 'chat' (the coordinator, or a session that is not one of the threads).
+  artifactPublished(s, out) {
+    const isThread = !!this.state.threads[s.meta.id];
+    const entry = (s.meta.published || []).find((x) => x.path === out.path);
+    // The project chat only shows a card (nothing opens by itself there), so nothing is pending.
+    if (!isThread && entry) entry.seen = true;
+    this.append({
+      type: 'artifact.published',
+      from: isThread ? { kind: 'thread', id: s.meta.id } : { kind: 'coordinator' },
+      ...(isThread ? { thread: s.meta.id } : {}),
+      // No URL here: it is signed with the server's secret, so it is made when the feed is served.
+      body: { session: s.meta.id, path: out.path, name: out.name, title: out.title, ...(entry?.description ? { description: entry.description } : {}) },
+    });
+    return isThread ? 'thread' : 'chat';
+  }
+
   afterEvent(ev) {
-    if (ev.type === 'decision.answered' && ev.trust === 'principal') this.decisionNote(ev);
+    if (ev.type === 'decision.answered' && (ev.trust === 'principal' || (ev.from?.kind === 'coordinator' && ev.cites?.length))) this.decisionNote(ev);
     if (ev.type === 'user.message' && ev.thread && ev.trust === 'principal' && (ev.body.where === 'thread' || ev.body.where === 'steer')) this.correctionNote(ev);
     if (ev.type === 'thread.resolved') this.dependencyLanded(ev.thread);
     if (ev.type === 'files.changed') this.overlapCheck(ev.thread);
     if (ev.type === 'memory.changed') this.memoryNotice(ev);
-    if (ev.type === 'thread.resolved') setTimeout(() => this.engine.cleanupWorktree(this, ev.thread).catch((e) => console.warn('worktree cleanup:', e.message)), 2000).unref?.();
+    // A resolved thread gives back its worktrees, also when its last PR merges or closes after it was resolved.
+    const prsLanded = ev.type === 'pr.updated' && this.state.threads[ev.thread]?.resolved && (ev.body?.prs || []).length > 0 && ev.body.prs.every((x) => x.state === 'MERGED' || x.state === 'CLOSED');
+    if (ev.type === 'thread.resolved' || prsLanded) setTimeout(() => this.engine.cleanupWorktree(this, ev.thread).catch((e) => console.warn('worktree cleanup:', e.message)), 2000).unref?.();
     // Follow-ups: the coordinator asked to hear when these threads change state.
     if (['turn.started', 'turn.ended', 'thread.post', 'thread.resolved', 'decision.requested', 'session.error'].includes(ev.type)) this.checkFollowUps();
   }
@@ -770,10 +836,26 @@ export class Project {
     return this.liveOf(sid).busy;
   }
 
-  /** Same repository: the folder the two threads' worktrees came from. */
-  repoOf(sid) {
+  /**
+   * The repositories a thread works in: the folders its worktrees came from. A home-folder thread
+   * has only the ones it got by editing (none yet: null, which matches any repo).
+   */
+  reposOf(sid) {
     const s = this.session(sid);
-    return s?.meta.worktree?.repo || s?.meta.project || s?.meta.cwd || null;
+    if (!s) return null;
+    if (s.meta.home) {
+      const list = this.engine.liveWorktrees(s).map((w) => w.repo).filter(Boolean);
+      return list.length ? list : null;
+    }
+    const r = s.meta.worktree?.repo || s.meta.project || s.meta.cwd || null;
+    return r ? [r, ...this.engine.liveWorktrees(s).map((w) => w.repo).filter((x) => x && x !== r)] : null;
+  }
+
+  /** Whether two threads may touch the same repository (unknown counts as yes). */
+  sameRepo(a, b) {
+    const ra = this.reposOf(a);
+    const rb = this.reposOf(b);
+    return !ra || !rb || ra.some((x) => rb.includes(x));
   }
 
   /**
@@ -786,14 +868,15 @@ export class Project {
     const others = this.openThreads().filter((t) => t.id !== fromSid);
     if (note.kind === 'warning') return [...others.map((t) => t.id), ...(this.state.coordinator ? [this.state.coordinator] : [])];
     if (!note.files.length && !note.repo) return [];
-    const repo = fromSid ? this.repoOf(fromSid) : null;
     const named = note.repo ? String(note.repo).toLowerCase() : null;
     return others
       .filter((t) => this.isRunning(t.id))
       .filter((t) => {
-        const r = this.repoOf(t.id);
-        if (named) return !!r && (r.toLowerCase() === named || path.basename(r).toLowerCase() === path.basename(named));
-        return !repo || !r || r === repo;
+        if (named) {
+          const rs = this.reposOf(t.id);
+          return !!rs && rs.some((r) => r.toLowerCase() === named || path.basename(r).toLowerCase() === path.basename(named));
+        }
+        return !fromSid || this.sameRepo(fromSid, t.id);
       })
       .filter((t) => noteMatchesThread(note, t))
       .map((t) => t.id);
@@ -868,11 +951,13 @@ export class Project {
     if (!d) return;
     const text = clipText(`"${d.question}" → "${ev.body.label}"${ev.body.note ? `, with the note: "${ev.body.note}"` : ''}`, 600);
     const asker = d.thread || this.state.coordinator;
-    const pushTo = this.openThreads().map((t) => t.id).filter((x) => x !== asker);
+    // Closed from the chat and already passed on with message_thread: the asker gets no wake, so the note tells it the card is closed.
+    const pushTo = this.openThreads().map((t) => t.id).filter((x) => x !== asker || ev.body.relayed);
     const id = newId('note');
     // The coordinator already hears its own card's answer; a thread's card reaches it batched.
-    this.append({ type: 'note.shared', from: { kind: 'user' }, trust: 'principal', thread: d.thread || undefined, body: { id, kind: 'decision', text, files: [], durable: true, forCoordinator: !!d.thread, pushTo, decision: d.id } });
-    this.noteToMemory({ id, kind: 'decision', text, where: d.thread ? `card from thread "${this.state.threads[d.thread]?.title}"` : 'card from the coordinator' });
+    this.append({ type: 'note.shared', from: { kind: 'user' }, trust: 'principal', thread: d.thread || undefined, body: { id, kind: 'decision', text, files: [], durable: true, forCoordinator: !!d.thread && ev.from?.kind !== 'coordinator', pushTo, decision: d.id } });
+    const inChat = ev.from?.kind === 'coordinator' ? ', said in the project chat' : '';
+    this.noteToMemory({ id, kind: 'decision', text, where: `${d.thread ? `card from thread "${this.state.threads[d.thread]?.title}"` : 'card from the coordinator'}${inChat}` });
   }
 
   /** You typed to a thread: kept as a decision note (searchable); the coordinator sees it at its next wake. */
@@ -931,7 +1016,7 @@ export class Project {
     const mine = new Set(a.changedFiles);
     for (const b of this.openThreads()) {
       if (b.id === tid || !b.changedFiles?.length) continue;
-      if (this.repoOf(b.id) !== this.repoOf(tid)) continue;
+      if (!this.sameRepo(b.id, tid)) continue;
       const both = b.changedFiles.filter((f) => mine.has(f));
       if (!both.length) continue;
       const key = `overlap:${[tid, b.id].sort().join('+')}:${both.join(',')}`;
@@ -967,9 +1052,15 @@ export class Project {
   async refreshFiles(sid) {
     const s = this.session(sid);
     const t = this.state.threads[sid];
-    if (!s?.meta.worktree || s.meta.worktreeRemoved || !t) return;
-    const files = await changedFiles(s.meta.worktree).catch(() => null);
+    if (!s || !t) return;
+    const main = s.meta.worktree && !s.meta.worktreeRemoved ? s.meta.worktree : null;
+    const extras = this.engine.liveWorktrees(s).filter((w) => w !== main);
+    if (!main && !extras.length) return;
+    const files = main ? await changedFiles(main).catch(() => null) : [];
     if (!files) return;
+    // Files in its other repos' worktrees, as <repo>/<path> (plain paths in a project with one repo).
+    const prefix = main || (await this.engine.folderTops(this)).filter((f) => f.top).length > 1;
+    for (const w of extras) for (const f of await changedFiles(w).catch(() => [])) files.push(prefix ? `${path.basename(w.repo || w.path)}/${f}` : f);
     if (JSON.stringify(files) === JSON.stringify(t.changedFiles || [])) return;
     this.append({ type: 'files.changed', thread: sid, body: { files } });
   }
@@ -1009,7 +1100,7 @@ export class Project {
       .map((t) => {
         const st = this.statusOf(t.id);
         const step = st === 'resolved' ? null : t.checklist?.steps?.find((x) => x.status === 'in_progress')?.step;
-        const waits = [...(t.dependsOn || []).filter((d) => !this.state.threads[d]?.resolved).map((d) => `thread "${this.state.threads[d]?.title || d}"`), ...(st === 'waiting' ? ['the user'] : [])];
+        const waits = [...(t.dependsOn || []).filter((d) => !this.state.threads[d]?.resolved).map((d) => `thread "${this.state.threads[d]?.title || d}"`), ...(this.needsYou(t.id) ? ['the user'] : [])];
         return {
           id: t.id,
           text: `- ${t.id} "${t.title}" · ${STATUS_LABEL[st]}${step ? ` · now: ${clipText(step, 100)}` : ''}${t.checklist?.steps?.length ? ` (${t.checklist.steps.filter((x) => x.status === 'completed').length}/${t.checklist.steps.length})` : ''}\n  brief: ${clipText(String(t.brief || '').replace(/\s+/g, ' '), 140)}${t.lastPost ? `\n  last post (${t.lastPost.kind}): ${clipText(t.lastPost.text.replace(/\s+/g, ' '), 200)}` : ''}${t.changedFiles?.length ? `\n  changed: ${t.changedFiles.slice(0, 8).join(', ')}${t.changedFiles.length > 8 ? ` +${t.changedFiles.length - 8}` : ''}` : ''}${waits.length ? `\n  waits on: ${waits.join(', ')}` : ''}${threadPrs(t).map((x) => `\n  PR: ${x.url} (${String(x.state || '').toLowerCase()})`).join('')}`,
@@ -1057,6 +1148,10 @@ export class Project {
 
   statusOf(sid) {
     return threadStatus(this.state, this.state.threads[sid], this.liveOf(sid));
+  }
+
+  needsYou(sid) {
+    return threadNeedsYou(this.state, this.state.threads[sid], this.liveOf(sid));
   }
 
   runningThreadTurns() {
@@ -1464,7 +1559,7 @@ export class Project {
         // Cards the user answered in this thread since its last post, so the coordinator knows the choice.
         const prev = [...this.events].reverse().find((x) => x.thread === e.thread && x.type === 'thread.post' && x.id < e.id);
         const answered = Object.values(this.state.decisions).filter((d) => d.thread === e.thread && d.answer && !d.answer.withdrawn && (!prev || d.answer.ts > prev.ts));
-        const dec = answered.map((d) => `\nThe user answered this thread's card "${d.question}": "${d.answer.label}"${d.answer.note ? ` (note: ${d.answer.note})` : ''}${d.answer.by?.kind === 'user' ? '' : ' (via Claude Desktop)'}.`).join('');
+        const dec = answered.map((d) => `\nThe user answered this thread's card "${d.question}": "${d.answer.label}"${d.answer.note ? ` (note: ${d.answer.note})` : ''}${d.answer.by?.kind === 'user' ? '' : d.answer.by?.kind === 'coordinator' ? ' (said in the project chat)' : ' (via Claude Desktop)'}.`).join('');
         const open = Object.values(this.state.decisions).filter((d) => d.thread === e.thread && !d.answer);
         const asked = open.map((d) => `\nThis thread already asked the user with decision card ${d.id}: "${d.question}". The card is shown in the project chat and the answer goes to the thread. Don't ask it again.`).join('');
         const saw = b.userSaw ? '\nThe user was typing to this thread directly while it worked and has read this there: relay only what answers something they asked in the project chat, and do not repeat the rest.' : '';
@@ -1472,7 +1567,8 @@ export class Project {
       }
       case 'decision.answered': {
         const d = this.state.decisions[b.id];
-        return `Your decision card "${d?.question}" was answered: option ${b.choice + 1}, "${b.label}"${b.note ? `. Note: ${b.note}` : ''}.${e.trust === 'principal' ? '' : ' (Answered through Claude Desktop on behalf of the user.)'}`;
+        const via = e.trust === 'principal' ? '' : e.from?.kind === 'coordinator' ? " The user said this in the project chat (their words are cited below) and the coordinator closed the card for them; nobody else will pass it on." : ' (Answered through Claude Desktop on behalf of the user.)';
+        return `Your decision card "${d?.question}" was answered: option ${b.choice + 1}, "${b.label}"${b.note ? `. Note: ${b.note}` : ''}.${via}`;
       }
       case 'reminder.due':
         return `Your reminder is due${b.note ? `: ${b.note}` : ''}. Check on what you were waiting for.`;
@@ -1721,6 +1817,8 @@ export class Project {
       title: t.title,
       status,
       statusLabel: STATUS_LABEL[status],
+      // Waits on you (open card, permission prompt, error), also while it keeps working: the badge counts these.
+      needsYou: this.needsYou(t.id),
       createdAt: t.createdAt,
       lastActivity: Math.max(t.lastActivity || 0, s?.meta.lastActivity || 0),
       checklist: t.checklist,
@@ -1728,6 +1826,8 @@ export class Project {
       lastPost: t.lastPost,
       branch: t.branch,
       cwd: t.cwd,
+      // Every repo it changes, when more than its working folder's: [{ name, branch }].
+      repos: this.engine.threadRepos(t, s),
       pr: t.pr,
       prs: threadPrs(t),
       cost: t.cost,
@@ -1765,6 +1865,7 @@ export class Project {
     const threads = Object.values(this.state.threads).map((t) => this.threadSummary(t));
     const counts = {};
     for (const t of threads) counts[t.status] = (counts[t.status] || 0) + 1;
+    const needsYou = threads.filter((t) => t.needsYou).length;
     const openDecisions = Object.values(this.state.decisions).filter((d) => !d.answer).length;
     const coord = this.session(this.state.coordinator);
     return {
@@ -1775,7 +1876,7 @@ export class Project {
       lastActivity: this.events[this.events.length - 1]?.ts || this.settings.createdAt,
       counts,
       threadCount: threads.length,
-      attention: (counts.waiting || 0) + (counts.review || 0) + (coordinatorDecisions(this.state) ? 1 : 0) + (this.state.paused ? 1 : 0),
+      attention: needsYou + (counts.review || 0) + (coordinatorDecisions(this.state) ? 1 : 0) + (this.state.paused ? 1 : 0),
       openDecisions,
       coordinatorBusy: !!coord && coord.turns > 0,
       paused: this.state.paused,
@@ -1791,9 +1892,9 @@ export class Project {
   }
 
   detail({ limit = 300 } = {}) {
-    const chatTypes = new Set(['user.message', 'chat.post', 'thread.started', 'decision.requested', 'decision.answered', 'decision.withdrawn', 'thread.resolved', 'project.paused', 'project.resumed', 'limit.hit', 'limit.reset', 'policy.changed', 'notice', 'coordinator.rotated', 'thread.post', 'pr.updated', 'thread.suggested', 'suggestion.answered', 'turn.failed', 'memory.changed']);
+    const chatTypes = new Set(['user.message', 'chat.post', 'thread.started', 'decision.requested', 'decision.answered', 'decision.withdrawn', 'thread.resolved', 'project.paused', 'project.resumed', 'limit.hit', 'limit.reset', 'policy.changed', 'notice', 'coordinator.rotated', 'thread.post', 'pr.updated', 'thread.suggested', 'suggestion.answered', 'turn.failed', 'memory.changed', 'artifact.published']);
     // The coordinator's own memory writes show in the chat; a thread's show in that thread.
-    const feed = collapseMemoryEvents(this.events.filter((e) => chatTypes.has(e.type) && (e.type !== 'user.message' || e.body.where === 'chat') && (e.type !== 'thread.post' || e.body.kind !== 'progress') && (e.type !== 'memory.changed' || e.from?.kind === 'coordinator')).slice(-limit));
+    const feed = publishedCards(collapseMemoryEvents(this.events.filter((e) => chatTypes.has(e.type) && (e.type !== 'user.message' || e.body.where === 'chat') && (e.type !== 'thread.post' || e.body.kind !== 'progress') && (e.type !== 'memory.changed' || e.from?.kind === 'coordinator')).slice(-limit)));
     const coord = this.session(this.state.coordinator);
     return {
       ...this.summary(),
@@ -1854,7 +1955,7 @@ export class Project {
       .map((t) => {
         const st = this.statusOf(t.id);
         const steps = t.checklist?.steps || [];
-        const waits = [...(t.dependsOn || []).filter((d) => !this.state.threads[d]?.resolved).map((d) => this.state.threads[d]?.title || d), ...(st === 'waiting' ? ['you'] : [])];
+        const waits = [...(t.dependsOn || []).filter((d) => !this.state.threads[d]?.resolved).map((d) => this.state.threads[d]?.title || d), ...(this.needsYou(t.id) ? ['you'] : [])];
         return {
           id: t.id,
           title: t.title,
@@ -1905,15 +2006,36 @@ export class Project {
     return out;
   }
 
+  /** The other folders a thread gets its own worktree in on first edit: git repos, with the edit hook installed. */
+  /** Whether threads get the edit hook (it makes their worktrees): needs the engine's internal URL and project hooks on. */
+  editHookOn() {
+    return !!config.internalUrl && process.env.CW_PROJECT_HOOKS !== '0';
+  }
+
+  sharedRepos(home = false) {
+    if (!this.settings.policy.worktrees || !this.editHookOn()) return [];
+    const tops = this.topsCache?.list;
+    return this.settings.folders
+      .slice(home ? 0 : 1)
+      .map((f) => f.path)
+      .filter((d) => d && fs.existsSync(d) && (tops?.find((x) => x.path === d) ? !!tops.find((x) => x.path === d).top : fs.existsSync(path.join(d, '.git'))));
+  }
+
   /** The prompt, tools and folders a project session launches with (ChatSession.ensureProcess). */
   launchConfig(s) {
     const m = s.meta;
     const isCoord = m.id === this.state.coordinator;
     const t = this.state.threads[m.id];
-    const role = isCoord ? coordinatorPrompt(this.settings) : threadPrompt({ ...this.settings, viewDataUrl: this.viewDataUrl() }, { title: t?.title || m.name, branch: t?.branch || m.worktree?.branch, libraryDir: path.join(this.libraryDir, slug(t?.title || m.name)) });
+    const role = isCoord ? coordinatorPrompt(this.settings) : threadPrompt({ ...this.settings, viewDataUrl: this.viewDataUrl() }, { title: t?.title || m.name, branch: t?.branch || m.worktree?.branch, cwd: m.worktree && !m.worktreeRemoved ? m.cwd : null, home: !!m.home, side: !!t?.sideOf, homeDir: m.home ? m.cwd : null, sharedRepos: this.sharedRepos(!!m.home), plainFolders: this.settings.folders.map((f) => f.path).filter((d) => d && fs.existsSync(d) && !this.sharedRepos(true).includes(d)), worktrees: this.engine.liveWorktrees(s).filter((w) => w.path !== m.cwd).map((w) => ({ repo: path.basename(w.repo || w.path), path: w.path })), libraryDir: path.join(this.libraryDir, slug(t?.title || m.name)) });
     const prompt = [role, setupBlock(this.settings, m, isCoord), instructionsBlock(this.settings), memoryBlock(this.memory.index())].filter(Boolean).join('\n\n');
     const addDirs = [this.libraryDir];
-    for (const f of this.settings.folders.slice(isCoord ? 0 : 1)) if (f.path && f.path !== m.cwd && fs.existsSync(f.path)) addDirs.push(f.path);
+    for (const f of this.settings.folders.slice(isCoord || m.home ? 0 : 1)) if (f.path && f.path !== m.cwd && fs.existsSync(f.path)) addDirs.push(f.path);
+    // Worktrees it got in other repos (inside those folders, but named so they're working folders on their own too).
+    if (!isCoord) {
+      // A side question also sees its parent thread's worktrees.
+      const parent = t?.sideOf ? this.session(t.sideOf) : null;
+      for (const w of [...this.engine.liveWorktrees(s), ...(parent ? this.engine.liveWorktrees(parent) : [])]) if (w.path !== m.cwd && !addDirs.includes(w.path)) addDirs.push(w.path);
+    }
     const cfg = { prompt, addDirs, role: isCoord ? 'coordinator' : 'thread' };
     if (isCoord) {
       // The coordinator directs work and does none itself: no built-in tools at all (no files,
@@ -1938,6 +2060,18 @@ export class Project {
       if (config.internalUrl && process.env.CW_PROJECT_HOOKS !== '0') {
         settings.hooks = {
           ...(net.hooks || {}),
+          // Edits in the project's other repos: the first one gets the thread its own worktree there.
+          ...(this.settings.policy.worktrees
+            ? {
+                PreToolUse: [
+                  ...(net.hooks?.PreToolUse || []),
+                  {
+                    matcher: HOOK_MATCHER,
+                    hooks: [{ type: 'http', url: `${config.internalUrl}/internal/cproject/edit`, headers: { 'x-cw-token': '$CW_INTERNAL_TOKEN', 'x-cw-session': '$CW_SESSION_ID' }, allowedEnvVars: ['CW_INTERNAL_TOKEN', 'CW_SESSION_ID'], timeout: EDIT_HOOK_TIMEOUT_S }],
+                  },
+                ],
+              }
+            : {}),
           PostToolUse: [
             {
               matcher: '*',
@@ -1984,7 +2118,8 @@ export class ProjectEngine {
     setProjectEnvProvider((meta) => {
       const p = this.projects.get(meta.cproject);
       if (!p?.state.threads[meta.id]) return null;
-      return { ...p.settings.env };
+      // A home-folder thread's repos are all added folders: load their CLAUDE.md too, as if it worked in them.
+      return { ...(meta.home ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } : {}), ...p.settings.env };
     });
     this.listeners = new Set();
     for (const name of fs.readdirSync(ROOT)) {
@@ -2007,7 +2142,9 @@ export class ProjectEngine {
       return true;
     };
     // A thread's other folders (it can edit them too): their repos' PRs count as the thread's.
-    store.projectDirs = (s) => (this.projectOf(s)?.settings.folders || []).map((f) => f.path).filter((d) => d && d !== s.meta.cwd && fs.existsSync(d));
+    store.projectDirs = (s) => [...this.liveWorktrees(s).map((w) => w.path), ...(this.projectOf(s)?.settings.folders || []).map((f) => f.path)].filter((d) => d && d !== s.meta.cwd && fs.existsSync(d));
+    // The branch PRs of a thread's worktrees in other repos (its working folder's branch is looked up anyway).
+    store.projectRefs = (s) => (this.projectOf(s)?.state.threads[s.id] ? this.liveWorktrees(s).filter((w) => w.path !== s.meta.cwd).map((w) => `branch:${w.branch} @dir:${w.path}`) : []);
     store.onAlwaysAllow = (s, perm) => this.alwaysAllowHost(s, perm);
     // Recover after a restart: confirm or re-queue wakes that were in flight, flag turns cut off.
     // (After the session runner's processes are picked up, so turns still running count as running.)
@@ -2144,14 +2281,14 @@ export class ProjectEngine {
     return p.append({ type: 'user.message', thread: sid, from: { kind: from }, trust: from === 'user' ? 'principal' : 'relay', body: { where: 'steer', text: clipText(text, 20_000) } });
   }
 
-  answerDecision(p, id, { choice, note }, { by = 'user' } = {}) {
+  answerDecision(p, id, { choice, note }, { by = 'user', cites, relayed = false } = {}) {
     const d = p.state.decisions[id];
     if (!d) throw new Error('No such decision');
     if (d.answer) throw new Error(d.answer.withdrawn ? 'That decision was withdrawn' : 'That decision was already answered');
     if (by !== 'user' && d.irreversible) throw new Error('This decision is about a step that cannot be undone, so only the user can answer it in the web UI.');
     const i = Number(choice);
     if (!Number.isInteger(i) || i < 0 || i >= d.options.length) throw new Error(`choice must be 0 to ${d.options.length - 1}`);
-    return p.append({ type: 'decision.answered', from: { kind: by }, trust: by === 'user' ? 'principal' : 'relay', thread: d.thread || undefined, body: { id, choice: i, label: d.options[i].label, note: clipText(String(note || ''), 2000) } });
+    return p.append({ type: 'decision.answered', from: { kind: by }, trust: by === 'user' ? 'principal' : 'relay', thread: d.thread || undefined, ...(cites?.length ? { cites } : {}), body: { id, choice: i, label: d.options[i].label, note: clipText(String(note || ''), 2000), ...(relayed ? { relayed: true } : {}) } });
   }
 
   resolveThread(p, sid, { by = 'user', resolved = true, inThread = false } = {}) {
@@ -2222,11 +2359,19 @@ export class ProjectEngine {
     const folder = p.settings.folders[0]?.path;
     let cwd = folder && fs.existsSync(folder) ? folder : null;
     let wt = null;
+    let home = false;
+    let branch = null;
     const parent = sideOf ? this.store.get(sideOf) : null;
     if (parent && fs.existsSync(parent.meta.cwd)) cwd = parent.meta.cwd; // a side question looks at the parent's own worktree
-    else if (cwd && p.settings.policy.worktrees && (await isGitRepo(cwd))) {
-      wt = await createWorktree(cwd, title, { fresh: true });
-      cwd = wt.path;
+    else if (p.settings.policy.worktrees && p.editHookOn() && (await this.folderTops(p)).some((f) => f.top)) {
+      // Every repo is equal: the thread starts in an empty home folder of its own, reads the project's
+      // folders as they are, and gets a worktree in a repo the first time it edits it (editHook), all
+      // on this one branch name.
+      const id = `${slug(title).slice(0, 30).replace(/-+$/, '') || 'thread'}-${Date.now().toString(36)}`;
+      branch = `claude/${id}`;
+      cwd = path.join(p.file('homes'), id);
+      fs.mkdirSync(cwd, { recursive: true });
+      home = true;
     }
     if (!cwd) {
       cwd = path.join(p.libraryDir, slug(title));
@@ -2244,10 +2389,12 @@ export class ProjectEngine {
     });
     Object.assign(s.meta, { cproject: p.id, role: 'thread', customName: true, project: folder || cwd, hidden: true });
     if (wt) s.meta.worktree = wt;
+    if (home || (parent && parent.meta.home)) s.meta.home = true; // a side question reads like its home-folder parent
     if (src) src.forkInto(s);
     this.store.save();
-    // A side question shares its parent's folder, which was set up already.
-    if (!sideOf) this.runSetup(p, s);
+    // A side question shares its parent's folder, which was set up already. A home folder has no
+    // repo: the setup script runs in each worktree as it is made instead.
+    if (!sideOf && !home) this.runSetup(p, s);
     const valid = (Array.isArray(cites) ? cites : [cites]).filter((id) => p.byId.get(id)?.type === 'user.message');
     const deps = (Array.isArray(dependsOn) ? dependsOn : []).filter((id) => p.state.threads[id]);
     const by = startedBy === 'user' ? { kind: 'user' } : startedBy === 'desktop' ? { kind: 'desktop' } : { kind: 'coordinator' };
@@ -2257,7 +2404,7 @@ export class ProjectEngine {
       from: by,
       trust: by.kind === 'user' ? 'principal' : 'relay',
       cites: valid,
-      body: { title, brief: brief || `Continue the work from the forked thread "${src?.meta.name}".`, branch: wt?.branch || null, cwd, model: s.meta.model, effort: s.meta.effort, dependsOn: deps, forkedFrom: forkFrom || null, sideOf: sideOf || null, ...(command ? { command } : {}) },
+      body: { title, brief: brief || `Continue the work from the forked thread "${src?.meta.name}".`, branch: wt?.branch || branch || (sideOf ? p.state.threads[sideOf]?.branch : null) || null, cwd, model: s.meta.model, effort: s.meta.effort, dependsOn: deps, forkedFrom: forkFrom || null, sideOf: sideOf || null, ...(command ? { command } : {}) },
       ...(src && !brief ? { to: [] } : {}),
     });
     return s;
@@ -2373,21 +2520,204 @@ export class ProjectEngine {
     }
   }
 
-  /** A resolved thread whose branch is merged gives back its worktree (only when clean). */
+  /**
+   * A resolved thread whose work is merged gives back its worktrees (only clean ones): the working
+   * folder's and those it got in other repos. Each goes when all the thread's PRs are merged or
+   * closed, or when that worktree has no commits that aren't in its repo's checked-out branch.
+   */
   async cleanupWorktree(p, sid) {
     const t = p.state.threads[sid];
     const s = this.store.get(sid);
-    if (!t?.resolved || !s?.meta.worktree || s.meta.worktreeRemoved || s.isBusy()) return;
-    if (!(threadPrs(t).length && threadPrs(t).every((x) => x.state === 'MERGED' || x.state === 'CLOSED')) && !(await worktreeMerged(s.meta.worktree))) return;
+    if (!t?.resolved || !s || s.isBusy()) return;
+    const main = s.meta.worktree && !s.meta.worktreeRemoved ? s.meta.worktree : null;
+    const extras = (s.meta.worktrees || []).filter((w) => w.path !== s.meta.worktree?.path);
+    if (!main && !extras.length) return this.removeHome(p, s);
+    const prsDone = threadPrs(t).length > 0 && threadPrs(t).every((x) => x.state === 'MERGED' || x.state === 'CLOSED');
+    const ready = async (wt) => prsDone || (await worktreeMerged(wt));
+    const goMain = main && (await ready(main));
+    const goExtras = [];
+    for (const wt of extras) if (!fs.existsSync(wt.path) || (await ready(wt))) goExtras.push(wt);
+    if (!goMain && !goExtras.length) return;
     await s.stopAndWait?.();
-    const r = await removeWorktree(s.meta.worktree).catch((e) => ({ removed: false, kept: e.message }));
-    if (r.removed) {
-      s.meta.worktreeRemoved = true;
-      // Never the main checkout: until it is reopened (and gets a fresh worktree) it sits in the library.
-      s.meta.cwd = p.libraryDir;
-      this.store.save();
-      p.append({ type: 'notice', thread: sid, body: { text: `Removed the worktree of "${t.title}" (its branch is merged).` } });
+    const removed = [];
+    for (const wt of goExtras) {
+      const r = await removeWorktree(wt).catch((e) => ({ removed: false, kept: e.message }));
+      if (!r.removed) continue;
+      s.meta.worktrees = (s.meta.worktrees || []).filter((w) => w.path !== wt.path);
+      removed.push(path.basename(wt.repo || wt.path));
+      p.append({ type: 'worktree.removed', thread: sid, body: { path: wt.path, repo: path.basename(wt.repo || '') } });
     }
+    if (goMain) {
+      const r = await removeWorktree(main).catch((e) => ({ removed: false, kept: e.message }));
+      if (r.removed) {
+        s.meta.worktreeRemoved = true;
+        // Never the main checkout: until it is reopened (and gets a fresh worktree) it sits in the library.
+        s.meta.cwd = p.libraryDir;
+        removed.unshift(path.basename(main.repo || main.path));
+      }
+    }
+    this.store.save();
+    if (!this.liveWorktrees(s).length) await this.removeHome(p, s);
+    if (removed.length) p.append({ type: 'notice', thread: sid, body: { text: removed.length > 1 ? `Removed the worktrees of "${t.title}" in ${removed.join(', ')} (its work is merged).` : `Removed the worktree of "${t.title}" (its branch is merged).` } });
+  }
+
+  /**
+   * A resolved home-folder thread with no worktrees left gives back its home folder (scratch files
+   * only: its work is in its worktrees and the library). Not while another open thread works there
+   * (a side question shares its parent's folder). The path stays the thread's folder: it is made
+   * again, empty, if the thread is reopened, so its conversation (stored per folder) resumes.
+   */
+  async removeHome(p, s) {
+    const home = s.meta.home && s.meta.cwd;
+    if (!home || !inside(path.resolve(home), p.file('homes')) || path.resolve(home) === p.file('homes') || !fs.existsSync(home)) return;
+    if (!p.state.threads[s.meta.id]?.resolved || s.isBusy?.()) return;
+    const shared = Object.keys(p.state.threads).some((id) => id !== s.meta.id && !p.state.threads[id].resolved && this.store.get(id)?.meta.cwd === home);
+    if (shared) return;
+    await s.stopAndWait?.();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+
+  // ------------------------------------------------------------------ worktrees in other repos
+  /** The project's folders with their git top folder (null for a plain folder or one that's gone). */
+  async folderTops(p) {
+    const key = JSON.stringify(p.settings.folders.map((f) => f.path));
+    if (p.topsCache?.key === key && Date.now() - p.topsCache.at < 60_000) return p.topsCache.list;
+    const list = [];
+    for (const f of p.settings.folders) {
+      let top = null;
+      if (f.path && fs.existsSync(f.path) && (await isGitRepo(f.path))) top = await gitTop(f.path);
+      list.push({ path: f.path, top });
+    }
+    p.topsCache = { key, at: Date.now(), list };
+    return list;
+  }
+
+  /** The thread's live worktrees: its working folder's first, then the ones it got in other repos. */
+  liveWorktrees(s) {
+    return worktreesOf(s.meta).filter((w) => w.path && !(w === s.meta.worktree && s.meta.worktreeRemoved) && fs.existsSync(w.path));
+  }
+
+  /** The repos a thread works in, for the UI, when it has a worktree in more than its working folder's. */
+  threadRepos(t, s) {
+    if (!t.repos?.length) return null;
+    if (!s?.meta.worktree) return t.repos.map((r) => ({ name: r.name, branch: r.branch })); // a home-folder thread: every repo came lazily
+    const main = s?.meta.worktree?.repo || this.projects.get(s?.meta.cproject)?.settings.folders[0]?.path || t.cwd;
+    return [...(main ? [{ name: path.basename(main), branch: t.branch, main: true }] : []), ...t.repos.map((r) => ({ name: r.name, branch: r.branch }))];
+  }
+
+  /**
+   * The thread's own worktree in the repo at `top`, made on first use: same branch name as its other
+   * worktrees, started from the latest default branch (or the branch's own commits if it exists).
+   * Returns { wt, created }. Concurrent calls for one repo share the work.
+   */
+  async ensureWorktree(p, s, top) {
+    const same = (w) => w.repo && realPath(w.repo) === realPath(top);
+    const have = this.liveWorktrees(s).find(same);
+    if (have) return { wt: have, created: false };
+    const key = `${s.id}\n${realPath(top)}`;
+    const pending = (this.wtPending ||= new Map());
+    if (pending.has(key)) return pending.get(key);
+    const run = (async () => {
+      const t = p.state.threads[s.id];
+      const branch = t?.branch || s.meta.worktree?.branch || null;
+      const wt = await createWorktree(top, t?.title || s.meta.name, { fresh: true, ...(branch ? { branch } : {}) });
+      s.meta.worktrees = [...(s.meta.worktrees || []).filter((w) => !same(w)), wt];
+      this.store.save();
+      p.append({ type: 'worktree.created', thread: s.id, body: { branch: wt.branch, path: wt.path, repo: path.basename(top), extra: true } });
+      return { wt, created: true, setup: s.meta.home ? this.runWorktreeSetup(p, s, wt) : null };
+    })().finally(() => pending.delete(key));
+    pending.set(key, run);
+    return run;
+  }
+
+  /**
+   * The project's setup script in a worktree a home-folder thread just got (it has no first-folder
+   * worktree where the script ran at start). Doesn't hold the thread's wakes: the edit hook waits a
+   * while for it and tells the thread how it went, or where its log is. Resolves to the result or null.
+   */
+  runWorktreeSetup(p, s, wt) {
+    const script = p.settings.setupScript;
+    if (!script?.trim()) return null;
+    const name = path.basename(wt.repo || wt.path);
+    const logFile = path.join(p.file('setup-logs'), `${s.id}-${slug(name)}.log`);
+    s.record({ k: 'notice', text: `Running the project setup script in its ${name} worktree…` });
+    return runSetup({ script, cwd: wt.path, env: { ...p.settings.env }, logFile })
+      .then((r) => {
+        const text = `${setupSummary(r)} in the ${name} worktree`;
+        if (r.code === 0) s.record({ k: 'notice', text });
+        else s.record({ k: 'error', text: `${text}. Last lines:\n${r.tail}` });
+        return { ...r, log: r.log || logFile };
+      })
+      .catch((e) => ({ code: -1, ms: 0, tail: e.message, log: logFile }));
+  }
+
+  /**
+   * PreToolUse hook of a thread for edits (Edit/Write/NotebookEdit, and Bash commands that write):
+   * an edit in one of the project's shared git folders gets the thread its own worktree there and is
+   * refused with the new path, so the thread redoes it in its worktree. An edit in another session's
+   * worktree is refused. Anything else: no opinion (the normal permission rules apply).
+   */
+  async editHook(s, input) {
+    const p = this.projectOf(s);
+    const t = p?.state.threads[s.id];
+    if (!t || !p.settings.policy.worktrees) return {};
+    // The shell's folder: the CLI says it; only without that, the cd carried over from earlier commands.
+    if (input.tool_name === 'Bash' && !input.cwd) {
+      const sh = carriedShellDir(s.events);
+      input = { ...input, cwd: sh ? path.resolve(s.meta.cwd, sh) : s.meta.cwd };
+    }
+    const paths = touchedPaths(input || {});
+    if (!paths.length) return {};
+    const deny = (why) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } });
+    try {
+      return await this.editDecision(p, s, input, paths, deny);
+    } catch (e) {
+      // Fail closed for the project's folders: an edit there must not slip into a shared checkout.
+      const roots = p.settings.folders.map((f) => f.path).filter(Boolean);
+      const own = this.liveWorktrees(s).map((w) => w.path);
+      const risky = paths.some((x) => roots.some((r) => inside(realPath(x), realPath(r))) && !own.some((w) => inside(realPath(x), realPath(w))));
+      console.warn('edit hook:', e.message);
+      return risky ? deny(`Not run: checking whether this edit belongs in a shared checkout failed (${clipText(e.message, 200)}). Retry once; if it fails again, tell the user with post_message(kind "blocker").`) : {};
+    }
+  }
+
+  async editDecision(p, s, input, paths, deny) {
+    const started = Date.now();
+    const folders = await this.folderTops(p);
+    // A side question works in its parent's folders and makes no worktrees of its own.
+    const side = p.state.threads[s.id]?.sideOf ? this.store.get(p.state.threads[s.id].sideOf) : null;
+    const mine = [...this.liveWorktrees(s), ...(side ? this.liveWorktrees(side) : [])].map((w) => w.path);
+    let shared = null;
+    let foreign = null;
+    for (const x of paths) {
+      const c = classifyPath(x, { folders, mine });
+      if (c.kind === 'foreign') foreign ||= c;
+      else if (c.kind === 'shared') shared ||= c;
+    }
+    const bash = input.tool_name === 'Bash';
+    if (foreign) return deny(`Not run: ${foreign.path} is another session's worktree. Don't change it; work in your own: ${mine.join(', ') || s.meta.cwd}.`);
+    if (!shared) return {};
+    const name = path.basename(shared.top);
+    if (side) return deny(`Not run: ${shared.folder} is the project's shared checkout of ${name}. A side question doesn't change the shared checkouts${mine.length ? `; the thread's own worktrees are ${mine.join(', ')}` : ''}.`);
+    let r;
+    try {
+      r = await this.ensureWorktree(p, s, shared.top);
+    } catch (e) {
+      return deny(`Not run: ${shared.folder} is the project's shared checkout of ${name}, which threads only read, and making your own worktree there failed: ${clipText(e.message, 300)}. Don't edit the shared checkout; tell the user with post_message(kind "blocker").`);
+    }
+    const { wt, created } = r;
+    // The setup script in the new worktree: wait up to a minute so the redo builds on a set-up folder.
+    let setupNote = '';
+    if (created && r.setup) {
+      // Answer well inside the hook's timeout (EDIT_HOOK_TIMEOUT_S): a hook that times out lets the edit through.
+      const budget = Math.min(Number(process.env.CW_WORKTREE_SETUP_WAIT_MS) || 60_000, EDIT_HOOK_TIMEOUT_S * 1000 - 20_000 - (Date.now() - started));
+      const done = budget > 0 ? await Promise.race([r.setup, new Promise((res) => setTimeout(() => res(null), budget).unref?.())]) : null;
+      setupNote = !done ? ` The project setup script is still running there (log: ${path.join(p.file('setup-logs'), `${s.id}-${slug(name)}.log`)}); check the log before you build or test.` : done.code === 0 ? ` The project setup script ran there: ${setupSummary(done).replace(/^Setup script /, '')}.` : ` The project setup script failed there (${setupSummary(done).replace(/^Setup script /, '')}; log: ${done.log}). Check whether it matters for your task. Last lines:\n${clipText(done.tail || '', 600)}`;
+    }
+    const head = created ? `You now have your own worktree of ${name} at ${wt.path}, on branch ${wt.branch}${wt.from ? ` (from ${wt.from})` : ''}.` : `Your worktree of ${name} is ${wt.path} (branch ${wt.branch}).`;
+    const where = bash ? `Run the command there instead (cd ${wt.path}).` : `Make the change there instead: ${path.join(wt.path, shared.rel)}. Read that file first: it is a fresh copy, so it can differ from the shared checkout.`;
+    if (created) s.record({ k: 'notice', text: `Made a worktree of ${name} for this thread (${wt.branch})` });
+    return deny(`Not run: ${shared.folder} is the project's shared checkout of ${name}, which threads only read. ${head} ${where} Read, build, commit, push and open the pull request for ${name} from that worktree too.${setupNote}`);
   }
 
   /** A fresh worktree for a reopened thread whose old one was cleaned up. */
@@ -2399,7 +2729,8 @@ export class ProjectEngine {
       const folder = p.settings.folders[0]?.path;
       if (folder && fs.existsSync(folder) && p.settings.policy.worktrees && (await isGitRepo(folder))) {
         // Same folder as before when possible, so the conversation (stored per folder by the CLI) resumes.
-        const wt = await createWorktree(folder, p.state.threads[sid]?.title || s.meta.name, { at: s.meta.worktree?.path });
+        // Same branch name as before too, so it still matches its worktrees in other repos.
+        const wt = await createWorktree(folder, p.state.threads[sid]?.title || s.meta.name, { at: s.meta.worktree?.path, ...(p.state.threads[sid]?.branch ? { branch: p.state.threads[sid].branch } : {}) });
         if (wt.path !== s.meta.worktree?.path) s.meta.claudeSessionId = null;
         s.meta.worktree = wt;
         s.meta.cwd = wt.path;
@@ -2667,6 +2998,26 @@ export class ProjectEngine {
         p.append({ type: 'decision.requested', from: me, trust: 'relay', thread: isCoord ? undefined : s.id, body: { id, question: clipText(question, 300), options: options.map((o) => ({ label: clipText(o.label, 60), consequence: clipText(o.consequence, 240) })), recommended: rec, reason: clipText(a.reason || '', 300), irreversible: !!a.irreversible } });
         return { ok: true, decision_id: id, note: "The card is shown to the user. Their answer arrives as a new event that wakes you; keep working on the recommended option meanwhile unless the step can't be undone." };
       }
+      case 'answer_decision': {
+        // The user stated their choice in the project chat: close the card with it, so the card doesn't sit open.
+        const d = p.state.decisions[String(a.decision_id || a.id || '')];
+        if (!d) throw new Error('No such decision_id. Open cards are listed in your board and wakes.');
+        const cites = (Array.isArray(a.cite_ids) ? a.cite_ids : [a.cite_ids]).map(String).filter((cid) => {
+          const c = p.byId.get(cid);
+          return c?.type === 'user.message' && c.trust === 'principal' && c.body?.where === 'chat' && c.ts >= d.ts;
+        });
+        if (!cites.length) throw new Error("cite_ids is required: the event id of the user's own message in the project chat, sent after the card was asked, that states the choice. Only the user decides; without their words, leave the card open.");
+        // Skip the thread's wake only when this turn's message_thread to it already carried these same words.
+        const relayed = !!d.thread && cites.some((cid) => info.handedCites?.get(d.thread)?.has(cid));
+        const ev = this.answerDecision(p, d.id, { choice: a.choice, note: a.note }, { by: 'coordinator', cites, relayed });
+        (info.answered ||= new Set()).add(d.thread);
+        const note = !d.thread
+          ? 'Card closed with the user\'s answer.'
+          : relayed
+            ? 'Card closed. Your message_thread this turn already carries the user\'s words, so the thread gets no second wake; a note tells it the card is closed.'
+            : "Card closed. The thread gets the answer with the user's cited words: don't also message_thread the same thing. Extra instructions belong in note.";
+        return { ok: true, event_id: ev.id, note };
+      }
       case 'react': {
         const target = String(a.event_id || a.message_id || '');
         if (!p.byId.get(target)) throw new Error('No such event id');
@@ -2694,7 +3045,7 @@ export class ProjectEngine {
         const command = handedCommand(a.command);
         const tt = await this.startThread(p, { title: a.title, brief: a.brief, cites, model: a.model, effort: a.effort, dependsOn: a.depends_on, command });
         p.handedTo(info, tt.id);
-        return { ok: true, thread_id: tt.id, status: STATUS_LABEL.working, branch: tt.meta.worktree?.branch || null, note: 'Started. Its results, blockers and questions reach you as events; no need to poll.' };
+        return { ok: true, thread_id: tt.id, status: STATUS_LABEL.working, branch: p.state.threads[tt.id]?.branch || tt.meta.worktree?.branch || null, note: 'Started. Its results, blockers and questions reach you as events; no need to poll.' };
       }
       case 'suggest_thread': {
         const title = clipText(String(a.title || '').trim().split('\n')[0], 80);
@@ -2716,7 +3067,9 @@ export class ProjectEngine {
         const command = isCoord ? handedCommand(a.command) : null;
         const ev = p.append({ type: 'session.message', from: me, trust: 'relay', thread: to, cites: a.cite_ids, body: { to, text: clipText(text, 20_000), ...(command ? { command } : {}) } });
         if (isCoord) p.handedTo(info, to);
-        return { ok: true, event_id: ev.id, status: STATUS_LABEL[p.statusOf(to)], note: s.isBusy?.() ? 'Delivered when that thread is idle.' : 'Delivered.' };
+        if (isCoord && Array.isArray(a.cite_ids)) for (const cid of a.cite_ids) ((info.handedCites ||= new Map()).get(to) || info.handedCites.set(to, new Set()).get(to)).add(String(cid));
+        const dup = info.answered?.has(to) ? ' (You closed its card with answer_decision this turn, which already gave it the answer: next time put extra words in that call\'s note instead.)' : '';
+        return { ok: true, event_id: ev.id, status: STATUS_LABEL[p.statusOf(to)], note: (this.store.get(to)?.isBusy?.() ? 'Delivered when that thread is idle.' : 'Delivered.') + dup };
       }
       case 'message_coordinator': {
         const text = String(a.text ?? a.message ?? '').trim();
@@ -2727,7 +3080,7 @@ export class ProjectEngine {
       case 'list_threads': {
         const all = Object.values(p.state.threads).map((t) => p.threadSummary(t));
         const list = a.include_resolved ? all : all.filter((t) => t.status !== 'resolved');
-        return { threads: list.map((t) => ({ thread_id: t.id, title: t.title, status: t.statusLabel, checklist: t.progress ? `${t.progress.done}/${t.progress.total}` : null, last_post: t.lastPost ? { kind: t.lastPost.kind, text: clipText(t.lastPost.text, 400) } : null, branch: t.branch, pr: t.pr?.url || null, ...(threadPrs(t).length > 1 ? { prs: threadPrs(t).map((x) => x.url) } : {}), waiting_on_user: t.status === 'waiting' })), running_turns: p.runningThreadTurns() };
+        return { threads: list.map((t) => ({ thread_id: t.id, title: t.title, status: t.statusLabel, checklist: t.progress ? `${t.progress.done}/${t.progress.total}` : null, last_post: t.lastPost ? { kind: t.lastPost.kind, text: clipText(t.lastPost.text, 400) } : null, branch: t.branch, pr: t.pr?.url || null, ...(threadPrs(t).length > 1 ? { prs: threadPrs(t).map((x) => x.url) } : {}), waiting_on_user: !!t.needsYou })), running_turns: p.runningThreadTurns() };
       }
       case 'read_thread': {
         const id = threadArg(a.thread_id ?? a.id);
@@ -2853,8 +3206,8 @@ function handedCommand(cmd) {
   return clipText(c, 2000);
 }
 
-const MUTATING = new Set(['suggest_thread', 'start_thread', 'message_thread', 'message_coordinator', 'post_message', 'request_decision', 'follow_up', 'share']);
-export const COORDINATOR_TOOLS = ['post_message', 'start_thread', 'suggest_thread', 'message_thread', 'list_threads', 'read_thread', 'board', 'project_search', 'stop_thread', 'resolve_thread', 'request_decision', 'react', 'follow_up', 'set_policy', 'set_reminder', 'memory_list', 'memory_read', 'memory_write', 'memory_delete'];
+const MUTATING = new Set(['suggest_thread', 'start_thread', 'message_thread', 'message_coordinator', 'post_message', 'request_decision', 'answer_decision', 'follow_up', 'share']);
+export const COORDINATOR_TOOLS = ['post_message', 'start_thread', 'suggest_thread', 'message_thread', 'list_threads', 'read_thread', 'board', 'project_search', 'stop_thread', 'resolve_thread', 'request_decision', 'answer_decision', 'react', 'follow_up', 'set_policy', 'set_reminder', 'memory_list', 'memory_read', 'memory_write', 'memory_delete'];
 export const THREAD_TOOLS = ['post_message', 'update_checklist', 'request_decision', 'message_coordinator', 'message_thread', 'react', 'set_reminder', 'share', 'project_search', 'board', 'read_thread', 'pin_view', 'resolve', 'list_threads', 'memory_list', 'memory_read', 'memory_write', 'memory_delete'];
 
 function parseSteps(a) {

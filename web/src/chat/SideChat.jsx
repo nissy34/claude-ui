@@ -75,7 +75,7 @@ export default function SideChat({ sessionId, initial, onClose }) {
           <div key={i} className="sc-pair">
             <div className="sc-q"><Linkify text={x.q} /></div>
             <div className="sc-a">
-              {x.a ? <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(x.a) }} /> : x.live ? <span className="spinner" /> : null}
+              {x.a ? <div className={`md ${x.live ? 'streaming' : ''}`} dangerouslySetInnerHTML={{ __html: renderMarkdown(x.a) }} /> : x.live ? <span className="spinner" /> : null}
               {x.error && <div className="sys-error">{x.error}</div>}
             </div>
           </div>

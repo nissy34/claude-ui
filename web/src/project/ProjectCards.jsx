@@ -4,6 +4,7 @@ import { renderMarkdown } from '../chat/markdown.js';
 import { Button, Card, Pill, Spinner, Textarea } from '../ui/index.jsx';
 import { promptDialog } from '../ui/dialogs.jsx';
 import { repoLabels } from '../chat/PrBar.jsx';
+import { artifactKind } from '../chat/ArtifactView.jsx';
 
 const threadPrs = (t) => (t?.prs?.length ? t.prs : t?.pr?.url ? [t.pr] : []);
 import { STATUS_LABEL, STATUS_TONE, projectAction } from './useProject.js';
@@ -13,13 +14,23 @@ export function Md({ text }) {
   return <div className="md" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
-export function StatusPill({ status, stuck }) {
+export function StatusPill({ status, stuck, needsYou }) {
   if (stuck) return <Pill tone="warn">Stuck</Pill>;
-  return (
+  const pill = (
     <Pill tone={STATUS_TONE[status]} className={`st-${status}`}>
       {status === 'working' && <span className="pulse-dot" />}
       {STATUS_LABEL[status] || status}
     </Pill>
+  );
+  // Working with an open card: both are true, so both show.
+  if (!needsYou || status === 'waiting') return pill;
+  return (
+    <>
+      {pill}
+      <Pill tone="accent" className="st-needs" title="A decision or prompt waits on you">
+        Needs you
+      </Pill>
+    </>
   );
 }
 
@@ -65,7 +76,7 @@ export function ThreadCard({ projectId, thread, onOpen, onError, compact, action
     <Card className={`pj-thread ${compact ? 'compact' : ''} st-${t.status}`}>
       <div className="pj-thread-head" onClick={() => onOpen?.(t.id)} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && onOpen?.(t.id)}>
         <span className="pj-thread-title">{t.title}</span>
-        <StatusPill status={t.status} stuck={t.stuck} />
+        <StatusPill status={t.status} stuck={t.stuck} needsYou={t.needsYou} />
       </div>
       <div className="pj-thread-meta">
         <Progress progress={t.progress} />
@@ -76,7 +87,12 @@ export function ThreadCard({ projectId, thread, onOpen, onError, compact, action
           </a>
         ))}
         {t.sideOf && <Pill>Side question</Pill>}
-        {!compact && t.branch && <span className="pill mono">⎇ {t.branch}</span>}
+        {!compact && t.branch && (
+          <span className="pill mono" title={t.repos?.length ? `Branch ${t.branch} in ${t.repos.map((r) => r.name).join(', ')}` : undefined}>
+            ⎇ {t.branch}
+            {t.repos?.length > 1 ? ` · ${t.repos.length} repos` : ''}
+          </span>
+        )}
         {t.reminder && <span className="muted small">⏰ {new Date(t.reminder.at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</span>}
         <span className="muted small">{timeAgo(t.lastActivity)}</span>
       </div>
@@ -196,7 +212,7 @@ export function DecisionCard({ projectId, decision, threadTitle, onError, onOpen
     }
     setBusy(false);
   };
-  const by = d.answer?.by?.kind === 'desktop' ? ' (via Claude Desktop)' : '';
+  const by = d.answer?.by?.kind === 'desktop' ? ' (via Claude Desktop)' : d.answer?.by?.kind === 'coordinator' ? ' (from your message in the chat)' : '';
   return (
     <Card className={`pj-decision ${d.answer ? 'answered' : ''}`}>
       <div className="pj-decision-from">
@@ -301,5 +317,30 @@ export function MemoryUpdate({ body, ts }) {
       )}
       {ts && <div className="pj-mem-ts">{timeAgo(ts)}</div>}
     </div>
+  );
+}
+
+/** The side-panel item (ProjectDocs) for an artifact.published event: same key as the Context tab's row. */
+export const publishedDoc = (b) => ({ key: 'art:' + b.session + b.path, title: b.title || b.name || b.path.split(/[\\/]/).pop(), path: b.path, url: b.url });
+
+const KIND_ICON = { html: '◰', image: '▣', markdown: '¶', pdf: '▤', csv: '▦' };
+const KIND_LABEL = { html: 'Web page', image: 'Image', markdown: 'Document', pdf: 'PDF', csv: 'Table' };
+
+/** A page or document a thread (or the coordinator) published: click opens it in the project's side panel. */
+export function PublishedCard({ body, by, shown, onOpen }) {
+  const kind = artifactKind(body.path) || 'html';
+  const doc = publishedDoc(body);
+  return (
+    <button className={`artifact-card card interactive pj-published ${shown ? 'on' : ''}`} onClick={() => onOpen?.(doc)} title={body.description || body.path}>
+      <span className="art-icon">{KIND_ICON[kind] || '◰'}</span>
+      <span className="art-meta">
+        <b>{doc.title}</b>
+        <span className="muted">
+          {by ? `${by} published · ` : 'Published · '}
+          {KIND_LABEL[kind] || 'Page'} · {shown ? 'open in the side panel' : 'click to open'}
+        </span>
+      </span>
+      <span className="muted">↗</span>
+    </button>
   );
 }

@@ -1,13 +1,14 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ChatCtx } from '../chat/ctx.js';
 import { api, timeAgo } from '../api.js';
 import { askWhy } from '../chat/askWhy.js';
 import { Button, IconButton, Input, Menu, Modal, ModalBody, ModalFoot, ModalHead, Pill, Segmented, Spinner, Textarea, useDismiss } from '../ui/index.jsx';
-import { DecisionCard, Md, MemoryUpdate, StatusPill, SuggestionCard, ThreadCard } from './ProjectCards.jsx';
+import { DecisionCard, Md, MemoryUpdate, PublishedCard, publishedDoc, StatusPill, SuggestionCard, ThreadCard } from './ProjectCards.jsx';
 import { confirmDialog, promptDialog } from '../ui/dialogs.jsx';
 import { useResizable } from '../ui/resizable.jsx';
 import { ProjectSettingsModal } from './ProjectSettings.jsx';
 import { ProjectUsageRing } from './ProjectUsage.jsx';
-import ProjectPanel, { PrChip, StatusIcon, threadPrs } from './ProjectPanel.jsx';
+import ProjectPanel, { PrChip, StatusIcon, needsYou, threadPrs } from './ProjectPanel.jsx';
 import { repoLabels } from '../chat/PrBar.jsx';
 import ThreadSide, { useThreadSide } from './ThreadSide.jsx';
 import ProjectDocs, { useProjectDocs } from './ProjectDocs.jsx';
@@ -15,13 +16,13 @@ import { STATUS_LABEL, STATUS_ORDER, useProject } from './useProject.js';
 import { useGatewayMode, useOAuthTokenMode } from '../Gateway.jsx';
 import { ImageThumbs, AttachImageButton, TextWithImages, usePastedImages } from './pastedImages.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
-import QuoteReply, { QuoteMark } from '../chat/QuoteReply.jsx';
+import QuoteReply, { QuoteCard } from '../chat/QuoteReply.jsx';
 import { withQuote } from '../chat/quote.js';
 import { parseSlash, useSlashMenu } from '../chat/SlashMenu.jsx';
 import { TEAMS_COMMAND, teamsCommand, teamsUpdateCommand, updatesProject, askUpdateEvery } from '../chat/teams.js';
 import './project.css';
 
-export default function ProjectView({ projectId, tab: initialTab, thread: initialThread, onSelect, onCreate, onMenu, onError, onDeleted, projects, sessions }) {
+export default function ProjectView({ projectId, tab: initialTab, thread: initialThread, onSelect, onCreate, onMenu, onError, onDeleted, projects, onReloadProjects, sessions }) {
   const [project, reload] = useProject(projectId, onError);
   const narrow = useNarrow();
   // Room for three columns (project chat, thread, side panel): measured on the page, not the window,
@@ -44,6 +45,8 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
   const openDoc = (item) => {
     side.close();
     docs.open(item);
+    // On a phone the side panel belongs to the panel view: from the project chat, switch to it.
+    setMobileView('panel');
   };
   const [mobileView, setMobileView] = useState(initialThread ? 'panel' : ['context', 'threads', 'view'].includes(initialTab) ? 'panel' : 'chat');
   const [settings, setSettings] = useState(initialTab === 'settings' ? 'general' : null);
@@ -83,7 +86,7 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
         <Spinner /> Loading project…
       </div>
     );
-  const waiting = project.threads.filter((t) => t.status === 'waiting').length;
+  const waiting = project.threads.filter(needsYou).length;
   const thread = threadId ? project.threads.find((t) => t.id === threadId) : null;
   const threadSideOpen = !!(side.side && thread);
   const sideOpen = threadSideOpen || docs.isOpen;
@@ -129,7 +132,7 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
             </IconButton>
           </div>
           <Banners project={project} reload={reload} onError={onError} onCreate={onCreate} />
-          <ProjectChat project={project} reload={reload} openThread={openThread} onSelect={onSelect} onError={onError} onFullUsage={() => setSettings('usage')} onModels={() => setSettings('general')} />
+          <ProjectChat project={project} reload={reload} openThread={openThread} onSelect={onSelect} onError={onError} onFullUsage={() => setSettings('usage')} onModels={() => setSettings('general')} openDoc={openDoc} shownDoc={docs.isOpen ? docs.tab : null} />
         </div>
       )}
       {showPanel && (
@@ -148,7 +151,7 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
       {docs.isOpen && showPanel && <ProjectDocs ctl={docs} />}
       {threadSideOpen && showPanel && <ThreadSide project={project} thread={thread} ctl={side} sessions={sessions} onCreate={onCreate} onError={onError} />}
       {showNew && <NewThreadDialog project={project} onClose={() => setShowNew(false)} onError={onError} onDone={(tid) => { reload(); if (tid) openThread(tid); }} />}
-      {settings && <ProjectSettingsModal project={project} section={settings} setSection={setSettings} onClose={() => setSettings(null)} onSelect={onSelect} onError={onError} reload={reload} onDeleted={onDeleted} projects={projects} />}
+      {settings && <ProjectSettingsModal project={project} section={settings} setSection={setSettings} onClose={() => setSettings(null)} onSelect={onSelect} onError={onError} reload={reload} onDeleted={onDeleted} projects={projects} onReloadProjects={onReloadProjects} />}
     </div>
   );
 }
@@ -209,7 +212,7 @@ function Banners({ project, reload, onError, onCreate }) {
 }
 
 // ---------------------------------------------------------------- project chat
-function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsage, onModels }) {
+function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsage, onModels, openDoc, shownDoc }) {
   const listRef = useRef(null);
   const stick = useRef(true);
   const [text, setText] = useState(() => {
@@ -281,7 +284,7 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
   };
   const send = async () => {
     const t = images.attach(text);
-    if (!t || sending || uploading) return;
+    if ((!t && !quote?.note) || sending || uploading) return;
     slash.close();
     setSending(true);
     try {
@@ -330,7 +333,7 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
           {items.length === 0 && (
             <div className="pj-intro">
               <div className="pj-intro-title">{project.name}</div>
-              <p className="muted">{project.goal || 'Tell Claude what you want done. Each piece of work gets its own thread, running in parallel in its own worktree; follow-ups go to the thread that did the work.'}</p>
+              <p className="muted">{project.goal || 'Tell Claude what you want done. Each piece of work gets its own thread, running in parallel in its own worktrees; follow-ups go to the thread that did the work.'}</p>
               <div className="pj-starters">
                 {STARTERS.map(([label, prompt]) => (
                   <button key={label} className="pj-starter" onClick={() => (saveDraft(prompt), listRef.current?.closest('.pj-chat')?.querySelector('textarea')?.focus())}>
@@ -341,7 +344,7 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
             </div>
           )}
           {items.map((e) => (
-            <FeedItem key={e.id} e={e} project={project} threads={threads} decisions={decisions} onSelect={openThread} onError={onError} />
+            <FeedItem key={e.id} e={e} project={project} threads={threads} decisions={decisions} onSelect={openThread} onError={onError} openDoc={openDoc} shownDoc={shownDoc} />
           ))}
           {(project.coordinatorBusy || project.coordinator?.queued > 0) && (
             <div className="pj-typing">
@@ -362,17 +365,9 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
         }}
       />
       <div className="pj-composer2">
-        {quote && (
-          <div className="quote-chip">
-            <QuoteMark />
-            <span className="qc-text">{quote}</span>
-            <button onClick={() => setQuote(null)} aria-label="Remove quote" title="Remove quote">
-              ✕
-            </button>
-          </div>
-        )}
         <div className="pj-composer-box">
           {slash.menu}
+          <QuoteCard quote={quote} onRemove={() => setQuote(null)} />
           <ImageThumbs images={images} />
           <textarea
             ref={taRef}
@@ -393,7 +388,7 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
             }}
           />
           <AttachImageButton images={images} />
-          <button className="pjp-send" onClick={send} disabled={(!text.trim() && !images.pasted.length) || sending || uploading} aria-label="Send">
+          <button className="pjp-send" onClick={send} disabled={(!text.trim() && !images.pasted.length && !quote?.note) || sending || uploading} aria-label="Send">
             ↵
           </button>
         </div>
@@ -518,9 +513,17 @@ function AboutLabel({ ids, threads, onSelect }) {
   );
 }
 
-function FeedItem({ e, project, threads, decisions, onSelect, onError }) {
+function FeedItem({ e, project, threads, decisions, onSelect, onError, openDoc, shownDoc }) {
   const b = e.body || {};
   switch (e.type) {
+    case 'artifact.published':
+      // A page a thread (or Claude here) published: opens in the project's side panel.
+      return (
+        <div className={`pj-activity pj-activity-art`}>
+          <AboutLabel ids={e.thread ? [e.thread] : []} threads={threads} onSelect={onSelect} />
+          <PublishedCard body={b} by={e.thread ? null : 'Claude'} shown={shownDoc === publishedDoc(b).key} onOpen={openDoc} />
+        </div>
+      );
     case 'user.message': {
       return (
         <div className="msg user">
@@ -677,7 +680,7 @@ function NewThreadDialog({ project, onClose, onError, onDone }) {
           Brief
           <Textarea rows={6} value={brief} onChange={(e) => setBrief(e.target.value)} placeholder="What should this thread do? Goal, what's known, what done looks like." />
         </label>
-        <div className="muted small">Runs with {project.settings.models.thread.model || 'the default model'} in its own worktree. The coordinator hears about its results.</div>
+        <div className="muted small">Runs with {project.settings.models.thread.model || 'the default model'} in its own worktrees, made in each repo it edits. The coordinator hears about its results.</div>
       </ModalBody>
       <ModalFoot>
         <Button type="button" variant="ghost" onClick={onClose}>
@@ -716,7 +719,7 @@ export function ThreadBar({ session, onSelect, onError, view = 'log', setView })
         <button className="linklike" onClick={back}>
           ◂ {project.name}
         </button>
-        <StatusPill status={t.status} stuck={t.stuck} />
+        <StatusPill status={t.status} stuck={t.stuck} needsYou={t.needsYou} />
         {t.progress && (
           <button className="linklike small" onClick={() => setOpen((o) => !o)}>
             {t.checklist?.title || 'Checklist'} {t.progress.done}/{t.progress.total} {open ? '▾' : '▸'}
@@ -903,6 +906,7 @@ export { Pill };
 // ---------------------------------------------------------------- a thread's Conversation (posts, not tool calls)
 export function ThreadConversation({ session, onSelect, onError }) {
   const [project] = useProject(session.cproject, onError);
+  const { openArtifact } = useContext(ChatCtx);
   const [feed, setFeed] = useState(null);
   const ref = useRef(null);
   useEffect(() => {
@@ -968,6 +972,7 @@ export function ThreadConversation({ session, onSelect, onError }) {
           if (e.type === 'decision.requested') return <DecisionCard key={e.id} projectId={project.id} decision={decisions[b.id]} threadTitle={t?.title} onError={onError} />;
           if (e.type === 'pr.updated') return <div key={e.id} className="pj-notice">{b.summary}</div>;
           if (e.type === 'memory.changed') return <MemoryUpdate key={e.id} body={b} ts={e.ts} />;
+          if (e.type === 'artifact.published') return <PublishedCard key={e.id} body={b} onOpen={(d) => openArtifact(d.path, d.title)} />;
           if (e.type === 'reminder.set') return <div key={e.id} className="pj-notice">⏰ Snoozed until {new Date(b.at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}{b.note ? `: ${b.note}` : ''}</div>;
           if (e.type === 'reminder.due') return <div key={e.id} className="pj-notice">⏰ Reminder due</div>;
           if (e.type === 'thread.resolved') return <div key={e.id} className="pj-notice">✓ Resolved{b.auto ? ` (${b.auto})` : ''}</div>;

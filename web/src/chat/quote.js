@@ -8,9 +8,11 @@ export function quoteMd(text) {
     .join('\n');
 }
 
+// quote: the passage, or { text, note } from the composer's quote card (the note goes right under it).
 export function withQuote(quote, reply) {
   if (!quote) return reply;
-  return `${quoteMd(quote)}\n\n${reply}`;
+  const { text, note } = typeof quote === 'string' ? { text: quote, note: '' } : quote;
+  return [quoteMd(text), note, reply].filter((s) => s && s.trim()).join('\n\n');
 }
 
 // Split a user message into its leading blockquote (if any) and the rest, for the bubble.

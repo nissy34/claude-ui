@@ -4,7 +4,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { api, timeAgo } from '../api.js';
 import { Button, IconButton, Input, Menu, MenuSeparator, Modal, ModalBody, ModalHead, Spinner, Textarea } from '../ui/index.jsx';
 import { confirmDialog, promptDialog } from '../ui/dialogs.jsx';
-import { DecisionCard, Md, MemoryUpdate } from './ProjectCards.jsx';
+import { DecisionCard, Md, MemoryUpdate, PublishedCard, publishedDoc } from './ProjectCards.jsx';
 import { ProjectMemory } from './ProjectFiles.jsx';
 import { projectAction } from './useProject.js';
 import { AttachImageButton, ImageThumbs, TextWithImages, usePastedImages } from './pastedImages.jsx';
@@ -13,7 +13,7 @@ import PrBar, { repoLabels } from '../chat/PrBar.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
 import { BrowserIcon } from '../chat/BrowserView.jsx';
 import { askWhy } from '../chat/askWhy.js';
-import QuoteReply, { QuoteMark } from '../chat/QuoteReply.jsx';
+import QuoteReply, { QuoteCard } from '../chat/QuoteReply.jsx';
 import { withQuote } from '../chat/quote.js';
 import { parseSlash, useSlashMenu } from '../chat/SlashMenu.jsx';
 import { TEAMS_COMMAND, teamsCommand, teamsUpdateCommand, followSession, updatesSession, askUpdateEvery } from '../chat/teams.js';
@@ -113,9 +113,12 @@ export function PrChip({ pr, repo }) {
   );
 }
 
+/** Something in the thread waits on you, even while it works (older servers: only the Waiting status). */
+export const needsYou = (t) => t.status === 'waiting' || !!t.needsYou;
+
 /** One line on what a thread needs from you, or what it last said. */
 export function threadLine(t, decisions) {
-  if (t.status === 'waiting') {
+  if (t.status === 'waiting' || t.needsYou) {
     const d = decisions.find((x) => x.thread === t.id && !x.answer);
     if (d) return `Decision: ${d.question}`;
     if (t.pendingPermissions) return 'Needs your permission to continue';
@@ -128,9 +131,9 @@ export function threadLine(t, decisions) {
 
 // ---------------------------------------------------------------- the panel
 export default function ProjectPanel({ project, tab, setTab, threadId, openThread, onSelect, onError, onNewThread, reload, onFullUsage, side, docs }) {
-  const waiting = project.threads.filter((t) => t.status === 'waiting').length;
+  const waiting = project.threads.filter(needsYou).length;
   if (threadId && project.threads.some((t) => t.id === threadId))
-    return <ThreadPane project={project} threadId={threadId} onBack={() => openThread(null)} onSelect={onSelect} openThread={openThread} onError={onError} onFullUsage={onFullUsage} reload={reload} side={side} />;
+    return <ThreadPane project={project} threadId={threadId} onBack={() => openThread(null)} onSelect={onSelect} openThread={openThread} onError={onError} onFullUsage={onFullUsage} reload={reload} side={side} docs={docs} />;
   return (
     <div className="pjp">
       <div className="pjp-head">
@@ -288,6 +291,8 @@ function ThreadsList({ project, openThread }) {
 
 function ThreadRow({ t, project, onOpen }) {
   const line = threadLine(t, project.decisions);
+  // Working, but something waits on you too (usually an open decision card): show both.
+  const alsoNeedsYou = t.needsYou && t.status !== 'waiting';
   const extras = t.pr?.url || t.sideOf;
   return (
     <div className={`pjp-row st-${t.status}`} role="button" tabIndex={0} onClick={onOpen} onKeyDown={(e) => e.key === 'Enter' && onOpen()}>
@@ -295,6 +300,11 @@ function ThreadRow({ t, project, onOpen }) {
       <div className="pjp-row-main">
         <div className="pjp-row-top">
           <span className="pjp-row-title">{t.title}</span>
+          {alsoNeedsYou && (
+            <span className="pjp-needs" title="Still working; a decision or prompt waits on you">
+              Needs you
+            </span>
+          )}
           <span className="pjp-row-time">{short(t.lastActivity)}</span>
         </div>
         {line && <div className="pjp-row-line">{line}</div>}
@@ -312,9 +322,11 @@ function ThreadRow({ t, project, onOpen }) {
 }
 
 // ---------------------------------------------------------------- one thread, in the panel
-function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, onFullUsage, reload, side }) {
+function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, onFullUsage, reload, side, docs }) {
   const t = project.threads.find((x) => x.id === threadId);
-  const [feed, setFeed] = useState(null);
+  const [feedRaw, setFeed] = useState(null);
+  // The feed of the thread shown (null while it loads, also right after switching threads).
+  const feed = feedRaw?.tid === threadId ? feedRaw.list : null;
   const [perms, setPerms] = useState([]);
   const [text, setText] = useState('');
   const [menu, setMenu] = useState(false);
@@ -327,10 +339,29 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
   const browserPage = useBrowserPage(threadId, !showBrowser);
   const ref = useRef(null);
   useEffect(() => {
+    // A late answer for the thread shown before must not land in this one.
+    let gone = false;
     api(`/api/cprojects/${project.id}/threads/${threadId}/feed`)
-      .then((r) => (setFeed(r.feed), setPerms(r.permissions || [])))
-      .catch(onError);
+      .then((r) => gone || (setFeed({ tid: threadId, list: r.feed }), setPerms(r.permissions || [])))
+      .catch((e) => gone || onError(e));
+    return () => {
+      gone = true;
+    };
   }, [project.id, threadId, t?.lastActivity, t?.pendingPermissions, project.lastActivity]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Pages this thread published while you weren't looking at it open in the side panel when you do
+  // (also live: the feed reloads as the thread works), once each.
+  // Not while the thread's own panel (Changes, Browser, Terminal) is open: those wait, unseen, and
+  // open once it is closed. Only what was opened counts as shown.
+  useEffect(() => {
+    if (!feed || !docs || side?.side) return;
+    const unseen = feed.filter((e) => e.type === 'artifact.published' && e.body.unseen).slice(-6);
+    if (!unseen.length) return;
+    unseen.forEach((e) => {
+      e.body.unseen = false;
+      docs.open(publishedDoc(e.body));
+    });
+    api(`/api/sessions/${threadId}/artifacts/seen`, { method: 'POST', body: { paths: unseen.map((e) => e.body.path) } }).catch(() => {});
+  }, [feed, !!side?.side]); // eslint-disable-line react-hooks/exhaustive-deps
   const answerPerm = (a) => {
     setPerms((list) => list.filter((x) => x.reqId !== a.reqId));
     const { reqId, ...body } = a;
@@ -387,7 +418,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
   };
   const send = async () => {
     const v = images.attach(text);
-    if (!v || sending || images.uploading) return;
+    if ((!v && !quote?.note) || sending || images.uploading) return;
     slash.close();
     setSending(true);
     try {
@@ -411,7 +442,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
     }
     setSending(false);
   };
-  // The reply box in the select-to-reply popover sends straight away.
+  // Cmd/Ctrl+Enter in the select-to-reply popover sends straight away.
   const sendReply = (v) => {
     post(v).catch(onError);
   };
@@ -569,6 +600,12 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
               );
             case 'checklist.updated':
               return null; // pinned above the composer
+            case 'artifact.published':
+              return (
+                <div key={e.id} className="pjp-msg">
+                  <PublishedCard body={b} shown={docs?.isOpen && docs.tab === publishedDoc(b).key} onOpen={docs?.open} />
+                </div>
+              );
             case 'thread.post':
               return (
                 <div key={e.id} className="pjp-msg">
@@ -675,6 +712,8 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
           t.branch && (
             <div className="pjp-prbar none">
               <span className="mono">⎇ {t.branch}</span>
+              {/* Worktrees in more than one repo: name them (each gets its own PR row once it has one). */}
+              {t.repos?.length > 0 && <span className="muted small pjp-repos">in {t.repos.map((r) => r.name).join(', ')}</span>}
             </div>
           )
         )}
@@ -692,13 +731,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
       <div className="pjp-composer">
         {slash.menu}
         {quote && (
-          <div className="quote-chip">
-            <QuoteMark />
-            <span className="qc-text">{quote}</span>
-            <button onClick={() => setQuote(null)} aria-label="Remove quote" title="Remove quote">
-              ✕
-            </button>
-          </div>
+          <QuoteCard quote={quote} onRemove={() => setQuote(null)} />
         )}
         <ImageThumbs images={images} />
         <textarea
@@ -725,7 +758,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
           <span className="spacer" />
           <ThreadModelMenu project={project} t={t} reload={reload} onError={onError} />
           <ProjectUsageRing project={project} context={t.context} currentThread={t.id} onOpenThread={openThread} onFullUsage={onFullUsage} />
-          <button className="pjp-send" disabled={(!text.trim() && !images.pasted.length) || sending || images.uploading} onClick={send} aria-label="Send">
+          <button className="pjp-send" disabled={(!text.trim() && !images.pasted.length && !quote?.note) || sending || images.uploading} onClick={send} aria-label="Send">
             ↵
           </button>
         </div>
