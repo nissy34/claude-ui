@@ -1,7 +1,7 @@
 // The project page's reader for files and artifacts: published pages, library files, the Context tab.
-// On a desktop it is a large popup window floating over the project chat (like the native Claude app),
-// and the thread or panel on the right stays usable beside it, so the person keeps reading and talking
-// at once. Clicking outside it (over the chat) or Esc closes it. On a phone it covers the screen.
+// On a desktop it is the left side of one big popup over the whole app (like the native Claude app),
+// with the thread or panel on the right inside the popup (ProjectView), so the person keeps reading and
+// talking at once. Clicking outside the popup or Esc closes it. On a phone it covers the screen.
 // A tab per opened item; an item opened from a thread's artifact list also steps through that list
 // ("1 of 3"), in place.
 import React, { useCallback, useEffect, useState } from 'react';
@@ -135,11 +135,5 @@ export default function ProjectDocs({ ctl, popup = false }) {
       </div>
     </aside>
   );
-  if (!popup) return reader;
-  return (
-    <div className="pj-docs-pop">
-      <div className="pj-docs-scrim" onClick={ctl.close} aria-hidden="true" />
-      {reader}
-    </div>
-  );
+  return reader;
 }
