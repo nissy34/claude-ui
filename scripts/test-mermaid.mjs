@@ -61,6 +61,7 @@ const seq = [
   "    participant Caller",
   "    participant Main as Broker main",
   "    Caller->>Main: POST /messages/devices/{id}",
+  "    Main->>Main: look up the row (TC devices; they skip socket rows)",
   "    alt no row",
   "        Main-->>Caller: 404 Device is not connected",
   "    end",
@@ -113,10 +114,13 @@ try {
       check(!(await drawn.locator("pre").isVisible()), "the source is hidden while the diagram shows");
       const text = await drawn.locator(".mermaid-view svg").textContent();
       check(text.includes("Broker main") && text.includes("404 Device is not connected"), "the diagram has the participants and messages", text.slice(0, 200));
+      check(text.includes("TC devices; they skip"), "a ';' inside a message still draws, shown as ';'", text.slice(0, 300));
       const failed = page.locator(".mermaid-block.failed").first();
       await failed.waitFor({ timeout: 10_000 }).catch(() => {});
       check((await failed.count()) === 1 && (await failed.locator("pre").isVisible()), "a source that doesn't parse stays as code");
       check(await failed.locator(".mermaid-toggle").isHidden(), "…with no Code/Diagram switch");
+      const why = failed.locator(".mermaid-error");
+      check((await why.count()) === 1 && (await why.isVisible()) && /Couldn't draw this diagram/.test(await why.textContent()), "…and says on the block why it isn't drawn");
       await page.locator(".mermaid-block.drawn").nth(1).waitFor({ timeout: 10_000 }).catch(() => {});
       // (ids mermaid scopes by diagram: the svg, its styles' selector and its arrowhead markers)
       const ids = await page.$$eval(".mermaid-view [id*=mermaid-svg]", (els) => els.map((e) => e.id));
