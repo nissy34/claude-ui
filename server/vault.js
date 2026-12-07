@@ -74,6 +74,13 @@ export function createVault({ dir } = {}) {
     doc.secrets = seal(key, secrets);
     write();
   }
+  // A site removed while locked leaves its secret sealed: drop it once we can.
+  function dropOrphans() {
+    const ids = new Set(doc.sites.map((s) => s.id));
+    const orphans = Object.keys(secrets).filter((id) => !ids.has(id));
+    for (const id of orphans) delete secrets[id];
+    if (orphans.length) saveSecrets();
+  }
 
   // Start unlocked if the user chose to keep the key on disk.
   read();
@@ -83,6 +90,7 @@ export function createVault({ dir } = {}) {
       if (k.length === 32) {
         secrets = open(k, doc.secrets);
         key = k;
+        dropOrphans();
       }
     } catch {
       key = null;
@@ -125,6 +133,7 @@ export function createVault({ dir } = {}) {
       }
       secrets = open(k, doc.secrets);
       key = k;
+      dropOrphans();
       changed();
       return api.status();
     },
@@ -140,6 +149,7 @@ export function createVault({ dir } = {}) {
         if (!key) throw new Error('Unlock first');
         fs.writeFileSync(f.key, key.toString('base64'), { mode: 0o600 });
       } else fs.rmSync(f.key, { force: true });
+      changed();
       return api.status();
     },
     changePassphrase(oldPass, newPass) {
@@ -167,7 +177,10 @@ export function createVault({ dir } = {}) {
       if (!o) throw new Error('Give the sign-in page address, like https://login.example.com');
       username = String(username || '').trim();
       if (!username) throw new Error('Username is required');
-      let site = id ? doc.sites.find((s) => s.id === id) : doc.sites.find((s) => s.origin === o);
+      const taken = doc.sites.find((s) => s.origin === o);
+      if (taken && taken.id !== id) throw new Error(`A password is already saved for ${new URL(o).host} (${taken.label}). Edit that one instead.`);
+      let site = id ? doc.sites.find((s) => s.id === id) : null;
+      if (id && !site) throw new Error('That saved sign-in no longer exists');
       if (!site && !password) throw new Error('Password is required');
       if (!site) {
         if (doc.sites.length >= MAX_SITES) throw new Error('Too many saved sign-ins');
@@ -186,7 +199,7 @@ export function createVault({ dir } = {}) {
       if (key) {
         delete secrets[id];
         saveSecrets();
-      } else write(); // its secret stays sealed until the next unlocked save rewrites them
+      } else write(); // its secret stays sealed until the next unlock drops it (dropOrphans)
       changed();
       return api.status();
     },

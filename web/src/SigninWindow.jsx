@@ -51,7 +51,7 @@ export default function SigninWindow({ pages, active, infos, onPick, onClose, on
           <div className="empty-box signin-empty">All sign-ins finished.</div>
         )}
       </div>
-      {cur && !cur.done && <SavedLoginBar page={cur} onError={onError} />}
+      {cur && !cur.done && <SavedLoginBar key={cur.id} page={cur} onError={onError} />}
       <div className="signin-foot">
         <span className="muted">{cur?.done ? 'Signed in. This page closes by itself.' : 'Runs in the browser on the server. Your sign-in is kept there, so next time it may finish by itself.'}</span>
         {cur && !cur.done && (

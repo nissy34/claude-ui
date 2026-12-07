@@ -391,6 +391,7 @@ app.post('/internal/open-url', (req, res) => {
 app.get(
   '/internal/browser/:sid/screenshot',
   wrap(async (req, res) => {
+    if (!store.get(req.params.sid)) throw new Error('No such session'); // never a sign-in tab
     const buf = await browser.screenshot(req.params.sid, { type: 'jpeg', quality: 75, fullPage: req.query.full === '1' });
     res.type('image/jpeg').send(buf);
   })

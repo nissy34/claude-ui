@@ -59,6 +59,17 @@ v.unlock('my passphrase');
 check(v.lookup('https://login.example.com/').password === PASSWORD, 'unlock opens it');
 v.save({ id: v.status().sites[0].id, origin: 'https://login.example.com', username: 'other@example.com', password: '' });
 check(v.lookup('https://login.example.com/').password === PASSWORD, 'editing with an empty password keeps the saved one');
+const dup = (() => { try { v.save({ origin: 'https://login.example.com', username: 'x', password: 'y' }); } catch (e) { return e.message; } })();
+check(/already saved/.test(dup || '') && v.status().sites.length === 1, 'a second sign-in for the same site is refused, not overwritten', dup);
+v.save({ origin: 'https://gone.example.com', username: 'gone-user', password: 'gone-password-123' });
+const goneId = v.status().sites.find((x) => x.origin === 'https://gone.example.com').id;
+v.lock();
+v.remove(goneId);
+v.unlock('my passphrase');
+v.lock();
+v = createVault({ dir: vdir });
+v.unlock('my passphrase');
+check(v.status().sites.length === 1 && v.lookup('https://gone.example.com/').state === 'none', 'removed while locked: gone after unlock');
 v.remember(true);
 check((fs.statSync(path.join(vdir, 'sign-in-vault.key')).mode & 0o777) === 0o600, 'stay unlocked writes a 0600 key file');
 check(createVault({ dir: vdir }).status().unlocked, 'with the key file, a restart starts unlocked');
@@ -97,7 +108,9 @@ const idp = http.createServer((req, res) => {
     }
     if (u.pathname === '/user' && req.method === 'POST') {
       posts.user++;
-      return res.end(page(`<form method=post action="/pass?state=${u.searchParams.get('state')}"><h2>Enter password</h2><div>${f.get('loginfmt')}</div><input type=hidden name=user value="${f.get('loginfmt')}"><input name=passwd type=password placeholder=Password><button>Sign in</button></form>`));
+      // slow=1: like a React page, the password box is cleared on submit and a spinner shows for 2 s.
+      const slow = u.searchParams.get('state').startsWith('slow') ? `<script>document.forms[0].addEventListener('submit',e=>{const f=e.target;if(f.dataset.go)return;e.preventDefault();f.real.value=f.passwd.value;f.passwd.value='';f.dataset.go=1;setTimeout(()=>{f.passwd.name='x';f.real.name='passwd';f.submit()},2000)})</script>` : '';
+      return res.end(page(`<form method=post action="/pass?state=${u.searchParams.get('state')}"><h2>Enter password</h2><div>${f.get('loginfmt')}</div><input type=hidden name=user value="${f.get('loginfmt')}"><input type=hidden name=real><input name=passwd type=password placeholder=Password><button>Sign in</button></form>${slow}`));
     }
     if (u.pathname === '/pass' && req.method === 'POST') {
       posts.pass++;
@@ -191,9 +204,23 @@ try {
   await until(async () => cbHits.some((h) => h.includes('state=s2')), 30_000, 'callback after unlock');
   check(true, 'unlocking fills the waiting page and finishes the sign-in');
 
+  console.log('A page that clears the password box on submit is not called a failure');
+  for (const x of await pages()) await api(`/api/signin-pages/${x.id}/close`, { method: 'POST' });
+  await sleep(1000);
+  posts.user = posts.pass = 0;
+  await api('/api/signin-page', { method: 'POST', body: { url: authUrl('slow1') } });
+  const states = new Set();
+  await until(async () => {
+    for (const x of await pages()) states.add(x.fill?.state);
+    return cbHits.some((h) => h.includes('state=slow1'));
+  }, 30_000, 'callback on the slow page');
+  check(posts.pass === 1, 'sent once and signed in', posts);
+  check(!states.has('failed') && states.has('filled'), 'never shown as "asked again" while the page works', [...states]);
+
   console.log('Wrong saved password is sent once, not retried');
   posts.pass = 0;
-  await api('/api/saved-logins/save', { method: 'POST', body: { origin: idpOrigin, username: 'nissan@example.com', password: 'old-password' } });
+  const siteId = (await api('/api/saved-logins')).sites[0].id;
+  await api('/api/saved-logins/save', { method: 'POST', body: { id: siteId, origin: idpOrigin, username: 'nissan@example.com', password: 'old-password' } });
   await api('/api/signin-page', { method: 'POST', body: { url: authUrl('s3') } });
   const failed = await until(async () => (await pages()).find((p) => p.fill?.state === 'failed'), 30_000, 'failed state');
   await sleep(3000);

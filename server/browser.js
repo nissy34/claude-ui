@@ -169,7 +169,7 @@ function markLoginFields() {
   }
   if (user) user.setAttribute('data-cw-fill', 'user');
   if (pass) pass.setAttribute('data-cw-fill', 'pass');
-  return { user: !!user, userEmpty: !!user && !user.value, pass: !!pass, passEmpty: !!pass && !pass.value };
+  return { doc: performance.timeOrigin, user: !!user, userEmpty: !!user && !user.value, pass: !!pass, passEmpty: !!pass && !pass.value };
 }
 
 /** Try again on open sign-in pages (after saved sign-ins are unlocked or changed). */
@@ -187,55 +187,72 @@ function setFill(t, fill) {
   signinChanged();
 }
 
+// One run per tab at a time; a navigation during a run asks it to keep going a while longer.
 async function autofill(t) {
   if (!autofillLookup) return;
-  const gen = (t.fillGen = (t.fillGen || 0) + 1);
-  const deadline = Date.now() + 20_000; // single-page sign-ins draw their fields after load
-  while (gen === t.fillGen && !t.done && !t.page.isClosed() && Date.now() < deadline) {
-    for (const frame of t.page.frames()) {
-      let cred;
-      try {
-        cred = autofillLookup(frame.url());
-      } catch {
-        cred = null;
-      }
-      if (!cred || cred.state === 'none') continue;
-      if (cred.state === 'locked') {
-        setFill(t, { state: 'locked', site: cred.site });
-        continue;
-      }
-      const origin = new URL(frame.url()).origin;
-      const seen = await frame.evaluate(markLoginFields).catch(() => null);
-      if (!seen || (!seen.user && !seen.pass)) continue;
-      t.submitted ||= {};
-      const sent = t.submitted[origin] || {};
-      if (seen.pass && seen.passEmpty && sent.pass) {
-        // Asked for the password again after we sent it: leave it to the user.
-        setFill(t, { state: 'failed', site: cred.site });
-        return;
-      }
-      let last = null;
-      try {
-        if (seen.user && seen.userEmpty && !(sent.user && !seen.pass)) {
-          await frame.locator('[data-cw-fill="user"]').first().fill(cred.username, { timeout: 5000 });
-          last = 'user';
-        }
-        if (seen.pass && seen.passEmpty) {
-          await frame.locator('[data-cw-fill="pass"]').first().fill(cred.password, { timeout: 5000 });
-          last = 'pass';
-        }
-        if (!last) continue;
-        t.submitted[origin] = { ...sent, [last]: true };
-        setFill(t, { state: 'filled', site: cred.site });
-        await frame.locator(`[data-cw-fill="${last}"]`).first().press('Enter', { timeout: 5000 });
-      } catch {
-        // Never pass Playwright's message on: keep it simple and leave the page to the user.
-        setFill(t, { state: 'error', site: cred.site });
-        return;
-      }
+  t.fillUntil = Date.now() + 20_000; // single-page sign-ins draw their fields after load
+  if (t.filling) return;
+  t.filling = true;
+  try {
+    while (!t.done && !t.page.isClosed() && Date.now() < t.fillUntil) {
+      if ((await fillStep(t)) === 'stop') return;
+      await new Promise((r) => setTimeout(r, 700));
     }
-    await new Promise((r) => setTimeout(r, 700));
+  } finally {
+    t.filling = false;
   }
+}
+
+// Fills through element handles: a handle belongs to one document, so if the frame navigates (say,
+// to another site) between the origin check and the fill, Playwright fails instead of typing into the
+// new page. Each field is filled at most once per origin per tab.
+async function fillStep(t) {
+  for (const frame of t.page.frames()) {
+    let cred;
+    try {
+      cred = autofillLookup(frame.url());
+    } catch {
+      cred = null;
+    }
+    if (!cred || cred.state === 'none') continue;
+    if (cred.state === 'locked') {
+      setFill(t, { state: 'locked', site: cred.site });
+      continue;
+    }
+    const origin = new URL(frame.url()).origin;
+    const seen = await frame.evaluate(markLoginFields).catch(() => null);
+    if (!seen || (!seen.user && !seen.pass)) continue;
+    t.submitted ||= {};
+    const sent = (t.submitted[origin] ||= {});
+    if (sent.passDoc && seen.pass && seen.passEmpty && seen.doc !== sent.passDoc) {
+      // A new page asks for the password again after we sent it: leave it to the user.
+      setFill(t, { state: 'failed', site: cred.site });
+      return 'stop';
+    }
+    const fields = [];
+    if (seen.user && seen.userEmpty && !sent.user) fields.push(['user', cred.username]);
+    if (seen.pass && seen.passEmpty && !sent.pass) fields.push(['pass', cred.password]);
+    if (!fields.length) continue;
+    let h = null;
+    try {
+      for (const [kind, value] of fields) {
+        h = await frame.$(`[data-cw-fill="${kind}"]`);
+        if (!h || (await h.evaluate((el) => el.ownerDocument.location.origin)) !== origin) return 'again';
+        sent[kind] = true; // before filling: never twice, even if this fails half way
+        if (kind === 'pass') sent.passDoc = seen.doc;
+        await h.fill(value, { timeout: 3000 });
+      }
+      setFill(t, { state: 'filled', site: cred.site });
+      await h.press('Enter', { timeout: 3000 });
+    } catch {
+      // The page moved on under us (element gone): look again. Otherwise leave it to the user.
+      // Never pass Playwright's message on.
+      if (h && (await h.evaluate(() => 1).catch(() => null)) === null) return 'again';
+      setFill(t, { state: 'error', site: cred.site });
+      return 'stop';
+    }
+  }
+  return 'again';
 }
 
 const LOOPBACK_PAGE = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\//i;
