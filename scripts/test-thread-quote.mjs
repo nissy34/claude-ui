@@ -179,7 +179,8 @@ try {
     }
     await card.waitFor({ state: "detached", timeout: 5_000 });
     const p = await until(() => prompts().slice(before).find((x) => x.sessionId && x.prompt.includes("why a time limit?")), 20_000, "thread gets the reply");
-    check(p.prompt.includes(`> ${PASSAGE}\n\nwhy a time limit?`), "the thread's Claude gets the passage as a blockquote, the reply under it", p.prompt.slice(0, 400));
+    // Desktop: the reply was on the card; phone: it was typed in the box, after a <!-- message --> line.
+    check(p.prompt.includes(phone ? `> ${PASSAGE}\n\n<!-- message -->\nwhy a time limit?` : `> ${PASSAGE}\n\nwhy a time limit?`), "the thread's Claude gets the passage as a blockquote, the reply under it", p.prompt.slice(0, 400));
     const bq = page.locator(".pjp-thread .pjp-msg.user .bubble-quote").last();
     await bq.waitFor({ timeout: 10_000 });
     check((await bq.innerText()).includes(PASSAGE), "the sent bubble shows the quote set apart, not raw '>' lines");
@@ -271,7 +272,7 @@ try {
     await page.locator(".pj-composer-box .pjp-send").click();
     const p = await until(() => prompts().slice(before).find((x) => x.prompt.includes("when does it land?")), 20_000, "coordinator gets the message");
     const M = "<!-- reply -->";
-    const both = phone ? `${M}\n> ${PASSAGE}\n\n${M}\n> Started a thread\n\nwhen does it land?` : `${M}\n> ${PASSAGE}\n\nis that new?\n\n${M}\n> Started a thread\n\nwhich thread?\n\nwhen does it land?`;
+    const both = phone ? `${M}\n> ${PASSAGE}\n\n${M}\n> Started a thread\n\n<!-- message -->\nwhen does it land?` : `${M}\n> ${PASSAGE}\n\nis that new?\n\n${M}\n> Started a thread\n\nwhich thread?\n\n<!-- message -->\nwhen does it land?`;
     check(p.prompt.includes(both), "the coordinator gets both passages, each marked <!-- reply --> with its reply under it", p.prompt.slice(0, 400));
     const bubble = page.locator(".pj-chat .msg.user").filter({ hasText: "when does it land?" }).last();
     await bubble.waitFor({ timeout: 10_000 });
@@ -279,6 +280,8 @@ try {
     if (!phone) {
       check((await bubble.locator(".bubble-quote-note").first().innerText()).includes("is that new?"), "the first quote's reply sits right under it, before the second quote");
       check(/time limits[\s\S]*is that new\?[\s\S]*Started a thread[\s\S]*which thread\?/.test(await bubble.innerText()), "quote, reply, quote, reply in order");
+      check((await bubble.locator("hr.bubble-quote-split").count()) === 1, "a line sets the box text apart from the last quote's reply");
+      check(!(await bubble.innerText()).includes("<!--"), "no markers show in the bubble");
     }
     if (shots) await page.screenshot({ path: path.join(shots, `chat-${label}-sent.png`) });
     await ctx.close();
@@ -325,7 +328,7 @@ try {
     if (phone) await page.locator("button.send").click();
     else await page.keyboard.press("Enter");
     const p = await until(() => prompts().slice(before).find((x) => x.prompt.includes("and after that?")), 20_000, "chat gets the message");
-    check(p.prompt.includes(`> ${PASSAGE}\n\nand after that?`), "the chat's Claude gets the passage as a blockquote, the reply under it", p.prompt.slice(0, 400));
+    check(p.prompt.includes(phone ? `> ${PASSAGE}\n\n<!-- message -->\nand after that?` : `> ${PASSAGE}\n\nand after that?`), "the chat's Claude gets the passage as a blockquote, the reply under it", p.prompt.slice(0, 400));
     await ctx.close();
   }
 } catch (e) {

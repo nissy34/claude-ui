@@ -142,7 +142,7 @@ function SentImages({ images }) {
 }
 
 function QueuedMessage({ item, busy, onNow, onEdit, onRemove, onOpen, chats }) {
-  const [quoted, body] = splitQuote(splitAttachments(item.text)[0]);
+  const [quoted, body, split] = splitQuote(splitAttachments(item.text)[0]);
   const [open, setOpen] = useState(false);
   const long = item.text.length > 600 || item.text.split('\n').length > 8;
   return (
@@ -163,7 +163,7 @@ function QueuedMessage({ item, busy, onNow, onEdit, onRemove, onOpen, chats }) {
         </div>
       )}
       <div className={`bubble ${long && !open ? 'clamped' : ''}`} onClick={long && !open ? () => setOpen(true) : undefined}>
-        <BubbleQuotes quotes={quoted} />
+        <BubbleQuotes quotes={quoted} split={split} />
         <SentImages images={item.images} />
         <MentionText text={body} chats={withRefs(chats, item.refs)} onOpenChat={onOpen} />
         {offText(item.refs, body).length > 0 && (
@@ -200,7 +200,7 @@ function QueuedMessage({ item, busy, onNow, onEdit, onRemove, onOpen, chats }) {
 
 function UserMessage({ item, canEdit, onEdit, onOpen, onFork, chats }) {
   const [full, attached] = splitAttachments(item.text);
-  const [quoted, body] = splitQuote(full);
+  const [quoted, body, split] = splitQuote(full);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(item.text);
   if (editing) {
@@ -249,7 +249,7 @@ function UserMessage({ item, canEdit, onEdit, onOpen, onFork, chats }) {
         </div>
       )}
       <div className="bubble">
-        <BubbleQuotes quotes={quoted} />
+        <BubbleQuotes quotes={quoted} split={split} />
         <SentImages images={item.images} />
         <MentionText text={body} chats={withRefs(chats, item.refs)} onOpenChat={onOpen} />
         {offText(item.refs, body).length > 0 && (

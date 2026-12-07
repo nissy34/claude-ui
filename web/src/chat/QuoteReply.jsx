@@ -67,15 +67,21 @@ export function QuoteCards({ quotes, onRemove }) {
 }
 
 // The quoted passages at the top of a sent bubble (from splitQuote), each with its note.
-export function BubbleQuotes({ quotes }) {
+// split: the last passage has its own reply, so a line sets the message typed after it apart.
+export function BubbleQuotes({ quotes, split }) {
   if (!quotes?.length) return null;
   // Each passage, then its own reply under it.
-  return quotes.map((q, i) => (
-    <React.Fragment key={i}>
-      <div className="bubble-quote">{q.quote}</div>
-      {q.note && <div className="bubble-quote-note">{q.note}</div>}
-    </React.Fragment>
-  ));
+  return (
+    <>
+      {quotes.map((q, i) => (
+        <React.Fragment key={i}>
+          <div className="bubble-quote">{q.quote}</div>
+          {q.note && <div className="bubble-quote-note">{q.note}</div>}
+        </React.Fragment>
+      ))}
+      {split && <hr className="bubble-quote-split" />}
+    </>
+  );
 }
 
 export default function QuoteReply({ listRef, onSend, onQuote, disabled, quotable = QUOTABLE }) {

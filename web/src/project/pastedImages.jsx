@@ -218,10 +218,10 @@ export function SentFiles({ projectId, project, files, onOpen }) {
 export function TextWithImages({ projectId, project, text, onOpen }) {
   const [noImgs, imgs] = splitImages(text);
   const [rest, files] = splitFiles(noImgs);
-  const [quoted, body] = splitQuote(rest); // a select-to-reply passage leads the message
+  const [quoted, body, split] = splitQuote(rest); // a select-to-reply passage leads the message
   return (
     <>
-      <BubbleQuotes quotes={quoted} />
+      <BubbleQuotes quotes={quoted} split={split} />
       {imgs.length > 0 && <PastedImages projectId={projectId} project={project} rels={imgs} onOpen={onOpen} />}
       {body}
       {files.length > 0 && <SentFiles projectId={projectId} project={project} files={files} onOpen={onOpen} />}
