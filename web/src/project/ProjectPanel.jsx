@@ -125,6 +125,7 @@ export function threadLine(t, decisions) {
     if (t.error) return t.error;
   }
   if (t.status === 'queued') return 'Queued: waiting for a free slot';
+  if (t.backgroundOnly) return `Working in the background: ${t.background} task${t.background === 1 ? '' : 's'} running`;
   if (t.stuck) return 'No activity for a while: open it to check, or nudge it';
   return t.lastPost ? plain(t.lastPost.text) : plain(t.checklist?.steps?.find((s) => s.status === 'in_progress')?.step || '');
 }
@@ -754,7 +755,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
         />
         <div className="pjp-composer-foot">
           <AttachImageButton images={images} />
-          <span className="muted small">{t.status === 'working' ? 'Delivered when its current step ends' : t.status === 'resolved' ? 'Sending reopens it' : ''}</span>
+          <span className="muted small">{t.status === 'working' && !t.backgroundOnly ? 'Delivered when its current step ends' : t.status === 'resolved' ? 'Sending reopens it' : ''}</span>
           <span className="spacer" />
           <ThreadModelMenu project={project} t={t} reload={reload} onError={onError} />
           <ProjectUsageRing project={project} context={t.context} currentThread={t.id} onOpenThread={openThread} onFullUsage={onFullUsage} />
@@ -896,7 +897,7 @@ function ThreadModelMenu({ project, t, reload, onError }) {
       active={t.context?.model}
       title="This thread's model"
       onPick={(id) => projectAction(project.id, t.id, 'model', { model: id }).then(reload).catch(onError)}
-      note={t.status === 'working' ? 'Applies from its next turn; the current step finishes on the model it started with.' : 'Applies from its next turn, in the same conversation.'}
+      note={t.status === 'working' && !t.backgroundOnly ? 'Applies from its next turn; the current step finishes on the model it started with.' : 'Applies from its next turn, in the same conversation.'}
       footer={(close) =>
         picked !== def ? (
           <>

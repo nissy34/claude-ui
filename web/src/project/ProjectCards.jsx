@@ -14,12 +14,16 @@ export function Md({ text }) {
   return <div className="md" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
-export function StatusPill({ status, stuck, needsYou }) {
+const tasksWord = (n) => `${n} background task${n === 1 ? '' : 's'}`;
+
+/** background: running background tasks while there is no main turn (thread summary's backgroundOnly). */
+export function StatusPill({ status, stuck, needsYou, background = 0 }) {
   if (stuck) return <Pill tone="warn">Stuck</Pill>;
+  const bg = status === 'working' && background > 0;
   const pill = (
-    <Pill tone={STATUS_TONE[status]} className={`st-${status}`}>
+    <Pill tone={STATUS_TONE[status]} className={`st-${status}`} title={bg ? `No turn running; ${tasksWord(background)} still running (subagents or shells)` : undefined}>
       {status === 'working' && <span className="pulse-dot" />}
-      {STATUS_LABEL[status] || status}
+      {bg ? 'Working (background)' : STATUS_LABEL[status] || status}
     </Pill>
   );
   // Working with an open card: both are true, so both show.
@@ -76,7 +80,7 @@ export function ThreadCard({ projectId, thread, onOpen, onError, compact, action
     <Card className={`pj-thread ${compact ? 'compact' : ''} st-${t.status}`}>
       <div className="pj-thread-head" onClick={() => onOpen?.(t.id)} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && onOpen?.(t.id)}>
         <span className="pj-thread-title">{t.title}</span>
-        <StatusPill status={t.status} stuck={t.stuck} needsYou={t.needsYou} />
+        <StatusPill status={t.status} stuck={t.stuck} needsYou={t.needsYou} background={t.backgroundOnly ? t.background : 0} />
       </div>
       <div className="pj-thread-meta">
         <Progress progress={t.progress} />
