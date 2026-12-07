@@ -534,7 +534,7 @@ function FeedItem({ e, project, threads, decisions, onSelect, onError, openDoc, 
         <div className="msg user">
           {e.from?.kind === 'desktop' && <div className="from-label">From Claude Desktop</div>}
           <div className="bubble">
-            <TextWithImages projectId={project.id} text={b.text} />
+            <TextWithImages projectId={project.id} project={project} text={b.text} onOpen={shownDoc ? openDoc : undefined} />
           </div>
           <Reactions list={project.reactions[e.id]} />
         </div>

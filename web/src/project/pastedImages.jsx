@@ -110,13 +110,24 @@ export function splitImages(text) {
   return [text.slice(0, m.index), rels];
 }
 
-export function PastedImages({ projectId, rels }) {
+/** A library file as a reader item (ProjectDocs), opened inline from its signed URL. */
+export const libraryDoc = (project, rel) => ({
+  key: 'lib:' + rel,
+  title: rel.split('/').pop(),
+  path: rel,
+  url: project.libraryBase ? project.libraryBase.replace(/\/$/, '') + '/' + rel.split('/').map(encodeURIComponent).join('/') : `/api/cprojects/${project.id}/library/file?path=${encodeURIComponent(rel)}`,
+});
+
+// onOpen (given while the project's reader is open): a picture opens there, with the message's other
+// pictures to step through, beside the conversation. Otherwise it enlarges in a lightbox.
+export function PastedImages({ projectId, project, rels, onOpen }) {
   const [big, setBig] = useState(null);
   const href = (p) => `/api/cprojects/${projectId}/library/file?path=${encodeURIComponent(p)}`;
+  const group = project ? rels.map((p) => libraryDoc(project, p)) : [];
   return (
     <div className="sent-images">
-      {rels.map((p) => (
-        <button key={p} type="button" className="sent-image" title="Click to enlarge" onClick={() => setBig(href(p))}>
+      {rels.map((p, i) => (
+        <button key={p} type="button" className="sent-image" title={onOpen ? 'Click to open' : 'Click to enlarge'} onClick={() => (onOpen && project ? onOpen({ ...group[i], group }) : setBig(href(p)))}>
           <img src={href(p)} alt={p.split('/').pop()} loading="lazy" />
         </button>
       ))}
@@ -126,13 +137,13 @@ export function PastedImages({ projectId, rels }) {
 }
 
 /** A user's message text, with its attached pictures as thumbnails above it. */
-export function TextWithImages({ projectId, text }) {
+export function TextWithImages({ projectId, project, text, onOpen }) {
   const [rest, imgs] = splitImages(text);
   const [quoted, body] = splitQuote(rest); // a select-to-reply passage leads the message
   return (
     <>
       {quoted && <div className="bubble-quote">{quoted}</div>}
-      {imgs.length > 0 && <PastedImages projectId={projectId} rels={imgs} />}
+      {imgs.length > 0 && <PastedImages projectId={projectId} project={project} rels={imgs} onOpen={onOpen} />}
       {body}
     </>
   );

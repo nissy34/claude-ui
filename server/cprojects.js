@@ -25,7 +25,7 @@ import { carriedShellDir, ownsPr, prStatus } from './pr-status.js';
 import { prOpts } from './pr-cache.js';
 import { worktreesOf } from './workspace.js';
 import { HOOK_MATCHER, classifyPath, inside, realPath, touchedPaths } from './thread-worktrees.js';
-import { rawUrl } from './artifacts.js';
+import { libraryUrl, rawUrl } from './artifacts.js';
 import { cleanEnv, runSetup, sandboxSupport, setupSummary, SETUP_MAX, cleanNetwork, cleanDomain, domainAllowed, networkSettings } from './project-env.js';
 export { NETWORK_ACCESS, cleanDomain, domainAllowed, networkSettings } from './project-env.js';
 import { parseEnv, setProjectEnvProvider } from './environments.js';
@@ -1910,6 +1910,8 @@ export class Project {
       rateLimit: this.rateLimitWindows(coord),
       limit: this.state.limit,
       libraryDir: this.libraryDir,
+      // Signed base for library files (+ the encoded relative path), so the page can open them inline.
+      libraryBase: libraryUrl(this.id, ''),
       running: this.runningThreadTurns(),
       view: this.viewInfo(),
     };

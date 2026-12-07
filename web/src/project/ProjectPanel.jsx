@@ -636,7 +636,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
               return (
                 <div key={e.id} className="pjp-msg user">
                   <div className="pjp-bubble">
-                    <TextWithImages projectId={project.id} text={b.text} />
+                    <TextWithImages projectId={project.id} project={project} text={b.text} onOpen={docs?.isOpen ? docs.open : undefined} />
                   </div>
                 </div>
               );

@@ -163,6 +163,32 @@ try {
       await page.locator(".pj-right .pjp-composer textarea").press("Enter");
       await until(async () => (await api(`/api/cprojects/${project.id}/threads/${t.id}/feed`)).feed.some((e) => e.type === "user.message" && /add a diagram/.test(e.body.text)), 10_000, "message reached the thread");
       check(await docs.isVisible(), "desktop: a message sent to the thread while reading leaves the reader open");
+      // A picture in a message opens in the reader too (with the message's other pictures), not a lightbox.
+      const lib = path.join(tmp, "data", "cprojects", project.id, "library", "uploads");
+      const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+      fs.writeFileSync(path.join(lib, "shot-a.png"), png);
+      fs.writeFileSync(path.join(lib, "shot-b.png"), png);
+      await api(`/api/cprojects/${project.id}/threads/${t.id}/message`, { method: "POST", body: { text: `see these\n\nAttached images:\n- ${path.join(lib, "shot-a.png")}\n- ${path.join(lib, "shot-b.png")}` } });
+      const shot = page.locator(".pjp-thread .sent-image").nth(1);
+      await shot.waitFor({ timeout: 15_000 });
+      // Reader closed: the picture just enlarges.
+      await docs.locator('button[title="Close panel"]').click();
+      await shot.click();
+      const lb = page.locator(".lightbox");
+      await lb.waitFor({ timeout: 5_000 });
+      check((await page.locator(".side-panel.pj-docs").count()) === 0, "desktop: with the reader closed, a picture enlarges in a lightbox");
+      if (shots) await page.screenshot({ path: path.join(shots, "desktop-image-lightbox.png") });
+      await lb.click({ position: { x: 5, y: 300 } });
+      await lb.waitFor({ state: "detached", timeout: 5_000 });
+      // Reader open: the picture opens in it, beside the thread.
+      await page.locator(".pjp-arts .pjp-art-chip").click();
+      await docs.waitFor({ timeout: 5_000 });
+      await shot.click();
+      await docs.locator(".art-image img").waitFor({ timeout: 10_000 });
+      check((await docs.locator(".pj-docs-name, .panel-tab.on").first().innerText()).includes("shot-b.png") && (await docs.locator(".pj-docs-nav").innerText()).includes("2 of 2"), "desktop: a picture in a thread message opens in the reader, with its message's pictures");
+      check((await page.locator(".lightbox, .img-lightbox").count()) === 0 && (await page.locator(".pj-right .pjp-composer textarea").isVisible()), "desktop: no lightbox covers the thread");
+      check(await docs.locator(".art-image img").evaluate((im) => im.complete && im.naturalWidth > 0), "desktop: the picture loads");
+      if (shots) await page.screenshot({ path: path.join(shots, "desktop-image-in-reader.png") });
       // The thread's card in the feed opens with the same list.
       await page.locator(".pjp-thread .pj-published", { hasText: "Test plan" }).click();
       await docs.locator(".art-doc .md h1", { hasText: "Test plan" }).waitFor({ timeout: 10_000 });
