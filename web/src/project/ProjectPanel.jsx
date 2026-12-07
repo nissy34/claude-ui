@@ -2,7 +2,7 @@
 // (instructions, memory, files). The project chat stays on the left.
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, timeAgo } from '../api.js';
-import { Button, IconButton, Input, Menu, MenuSeparator, Modal, ModalBody, ModalHead, Spinner, Textarea } from '../ui/index.jsx';
+import { Button, IconButton, Input, Menu, MenuItem, MenuSeparator, Modal, ModalBody, ModalHead, Spinner, Textarea, useDismiss } from '../ui/index.jsx';
 import { confirmDialog, promptDialog } from '../ui/dialogs.jsx';
 import { DecisionCard, Md, MemoryUpdate, PublishedCard, publishedDoc } from './ProjectCards.jsx';
 import { ProjectMemory } from './ProjectFiles.jsx';
@@ -322,11 +322,65 @@ function ThreadRow({ t, project, onOpen }) {
 }
 
 // ---------------------------------------------------------------- one thread, in the panel
+/**
+ * What a thread made, oldest first, as reader items: pages it published (its feed's cards) and the
+ * files it left in its library folder. Each carries the whole list, so the reader can step through it.
+ */
+export function threadArtifacts(feed, files) {
+  const list = [
+    ...(feed || []).filter((e) => e.type === 'artifact.published').map((e) => ({ ...publishedDoc(e.body), at: Date.parse(e.ts) || 0 })),
+    ...(files || []).map((f) => ({ key: 'lib:' + f.path, title: f.path.split('/').pop(), path: f.path, url: f.url, at: f.modified || 0 })),
+  ].sort((a, b) => a.at - b.at);
+  return list.map((x) => ({ ...x, group: list }));
+}
+
+/** A chip above the thread's composer for the newest thing it made; the others are one click away. */
+function ThreadArtifacts({ list, docs }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef(null);
+  useDismiss(open, () => setOpen(false), root);
+  if (!list.length || !docs) return null;
+  const newest = list[list.length - 1];
+  const shownKey = docs.isOpen ? docs.tab : null;
+  const show = (x) => (setOpen(false), docs.open(x));
+  return (
+    <div className="pjp-arts" ref={root}>
+      <button className={`pjp-art-chip ${shownKey === newest.key ? 'on' : ''}`} onClick={() => show(newest)} title={newest.path}>
+        <span className="pjp-art-ico" aria-hidden="true">
+          ▤
+        </span>
+        <span className="pjp-art-name">{newest.title}</span>
+      </button>
+      {list.length > 1 && (
+        <div className="menu-wrap">
+          <button className="pjp-art-more" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)} title="Everything this thread made">
+            {list.length} artifacts ⌄
+          </button>
+          {open && (
+            <Menu place="up" align="right" className="pjp-art-menu">
+              {[...list].reverse().map((x) => (
+                <MenuItem key={x.key} on={shownKey === x.key} onClick={() => show(x)} hint={x.key.startsWith('art:') ? 'Published page' : 'File'}>
+                  <span className="pjp-art-name">{x.title}</span>
+                </MenuItem>
+              ))}
+            </Menu>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, onFullUsage, reload, side, docs }) {
   const t = project.threads.find((x) => x.id === threadId);
   const [feedRaw, setFeed] = useState(null);
   // The feed of the thread shown (null while it loads, also right after switching threads).
   const feed = feedRaw?.tid === threadId ? feedRaw.list : null;
+  const files = feedRaw?.tid === threadId ? feedRaw.files : null;
+  // What it made, for the chip above the composer; opened from anywhere in the thread, the reader can
+  // step through all of it.
+  const arts = useMemo(() => threadArtifacts(feed, files), [feed, files]);
+  const openArt = (d) => docs?.open(arts.find((x) => x.key === d.key) || d);
   const [perms, setPerms] = useState([]);
   const [text, setText] = useState('');
   const [menu, setMenu] = useState(false);
@@ -342,7 +396,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
     // A late answer for the thread shown before must not land in this one.
     let gone = false;
     api(`/api/cprojects/${project.id}/threads/${threadId}/feed`)
-      .then((r) => gone || (setFeed({ tid: threadId, list: r.feed }), setPerms(r.permissions || [])))
+      .then((r) => gone || (setFeed({ tid: threadId, list: r.feed, files: r.files || [] }), setPerms(r.permissions || [])))
       .catch((e) => gone || onError(e));
     return () => {
       gone = true;
@@ -358,7 +412,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
     if (!unseen.length) return;
     unseen.forEach((e) => {
       e.body.unseen = false;
-      docs.open(publishedDoc(e.body));
+      openArt(publishedDoc(e.body));
     });
     api(`/api/sessions/${threadId}/artifacts/seen`, { method: 'POST', body: { paths: unseen.map((e) => e.body.path) } }).catch(() => {});
   }, [feed, !!side?.side]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -603,7 +657,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
             case 'artifact.published':
               return (
                 <div key={e.id} className="pjp-msg">
-                  <PublishedCard body={b} shown={docs?.isOpen && docs.tab === publishedDoc(b).key} onOpen={docs?.open} />
+                  <PublishedCard body={b} shown={docs?.isOpen && docs.tab === publishedDoc(b).key} onOpen={openArt} />
                 </div>
               );
             case 'thread.post':
@@ -702,6 +756,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
         )}
       </div>
       <div className="pjp-dock">
+        <ThreadArtifacts key={'arts' + threadId} list={arts} docs={docs} />
         <PinnedChecklist key={threadId} checklist={t.checklist} status={t.status} />
         {threadPrs(t).length ? (
           threadPrs(t).map((pr, _, all) => (

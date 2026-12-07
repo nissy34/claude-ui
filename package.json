@@ -17,6 +17,7 @@
     "test:thread-panels": "node scripts/test-thread-panels.mjs",
     "test:project-docs": "node scripts/test-project-docs.mjs",
     "test:published-open": "node scripts/test-published-open.mjs",
+    "test:thread-artifacts": "node scripts/test-thread-artifacts.mjs",
     "test:thread-images": "node scripts/test-thread-images.mjs",
     "test:thread-quote": "node scripts/test-thread-quote.mjs",
     "test:thread-perms": "node scripts/test-thread-perms.mjs",

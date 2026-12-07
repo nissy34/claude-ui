@@ -1,16 +1,39 @@
-// The project page's own side panel for the project's files and artifacts (Context tab): the same
-// right-hand panel a chat opens its artifacts in, with a tab per opened item. It needs no thread,
-// so it stands in for a thread's Changes panel while open. On a phone it covers the screen.
+// The project page's reader for files and artifacts: published pages, library files, the Context tab.
+// It opens as a large column beside the conversation it was opened from, so the person keeps reading
+// and talking at once: opened from a thread (or the Threads / Context panel) it takes the project
+// chat's place on the left and the thread stays on the right with its composer; opened from the
+// project chat it sits to the chat's right. On a phone it covers the screen.
+// A tab per opened item; an item opened from a thread's artifact list also steps through that list
+// ("1 of 3"), in place.
 import React, { useCallback, useState } from 'react';
 import ArtifactView from '../chat/ArtifactView.jsx';
 import { IconButton } from '../ui/index.jsx';
-import { useResizable } from '../ui/resizable.jsx';
 
-/** Open items ({ key, title, path, url }), the shown one, and the wide toggle. */
+/** Open items ({ key, title, path, url, group? }), the shown one, and where it was opened from. */
 export function useProjectDocs() {
-  const [docs, setDocs] = useState({ items: [], tab: null, wide: false });
-  // Opening an item already open just shows it; the panel keeps at most 6 tabs.
-  const open = useCallback((item) => setDocs((d) => ({ ...d, items: d.items.some((x) => x.key === item.key) ? d.items : [...d.items, item].slice(-6), tab: item.key })), []);
+  const [docs, setDocs] = useState({ items: [], tab: null, from: 'panel' });
+  // Opening an item already open just shows it; the reader keeps at most 6 tabs.
+  // from: 'chat' (the project chat) or 'panel' (a thread, the Threads or Context panel).
+  const open = useCallback(
+    (item, from = 'panel') =>
+      setDocs((d) => {
+        const at = d.items.findIndex((x) => x.key === item.key);
+        const items = at >= 0 ? d.items.map((x, i) => (i === at ? { ...x, ...item, group: item.group || x.group } : x)) : [...d.items, item].slice(-6);
+        return { ...d, items, tab: item.key, from };
+      }),
+    []
+  );
+  // Step to another item of the shown item's list: it replaces that tab rather than adding one.
+  const replace = useCallback(
+    (key, item) =>
+      setDocs((d) => {
+        const rest = d.items.filter((x) => x.key !== item.key);
+        const at = rest.findIndex((x) => x.key === key);
+        const items = at >= 0 ? rest.map((x, i) => (i === at ? item : x)) : [...rest, item].slice(-6);
+        return { ...d, items, tab: item.key };
+      }),
+    []
+  );
   const closeItem = useCallback(
     (key) =>
       setDocs((d) => {
@@ -21,41 +44,64 @@ export function useProjectDocs() {
   );
   const close = useCallback(() => setDocs((d) => (d.items.length ? { ...d, items: [], tab: null } : d)), []);
   const setTab = useCallback((tab) => setDocs((d) => ({ ...d, tab })), []);
-  const toggleWide = useCallback(() => setDocs((d) => ({ ...d, wide: !d.wide })), []);
-  return { ...docs, isOpen: docs.items.length > 0, open, closeItem, close, setTab, toggleWide };
+  const setFrom = useCallback((from) => setDocs((d) => (d.from === from ? d : { ...d, from })), []);
+  return { ...docs, isOpen: docs.items.length > 0, open, replace, closeItem, close, setTab, setFrom };
 }
 
 export default function ProjectDocs({ ctl }) {
-  const { items, tab, wide } = ctl;
-  const resize = useResizable(wide ? 'panel-wide' : 'panel', { edge: 'left', min: 320, max: () => window.innerWidth - 420, label: 'Resize side panel' });
+  const { items, tab } = ctl;
   const shown = items.find((x) => x.key === tab) || items[items.length - 1];
   if (!shown) return null;
+  const group = shown.group?.length > 1 ? shown.group : null;
+  const at = group ? group.findIndex((x) => x.key === shown.key) : -1;
+  const step = (d) => {
+    const next = group[(at + d + group.length) % group.length];
+    ctl.replace(shown.key, { ...next, group });
+  };
   return (
-    <aside className={`side-panel pj-docs ${wide ? 'wide' : ''}`} ref={resize.ref} style={resize.style} aria-label="Project files">
-      {resize.handle}
-      <div className="panel-head">
-        <div className="panel-tabs">
-          {items.map((x) => (
-            <button key={x.key} className={`panel-tab ${x.key === shown.key ? 'on' : ''}`} onClick={() => ctl.setTab(x.key)} title={x.path}>
-              {x.title}
-              <span
-                role="button"
-                aria-label={`Close ${x.title}`}
-                style={{ marginLeft: 6, opacity: 0.6 }}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  ctl.closeItem(x.key);
-                }}
-              >
-                ×
-              </span>
-            </button>
-          ))}
-        </div>
-        <IconButton className="hide-mobile" title={wide ? 'Narrower' : 'Wider'} onClick={ctl.toggleWide}>
-          {wide ? '⇥' : '⇤'}
-        </IconButton>
-        <IconButton title="Close panel" onClick={ctl.close}>
+    <aside className={`side-panel pj-docs from-${ctl.from}`} aria-label="Project files">
+      <div className="panel-head pj-docs-head">
+        {items.length > 1 ? (
+          <div className="panel-tabs">
+            {items.map((x) => (
+              <button key={x.key} className={`panel-tab ${x.key === shown.key ? 'on' : ''}`} onClick={() => ctl.setTab(x.key)} title={x.path}>
+                {x.title}
+                <span
+                  role="button"
+                  aria-label={`Close ${x.title}`}
+                  style={{ marginLeft: 6, opacity: 0.6 }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    ctl.closeItem(x.key);
+                  }}
+                >
+                  ×
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="pj-docs-title" title={shown.path}>
+            <span className="pj-docs-ico" aria-hidden="true">
+              ▤
+            </span>
+            <span className="pj-docs-name">{shown.title}</span>
+          </div>
+        )}
+        {group && at >= 0 && (
+          <div className="pj-docs-nav" aria-label="This thread's artifacts">
+            <span className="muted small">
+              {at + 1} of {group.length}
+            </span>
+            <IconButton title="Previous" aria-label="Previous artifact" onClick={() => step(-1)}>
+              ‹
+            </IconButton>
+            <IconButton title="Next" aria-label="Next artifact" onClick={() => step(1)}>
+              ›
+            </IconButton>
+          </div>
+        )}
+        <IconButton title="Close panel" aria-label="Close reader" onClick={ctl.close}>
           ✕
         </IconButton>
       </div>
