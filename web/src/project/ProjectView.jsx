@@ -97,12 +97,12 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
   const waiting = project.threads.filter(needsYou).length;
   const thread = threadId ? project.threads.find((t) => t.id === threadId) : null;
   const threadSideOpen = !!(side.side && thread);
-  // Three columns need a wide window. Below that the reader takes the place of the column it was not
-  // opened from: from a thread, the project chat steps aside and the thread stays beside it; from the
-  // project chat, the panel does. A thread's own panel (Changes, Browser, Terminal) moves the chat.
-  const docsMain = docs.isOpen && !narrow;
-  const showChat = narrow ? mobileView === 'chat' : threadSideOpen ? roomy : !docsMain || docs.from === 'chat' || roomy;
-  const showPanel = narrow ? mobileView === 'panel' : !docsMain || docs.from !== 'chat' || roomy;
+  // The reader is a large window floating over the project chat; the thread or panel on the right stays
+  // usable beside it. A thread's own panel (Changes, Browser, Terminal) moves the chat aside (and closes
+  // the reader). On a phone the reader covers the screen.
+  const docsPop = docs.isOpen && !narrow;
+  const showChat = narrow ? mobileView === 'chat' : threadSideOpen && !docsPop ? roomy : true;
+  const showPanel = narrow ? mobileView === 'panel' : true;
   return (
     <div className="pj pj-split" ref={pjRef}>
       {showChat && (
@@ -143,11 +143,11 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
           </div>
           <Banners project={project} reload={reload} onError={onError} onCreate={onCreate} />
           <ProjectChat project={project} reload={reload} openThread={openThread} onSelect={onSelect} onError={onError} onFullUsage={() => setSettings('usage')} onModels={() => setSettings('general')} openDoc={openChatDoc} shownDoc={docs.isOpen ? docs.tab : null} />
+          {docsPop && <ProjectDocs ctl={docs} popup />}
         </div>
       )}
-      {docsMain && <ProjectDocs ctl={docs} />}
       {showPanel && (
-        <div className={`pj-right ${showChat || docsMain ? '' : 'grow'}`} ref={resize.ref} style={resize.style}>
+        <div className={`pj-right ${showChat ? '' : 'grow'}`} ref={resize.ref} style={resize.style}>
           {resize.handle}
           {narrow && (
             <div className="pj-mobile-back">

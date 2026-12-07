@@ -169,7 +169,7 @@ try {
     await panel.locator(".art-text").waitFor({ timeout: 10_000 });
     const logText = await until(async () => { const x = await panel.locator(".art-text").innerText(); return x.includes("step 2") && x; }, 5_000, "log text").catch(() => panel.locator(".art-text").innerText());
     check(logText.includes("step 2 ok"), `${label}: a log file shows as text`, logText);
-    if (!phone) check((await page.locator(".pj-left").count()) === 0, `${label}: the project chat steps aside for the panel`);
+    if (!phone) check((await page.locator(".pj-left > .pj-docs-pop > .pj-docs").count()) === 1 && (await page.locator(".pj-right").count()) === 1, `${label}: the panel is a popup over the project chat, the right column stays`);
 
     // Text stays readable: what the page paints behind its text contrasts with the text, in either theme.
     for (const name of ["themed.html", "plain.html"]) {
@@ -200,7 +200,7 @@ try {
     await panel.locator('button[title="Close panel"]').click();
     await page.waitForTimeout(200);
     check((await page.locator(".side-panel").count()) === 0, `${label}: ✕ closes the panel`);
-    if (!phone) check((await page.locator(".pj-left").count()) === 1, `${label}: the project chat comes back`);
+    if (!phone) check((await page.locator(".pj-docs-pop").count()) === 0, `${label}: the popup is gone`);
 
     if (!phone) {
       // Only one side panel: opening the thread's Changes panel closes the file panel.

@@ -60,7 +60,8 @@ const TEXT_RE = /\.(txt|log|json|ya?ml|toml|ini|cfg|conf|sh|bash|zsh|py|rb|go|rs
 // Shows an HTML page or dashboard, image, SVG, Markdown, PDF or CSV file Claude made.
 // Give `url` (an already signed /raw or /lib URL) to skip looking one up for a session's file.
 // onNavigate(path | null) hears when a link inside a document opens another file here (null: back at the first).
-export default function ArtifactView({ sessionId, path: basePath, refreshKey, url: givenUrl, onNavigate }) {
+// A new resetKey (the same item opened again) goes back to the first document.
+export default function ArtifactView({ sessionId, path: basePath, refreshKey, url: givenUrl, onNavigate, resetKey }) {
   const [baseUrl, setUrl] = useState(givenUrl || null);
   // Documents opened from links inside this one, newest last: { path, url, hash, scroll }.
   const [nav, setNav] = useState([]);
@@ -77,6 +78,17 @@ export default function ArtifactView({ sessionId, path: basePath, refreshKey, ur
   const cur = nav[nav.length - 1];
   const url = cur ? cur.url : baseUrl;
   const path = cur ? cur.path : basePath;
+  const firstReset = useRef(true);
+  useEffect(() => {
+    if (firstReset.current) return void (firstReset.current = false);
+    // Opened again: fetch it afresh (it may have been republished), and leave any linked file.
+    setReload((r) => r + 1);
+    if (!nav.length) return;
+    pending.current = null;
+    setText(null);
+    setError('');
+    setNav([]);
+  }, [resetKey]);
   const navPath = cur?.path || null;
   useEffect(() => onNavigate?.(navPath), [navPath]);
   const kind = artifactKind(path) || ((givenUrl || cur) && TEXT_RE.test(path) ? 'text' : null);

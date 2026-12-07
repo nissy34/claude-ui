@@ -1,11 +1,10 @@
 // The project page's reader for files and artifacts: published pages, library files, the Context tab.
-// It opens as a large column beside the conversation it was opened from, so the person keeps reading
-// and talking at once: opened from a thread (or the Threads / Context panel) it takes the project
-// chat's place on the left and the thread stays on the right with its composer; opened from the
-// project chat it sits to the chat's right. On a phone it covers the screen.
+// On a desktop it is a large popup window floating over the project chat (like the native Claude app),
+// and the thread or panel on the right stays usable beside it, so the person keeps reading and talking
+// at once. Clicking outside it (over the chat) or Esc closes it. On a phone it covers the screen.
 // A tab per opened item; an item opened from a thread's artifact list also steps through that list
 // ("1 of 3"), in place.
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import ArtifactView from '../chat/ArtifactView.jsx';
 import { IconButton } from '../ui/index.jsx';
 
@@ -18,7 +17,7 @@ export function useProjectDocs() {
     (item, from = 'panel') =>
       setDocs((d) => {
         const at = d.items.findIndex((x) => x.key === item.key);
-        // Opened again: `n` remounts the reader, so a tab that followed links shows the item itself.
+        // Opened again: `n` takes the reader back to the item itself if it followed links.
         const items = at >= 0 ? d.items.map((x, i) => (i === at ? { ...x, ...item, group: item.group || x.group, n: (x.n || 0) + 1 } : x)) : [...d.items, item].slice(-6);
         return { ...d, items, tab: item.key, from };
       }),
@@ -49,8 +48,22 @@ export function useProjectDocs() {
   return { ...docs, isOpen: docs.items.length > 0, open, replace, closeItem, close, setTab, setFrom };
 }
 
-export default function ProjectDocs({ ctl }) {
+export default function ProjectDocs({ ctl, popup = false }) {
   const { items, tab } = ctl;
+  // Esc closes the popup, unless the person is typing somewhere (the thread's composer stays live).
+  useEffect(() => {
+    if (!popup) return;
+    const onKey = (e) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || document.fullscreenElement) return;
+      const el = document.activeElement;
+      if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
+      // An open dialog, picture, menu or quote popover takes Esc first.
+      if (document.querySelector('.modal, .lightbox, .menu, [role="menu"], .qr-pop')) return;
+      ctl.close();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [popup, ctl.close]);
   // A file opened from a link inside a document: the tab shows its name instead (by item key).
   const [linked, setLinked] = useState({});
   // Only the shown tab: a tab switched away from reopens at its own item.
@@ -63,8 +76,8 @@ export default function ProjectDocs({ ctl }) {
     const next = group[(at + d + group.length) % group.length];
     ctl.replace(shown.key, { ...next, group });
   };
-  return (
-    <aside className={`side-panel pj-docs from-${ctl.from}`} aria-label="Project files">
+  const reader = (
+    <aside className={`side-panel pj-docs from-${ctl.from}`} aria-label="Project files" role={popup ? 'dialog' : undefined}>
       <div className="panel-head pj-docs-head">
         {items.length > 1 ? (
           <div className="panel-tabs">
@@ -112,7 +125,8 @@ export default function ProjectDocs({ ctl }) {
       </div>
       <div className="panel-body">
         <ArtifactView
-          key={`${shown.key}:${shown.n || 0}`}
+          key={shown.key}
+          resetKey={shown.n || 0}
           url={shown.url}
           path={shown.path}
           refreshKey={0}
@@ -120,5 +134,12 @@ export default function ProjectDocs({ ctl }) {
         />
       </div>
     </aside>
+  );
+  if (!popup) return reader;
+  return (
+    <div className="pj-docs-pop">
+      <div className="pj-docs-scrim" onClick={ctl.close} aria-hidden="true" />
+      {reader}
+    </div>
   );
 }
