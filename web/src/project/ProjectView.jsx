@@ -714,9 +714,23 @@ function NewThreadDialog({ project, onClose, onError, onDone }) {
 }
 
 // ---------------------------------------------------------------- thread bar (above a thread's chat)
+// Set by the bar's "decisions waiting" chip: the Conversation scrolls to the first open card
+// instead of the bottom once its feed is on screen.
+let focusDecisionNext = false;
+function focusOpenDecision(root = document) {
+  const card = root.querySelector('.pj-conversation .pj-decision:not(.answered)');
+  if (!card) return false;
+  focusDecisionNext = false;
+  card.scrollIntoView({ block: 'start' });
+  card.classList.add('flash');
+  setTimeout(() => card.classList.remove('flash'), 1200);
+  return true;
+}
 export function ThreadBar({ session, onSelect, onError, view = 'log', setView }) {
   const [project] = useProject(session.cproject, onError);
   const [open, setOpen] = useState(false);
+  // Open decisions sit behind a compact chip: as full cards they filled the view above the log.
+  const [decOpen, setDecOpen] = useState(false);
   if (!project) return null;
   const isCoord = project.coordinatorId === session.id;
   const t = project.threads.find((x) => x.id === session.id);
@@ -742,6 +756,22 @@ export function ThreadBar({ session, onSelect, onError, view = 'log', setView })
         {t.progress && (
           <button className="linklike small" onClick={() => setOpen((o) => !o)}>
             {t.checklist?.title || 'Checklist'} {t.progress.done}/{t.progress.total} {open ? '▾' : '▸'}
+          </button>
+        )}
+        {decisions.length > 0 && (
+          <button
+            className="pj-dec-chip"
+            aria-expanded={setView ? undefined : decOpen}
+            title={setView ? 'Go to the open decisions in the Conversation' : decOpen ? 'Hide the open decisions' : 'Show the open decisions'}
+            onClick={() => {
+              if (!setView) return setDecOpen((o) => !o);
+              // The cards live in the Conversation, where they were posted: go there and scroll to the first open one.
+              focusDecisionNext = true;
+              if (view === 'conversation') focusOpenDecision();
+              else setView('conversation');
+            }}
+          >
+            {decisions.length === 1 ? '1 decision' : `${decisions.length} decisions`} waiting {setView ? '›' : decOpen ? '▾' : '▸'}
           </button>
         )}
         <span className="spacer" />
@@ -787,11 +817,13 @@ export function ThreadBar({ session, onSelect, onError, view = 'log', setView })
           ))}
         </div>
       )}
-      {decisions.map((d) => (
-        <div key={d.id} className="pj-threadbar-dec">
-          <DecisionCard projectId={project.id} decision={d} threadTitle={t.title} onError={onError} />
+      {!setView && decOpen && decisions.length > 0 && (
+        <div className="pj-threadbar-dec">
+          {decisions.map((d) => (
+            <DecisionCard key={d.id} projectId={project.id} decision={d} threadTitle={t.title} onError={onError} />
+          ))}
         </div>
-      ))}
+      )}
     </div>
   );
 }
@@ -935,7 +967,9 @@ export function ThreadConversation({ session, onSelect, onError }) {
       .catch(onError);
   }, [project?.lastActivity, session.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
-    if (ref.current) ref.current.scrollTop = ref.current.scrollHeight;
+    if (!ref.current) return;
+    if (focusDecisionNext && feed && focusOpenDecision(ref.current)) return;
+    ref.current.scrollTop = ref.current.scrollHeight;
   }, [feed?.length]);
   if (!project || !feed)
     return (
@@ -948,7 +982,7 @@ export function ThreadConversation({ session, onSelect, onError }) {
   const decisions = Object.fromEntries(project.decisions.map((d) => [d.id, d]));
   const t = project.threads.find((x) => x.id === session.id);
   return (
-    <div className="messages" ref={ref}>
+    <div className="messages pj-conversation" ref={ref}>
       <div className="messages-inner">
         <div className="muted small">Your messages, the thread's posts and its cards. Tool calls and edits are in the Work log.</div>
         {feed.map((e) => {
