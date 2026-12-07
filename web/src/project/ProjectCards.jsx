@@ -205,12 +205,15 @@ export function DecisionCard({ projectId, decision, threadTitle, onError, onOpen
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [showNote, setShowNote] = useState(false);
+  // "Other": none of the options fit, the user writes their own answer.
+  const [otherOpen, setOtherOpen] = useState(false);
+  const [other, setOther] = useState('');
   if (!decision) return null;
   const d = decision;
   const answer = async (i) => {
     setBusy(true);
     try {
-      await api(`/api/cprojects/${projectId}/decisions/${d.id}`, { method: 'POST', body: { choice: i, note } });
+      await api(`/api/cprojects/${projectId}/decisions/${d.id}`, { method: 'POST', body: i === 'other' ? { other: other.trim(), note } : { choice: i, note } });
     } catch (e) {
       onError?.(e);
     }
@@ -247,6 +250,45 @@ export function DecisionCard({ projectId, decision, threadTitle, onError, onOpen
             </button>
           );
         })}
+        {d.answer?.other ? (
+          <div className="pj-opt chosen pj-opt-other">
+            <span className="pj-opt-label">✓ Other</span>
+            <span className="pj-opt-cons">{d.answer.other}</span>
+          </div>
+        ) : (
+          !d.answer &&
+          (otherOpen ? (
+            <div className="pj-opt pj-opt-other open">
+              <span className="pj-opt-label">Other</span>
+              <Textarea
+                rows={2}
+                autoFocus
+                placeholder="None of these: say what you want instead"
+                value={other}
+                onChange={(e) => setOther(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && other.trim()) {
+                    e.preventDefault();
+                    answer('other');
+                  }
+                }}
+              />
+              <div className="pj-opt-other-actions">
+                <Button size="sm" variant="primary" disabled={!other.trim() || busy} onClick={() => answer('other')}>
+                  Send answer
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setOtherOpen(false)}>
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <button className="pj-opt pj-opt-other" disabled={busy} onClick={() => setOtherOpen(true)}>
+              <span className="pj-opt-label">Other</span>
+              <span className="pj-opt-cons">None of these: write your own answer</span>
+            </button>
+          ))
+        )}
       </div>
       {d.reason && !d.answer && <div className="muted small">Why recommended: {d.reason}</div>}
       {!d.answer && (

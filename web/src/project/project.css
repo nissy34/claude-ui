@@ -85,6 +85,11 @@
 .pj-opt-label { font-weight: var(--fw-bold); font-size: var(--fs-md); display: flex; gap: var(--sp-2); align-items: center; }
 .pj-rec { font-size: var(--fs-2xs); font-weight: normal; color: var(--accent); text-transform: uppercase; letter-spacing: .04em; }
 .pj-opt-cons { font-size: var(--fs-sm); color: var(--text-2); }
+.pj-opt-other { border-style: dashed; }
+.pj-opt-other.open, .pj-opt-other.chosen { border-style: solid; cursor: default; }
+.pj-opt-other.open { gap: var(--sp-1h); }
+.pj-opt-other .pj-opt-cons { white-space: pre-wrap; }
+.pj-opt-other-actions { display: flex; gap: var(--sp-1h); }
 
 /* overview + settings */
 .pj-overview { flex: 1; min-height: 0; overflow-y: auto; }
