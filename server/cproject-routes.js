@@ -431,13 +431,13 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
       try {
         raw = decodeURIComponent(raw);
       } catch {}
-      const name = path.basename(raw).replace(/[^\w.\- ]/g, '_').replace(/^\.+/, '').slice(0, 120) || 'file';
+      const name = path.basename(raw).replace(/[^\p{L}\p{N}_.\- ]/gu, '_').replace(/^\.+/, '').slice(0, 120) || 'file';
       const data = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       let dest = libPath(p, path.join('uploads', name));
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       for (let i = 2; fs.existsSync(dest); i++) dest = libPath(p, path.join('uploads', `${i}-${name}`));
       fs.writeFileSync(dest, data);
-      const rel = path.relative(p.libraryDir, dest);
+      const rel = path.relative(fs.realpathSync(p.libraryDir), dest);
       p.append({ type: 'library.added', from: { kind: 'user' }, trust: 'principal', body: { path: rel, size: data.length } });
       res.json({ ok: true, path: rel, abs: dest, name: path.basename(dest), size: data.length });
     })

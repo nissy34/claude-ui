@@ -1290,6 +1290,10 @@ export class Project {
    */
   pastedImages(evs) {
     const out = [];
+    let root = this.libraryDir;
+    try {
+      root = fs.realpathSync(root);
+    } catch {}
     const types = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
     for (const e of evs) {
       if (e.type !== 'user.message') continue;
@@ -1297,7 +1301,7 @@ export class Project {
       if (!m) continue;
       for (const line of m[1].trim().split('\n')) {
         const file = path.resolve(line.replace(/^- /, '').trim());
-        const rel = path.relative(this.libraryDir, file);
+        const rel = path.relative(root, file);
         const type = types[path.extname(file).toLowerCase()];
         if (!type || !rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
         try {
@@ -1316,6 +1320,10 @@ export class Project {
    */
   attachedTexts(evs) {
     let out = '';
+    let root = this.libraryDir;
+    try {
+      root = fs.realpathSync(root); // upload paths are resolved (macOS /var -> /private/var)
+    } catch {}
     let budget = 200 * 1024;
     for (const e of evs) {
       if (e.type !== 'user.message') continue;
@@ -1323,7 +1331,7 @@ export class Project {
       if (!m) continue;
       for (const line of m[1].trim().split('\n')) {
         const file = path.resolve(line.replace(/^- /, '').trim());
-        const rel = path.relative(this.libraryDir, file);
+        const rel = path.relative(root, file);
         if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
         let note = '';
         try {
@@ -1332,7 +1340,7 @@ export class Project {
           else if (buf.includes(0)) note = 'not a text file: a thread can open it';
           else {
             budget -= buf.length;
-            out += `\n\n<attached-file path="${file}">\n${buf.toString('utf8')}\n</attached-file>`;
+            out += `\n\n<attached-file path="${file}">\n${buf.toString('utf8').replace(/<\/attached-file>/gi, '<\\/attached-file>')}\n</attached-file>`;
             continue;
           }
         } catch {

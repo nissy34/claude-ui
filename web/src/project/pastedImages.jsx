@@ -53,7 +53,14 @@ export function usePastedImages(projectId, onError) {
         else addFile(raw);
         continue;
       }
-      const f = (await sendableImage(raw)) || raw; // scaled down when too big for Claude
+      // Scaled down when too big for Claude. One the browser can't read (HEIC, TIFF…) or the engine
+      // can't send inline goes as a plain file instead, so it isn't lost.
+      const f = await sendableImage(raw).catch(() => null);
+      if (!f || !/^image\/(png|jpeg|gif|webp)$/.test(f.type)) {
+        if (raw.size > MAX_FILE) onError(new Error(`${raw.name} is over 50 MB`));
+        else addFile(raw);
+        continue;
+      }
       const key = Math.random();
       const url = URL.createObjectURL(f);
       setPasted((l) => [...l, { key, url }]);

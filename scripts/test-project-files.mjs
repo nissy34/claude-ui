@@ -76,17 +76,6 @@ const prompts = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().
 
 const HTML = "<!doctype html><title>Report</title><h1>Quarterly report</h1>\n";
 const MD = "# Notes\n\nThe launch is on Friday.\n";
-const lib = () => path.join(env.CW_DATA_DIR);
-const findFile = (dir, name) => {
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    const p = path.join(dir, e.name);
-    if (e.isDirectory()) {
-      const f = findFile(p, name);
-      if (f) return f;
-    } else if (e.name === name) return p;
-  }
-  return null;
-};
 const drop = (box, files) =>
   box.evaluate((el, files) => {
     const dt = new DataTransfer();
