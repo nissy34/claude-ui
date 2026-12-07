@@ -11,6 +11,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { WebSocket } from 'ws';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const exe = process.env.CHROMIUM_PATH || (fs.existsSync('/opt/pw-browsers/chromium') ? '/opt/pw-browsers/chromium' : undefined);
@@ -32,6 +33,7 @@ async function until(fn, ms, label) {
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cw-vault-')));
 const PASSWORD = 'Hunter2-correct-horse';
+const LOCAL_PW = 'eflow-Secret-42';
 
 // ---------- vault unit checks ----------
 console.log('Vault file');
@@ -142,7 +144,15 @@ const env = {
   CW_AUTO_TITLES: '0',
   CLAUDE_CONFIG_DIR: path.join(tmp, 'claude'),
   NO_PROXY: '*',
+  FAKE_CLAUDE_USER_MCP: '1',
+  FAKE_LOGIN_LOG: path.join(tmp, 'local-logins.log'),
+  FAKE_LOGIN_PASSWORD: LOCAL_PW,
 };
+// Two eflow-like MCP servers with their own login page on a random 127.0.0.1 port.
+const localMcp = path.join(here, 'fake-local-login-mcp.mjs');
+fs.mkdirSync(path.join(tmp, 'claude'), { recursive: true });
+fs.writeFileSync(path.join(tmp, 'claude', '.claude.json'), JSON.stringify({ mcpServers: { eflow: { command: process.execPath, args: [localMcp, 'eflow'] }, other: { command: process.execPath, args: [localMcp, 'other'] } } }));
+const localLog = () => (fs.existsSync(env.FAKE_LOGIN_LOG) ? fs.readFileSync(env.FAKE_LOGIN_LOG, 'utf8').trim().split('\n').filter(Boolean) : []);
 if (exe) env.CW_BROWSER_PATH = exe;
 for (const k of ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CW_BROWSER', 'HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy']) delete env[k];
 let cookie = '';
@@ -157,6 +167,7 @@ const server = spawn(process.execPath, [path.join(here, '..', 'server', 'index.j
 for (const s of [server.stdout, server.stderr]) s.on('data', (d) => (serverLog.push(String(d)), process.env.VERBOSE && process.stderr.write(d)));
 const pages = async () => (await api('/api/signin-pages')).pages;
 let ui;
+let imp;
 try {
   await until(() => fetch(base + '/api/me').then(() => true), 15_000, 'server');
   const res = await fetch(base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'pw' }) });
@@ -255,9 +266,58 @@ try {
     await pp.screenshot({ path: path.join(process.env.SHOTS, 'settings-phone.png') });
   }
 
+  console.log('Local MCP sign-in page (eflow-like, random 127.0.0.1 port)');
+  if (process.platform !== 'linux') console.log('  (skipped: needs Linux /proc)');
+  else {
+    for (const x of await pages()) await api(`/api/signin-pages/${x.id}/close`, { method: 'POST' });
+    const { session: c } = await api('/api/sessions', { method: 'POST', body: { cwd: tmp, kind: 'chat', name: 'Login to simulator' } });
+    const say = (text) =>
+      new Promise((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?id=${c.id}`, { headers: { cookie } });
+        ws.once('message', () => (ws.send(JSON.stringify({ t: 'send', text })), setTimeout(() => (ws.close(), resolve()), 300)));
+        ws.once('error', reject);
+      });
+    const openLocal = async (tool) => {
+      const before = new Set((await pages()).map((x) => x.id));
+      await say(`@@call ${tool} {}`);
+      return until(async () => (await pages()).find((x) => !before.has(x.id) && /^http:\/\/127\.0\.0\.1:/.test(x.url) && x.local), 30_000, `${tool} page`).catch(async (e) => {
+        if (process.env.VERBOSE) console.log(JSON.stringify(await pages()), (await api('/api/sessions')).sessions.map((x) => [x.id, x.pid]), (await import('node:child_process')).execSync('ps -eo pid,ppid,args | grep -E "fake|node" | grep -v grep').toString());
+        throw e;
+      });
+    };
+    const p1 = await openLocal('eflow__login');
+    check(/fake-local-login-mcp\.mjs eflow/.test(p1.local.command) && !p1.fill, 'the window knows which MCP server shows the page, and offers saving', p1);
+    const sv = await api('/api/saved-logins/save', { method: 'POST', body: { tab: p1.id, username: 'nissan', password: LOCAL_PW } });
+    const local = sv.sites.find((x) => x.origin.startsWith('mcp:'));
+    check(local && local.label.includes('eflow') && !JSON.stringify(sv).includes(LOCAL_PW), 'saved under the MCP server, labelled with its command', sv.sites);
+    await until(async () => localLog().includes('eflow ok'), 20_000, 'eflow login after saving');
+    check(true, 'saving fills the open page and logs in');
+    await until(async () => !(await pages()).some((x) => x.id === p1.id), 15_000, 'the finished local sign-in to close');
+    check(true, 'the finished local sign-in page closes by itself');
+    await openLocal('eflow__login');
+    await until(async () => localLog().filter((l) => l === 'eflow ok').length === 2, 20_000, 'second eflow login');
+    check(true, 'next login, on a new random port, fills by itself');
+    const p3 = await openLocal('other__login');
+    await sleep(4000);
+    check(!localLog().some((l) => l.startsWith('other')) && !(await pages()).find((x) => x.id === p3.id)?.fill, "another MCP server's local page gets nothing", localLog());
+    // The same program and arguments, but not started by a chat's Claude: a lookalike on 127.0.0.1.
+    imp = spawn(process.execPath, [localMcp, 'eflow'], { env: { ...env, BROWSER: '/bin/false' }, stdio: ['pipe', 'pipe', 'ignore'] });
+    imp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'login' } }) + '\n');
+    const impUrl = await new Promise((r) => imp.stdout.once('data', (d) => r(/Opened (http[^"\s\\]+)/.exec(String(d))[1])));
+    await api('/api/signin-page', { method: 'POST', body: { url: impUrl } });
+    const ip4 = await until(async () => (await pages()).find((x) => x.url === impUrl), 20_000, 'lookalike page');
+    await sleep(4000);
+    check(localLog().filter((l) => l.startsWith('eflow')).length === 2 && !ip4.local, 'a lookalike local page not started by a chat gets nothing and no save button', localLog());
+    const impSave = await api('/api/saved-logins/save', { method: 'POST', body: { tab: ip4.id, username: 'x', password: 'y' } }).catch((e) => e);
+    check(/Couldn't tell which MCP server/.test(impSave.message), 'saving on it is refused', impSave.message);
+    const forged = await api('/api/saved-logins/save', { method: 'POST', body: { origin: local.origin.replace(/.$/, '0'), username: 'x', password: 'y' } }).catch((e) => e);
+    check(/from its page/.test(forged.message), 'a local entry cannot be made up through the API', forged.message);
+    imp.kill();
+  }
+
   console.log('Claude never sees it');
   const all = serverLog.join('');
-  check(!all.includes(PASSWORD) && !all.includes('old-password'), 'no password in the server log');
+  check(!all.includes(PASSWORD) && !all.includes('old-password') && !all.includes(LOCAL_PW), 'no password in the server log');
   const token = fs.readFileSync(path.join(tmp, 'data', 'internal-token'), 'utf8').trim();
   const internal = (op) => fetch(`${base}/internal/browser/signin-1/${op}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-cw-token': token }, body: '{"script":"1"}' }).then(async (r) => [r.status, await r.text()]);
   const [s1, b1] = await internal('snapshot');
@@ -269,6 +329,7 @@ try {
   if (process.env.VERBOSE) console.log(serverLog.join('').slice(-3000));
 } finally {
   await ui?.close().catch(() => {});
+  imp?.kill();
   server.kill();
   idp.close();
   cb.close();

@@ -35,6 +35,7 @@ import * as admin from './claude-admin.js';
 import { McpAdmin, onSignedIn, stopAllAdmins } from './mcp-admin.js';
 import { tokenKeeper } from './token-keeper.js';
 import { vault } from './vault.js';
+import { identifyLocalPage, isLocalPage } from './local-signin.js';
 import { gatewayStatus, setGateway, gatewayModels, fixSettingsConflicts, importFromSettings, onGatewayChange, endFailover, startFailoverTimer, tokenStatus, setToken } from './gateway.js';
 import { getModels } from './models.js';
 import { applyGitIdentity, gitIdentityStatus, setGitIdentity, onCoauthorChange } from './git-identity.js';
@@ -1328,7 +1329,15 @@ app.post(
 );
 // Settings → Sign-ins → Saved passwords: SSO usernames/passwords filled into sign-in pages (server/vault.js).
 // No route ever returns a password. Wrong passphrases are slowed down.
-browser.setAutofill((url) => vault().lookup(url));
+// Local sign-in pages (an MCP server's own page on 127.0.0.1) are matched by the MCP server
+// process serving them, not by their address (server/local-signin.js).
+const cliPids = () => [...[...store.sessions.values()].map((s) => s.meta?.pid), ...McpAdmin.all().map((a) => a.proc?.pid)];
+const localIdentity = (url) => identifyLocalPage(url, cliPids());
+browser.setAutofill(async (url) => {
+  if (!isLocalPage(url)) return vault().lookup(url);
+  const who = localIdentity(url);
+  return who ? vault().lookup(`mcp:${who.key}`) : { state: 'none' };
+}, localIdentity);
 vault().onChange(() => {
   emitUi({ t: 'saved-logins' });
   browser.refillSignins();
@@ -1355,7 +1364,21 @@ app.post(
     if (act === 'setup') return res.json(v.setup(b.passphrase, { remember: !!b.remember }));
     if (act === 'lock') return res.json(v.lock());
     if (act === 'remember') return res.json(v.remember(!!b.remember));
-    if (act === 'save') return res.json(v.save({ id: b.id ? String(b.id) : undefined, origin: b.origin, label: b.label, username: b.username, password: b.password }));
+    if (act === 'save') {
+      let origin = b.origin;
+      // From the sign-in window on a local page: the server works out which MCP server it is.
+      if (b.tab) {
+        const url = browser.signinUrl(String(b.tab));
+        if (!url) throw new Error('That sign-in page was closed');
+        if (isLocalPage(url)) {
+          const who = localIdentity(url);
+          if (!who) throw new Error("Couldn't tell which MCP server shows this page, so its password can't be saved. Only pages served by an MCP server that a chat started can be.");
+          origin = `mcp:${who.key}`;
+          b.label ||= who.command;
+        } else origin = url;
+      } else if (/^mcp:/.test(String(origin || '')) && !b.id) throw new Error('Save a local sign-in from its page in the sign-in window');
+      return res.json(v.save({ id: b.id ? String(b.id) : undefined, origin, label: b.label, username: b.username, password: b.password }));
+    }
     if (act === 'remove') return res.json(v.remove(String(b.id || '')));
     if (act === 'reset') {
       if (b.confirm !== 'forget') throw new Error('Confirm with "forget"');
