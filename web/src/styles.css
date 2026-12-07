@@ -511,6 +511,8 @@ mark.dw { background: color-mix(in srgb, var(--green) 28%, transparent); color: 
 }
 .attach-row.in-bubble { padding: var(--sp-2) 0 0; }
 .attach-row.in-bubble .attach { background: var(--panel); }
+a.attach { color: var(--text); text-decoration: none; }
+a.attach:hover { background: var(--hover); }
 
 /* artifacts */
 .side-panel.wide { width: var(--panel-wide-w, min(64%, 1100px)); }

@@ -1,6 +1,7 @@
 // HTTP API for Projects (/api/cprojects; /api/projects already lists folders) and the internal
 // route the built-in project MCP server calls.
 import fs from 'node:fs';
+import express from 'express';
 import path from 'node:path';
 import { PROJECT_FROM, publishedCards } from './cprojects.js';
 import { collapseMemoryEvents } from './cproject-memory.js';
@@ -417,6 +418,28 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
       fs.writeFileSync(dest, data);
       p.append({ type: 'library.added', from: { kind: 'user' }, trust: 'principal', body: { path: path.relative(p.libraryDir, dest), size: data.length } });
       res.json({ ok: true, path: path.relative(p.libraryDir, dest), abs: dest });
+    })
+  );
+  // Any file added to a message (paste, drop or the attach button), sent as raw bytes. It keeps its own
+  // name under uploads/ ("2-report.html" when that name is taken), so Claude sees what it is.
+  app.post(
+    '/api/cprojects/:id/library/upload',
+    express.raw({ type: () => true, limit: '50mb' }),
+    wrap(async (req, res) => {
+      const p = project(req);
+      let raw = String(req.headers['x-filename'] || 'file');
+      try {
+        raw = decodeURIComponent(raw);
+      } catch {}
+      const name = path.basename(raw).replace(/[^\p{L}\p{N}_.\- ]/gu, '_').replace(/^\.+/, '').slice(0, 120) || 'file';
+      const data = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      let dest = libPath(p, path.join('uploads', name));
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      for (let i = 2; fs.existsSync(dest); i++) dest = libPath(p, path.join('uploads', `${i}-${name}`));
+      fs.writeFileSync(dest, data);
+      const rel = path.relative(fs.realpathSync(p.libraryDir), dest);
+      p.append({ type: 'library.added', from: { kind: 'user' }, trust: 'principal', body: { path: rel, size: data.length } });
+      res.json({ ok: true, path: rel, abs: dest, name: path.basename(dest), size: data.length });
     })
   );
   app.delete(
