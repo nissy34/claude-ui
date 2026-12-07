@@ -18,7 +18,8 @@ export function useProjectDocs() {
     (item, from = 'panel') =>
       setDocs((d) => {
         const at = d.items.findIndex((x) => x.key === item.key);
-        const items = at >= 0 ? d.items.map((x, i) => (i === at ? { ...x, ...item, group: item.group || x.group } : x)) : [...d.items, item].slice(-6);
+        // Opened again: `n` remounts the reader, so a tab that followed links shows the item itself.
+        const items = at >= 0 ? d.items.map((x, i) => (i === at ? { ...x, ...item, group: item.group || x.group, n: (x.n || 0) + 1 } : x)) : [...d.items, item].slice(-6);
         return { ...d, items, tab: item.key, from };
       }),
     []
@@ -50,6 +51,10 @@ export function useProjectDocs() {
 
 export default function ProjectDocs({ ctl }) {
   const { items, tab } = ctl;
+  // A file opened from a link inside a document: the tab shows its name instead (by item key).
+  const [linked, setLinked] = useState({});
+  // Only the shown tab: a tab switched away from reopens at its own item.
+  const titleOf = (x) => (x.key === shown.key && linked[x.key] ? linked[x.key].split(/[\\/]/).pop() : x.title);
   const shown = items.find((x) => x.key === tab) || items[items.length - 1];
   if (!shown) return null;
   const group = shown.group?.length > 1 ? shown.group : null;
@@ -64,11 +69,11 @@ export default function ProjectDocs({ ctl }) {
         {items.length > 1 ? (
           <div className="panel-tabs">
             {items.map((x) => (
-              <button key={x.key} className={`panel-tab ${x.key === shown.key ? 'on' : ''}`} onClick={() => ctl.setTab(x.key)} title={x.path}>
-                {x.title}
+              <button key={x.key} className={`panel-tab ${x.key === shown.key ? 'on' : ''}`} onClick={() => ctl.setTab(x.key)} title={(x.key === shown.key && linked[x.key]) || x.path}>
+                {titleOf(x)}
                 <span
                   role="button"
-                  aria-label={`Close ${x.title}`}
+                  aria-label={`Close ${titleOf(x)}`}
                   style={{ marginLeft: 6, opacity: 0.6 }}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -85,7 +90,7 @@ export default function ProjectDocs({ ctl }) {
             <span className="pj-docs-ico" aria-hidden="true">
               ▤
             </span>
-            <span className="pj-docs-name">{shown.title}</span>
+            <span className="pj-docs-name">{titleOf(shown)}</span>
           </div>
         )}
         {group && at >= 0 && (
@@ -106,7 +111,13 @@ export default function ProjectDocs({ ctl }) {
         </IconButton>
       </div>
       <div className="panel-body">
-        <ArtifactView key={shown.key} url={shown.url} path={shown.path} refreshKey={0} />
+        <ArtifactView
+          key={`${shown.key}:${shown.n || 0}`}
+          url={shown.url}
+          path={shown.path}
+          refreshKey={0}
+          onNavigate={(p) => setLinked((m) => (m[shown.key] === (p || undefined) ? m : { ...m, [shown.key]: p || undefined }))}
+        />
       </div>
     </aside>
   );
