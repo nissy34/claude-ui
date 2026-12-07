@@ -330,7 +330,7 @@ export const publishedDoc = (b) => ({ key: 'art:' + b.session + b.path, title: b
 const KIND_ICON = { html: '◰', image: '▣', markdown: '¶', pdf: '▤', csv: '▦' };
 const KIND_LABEL = { html: 'Web page', image: 'Image', markdown: 'Document', pdf: 'PDF', csv: 'Table' };
 
-/** A page or document a thread (or the coordinator) published: click opens it in the project's side panel. */
+/** A page or document a thread (or the coordinator) published: click opens it in the project's reader, beside the conversation. */
 export function PublishedCard({ body, by, shown, onOpen }) {
   const kind = artifactKind(body.path) || 'html';
   const doc = publishedDoc(body);
@@ -341,7 +341,7 @@ export function PublishedCard({ body, by, shown, onOpen }) {
         <b>{doc.title}</b>
         <span className="muted">
           {by ? `${by} published · ` : 'Published · '}
-          {KIND_LABEL[kind] || 'Page'} · {shown ? 'open in the side panel' : 'click to open'}
+          {KIND_LABEL[kind] || 'Page'} · {shown ? 'open' : 'click to open'}
         </span>
       </span>
       <span className="muted">↗</span>

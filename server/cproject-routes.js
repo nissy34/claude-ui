@@ -216,7 +216,15 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
           if (notes.length) feed.push({ ...e, body: { ...e.body, notes } });
         }
       }
-      res.json({ feed: publishedCards(collapseMemoryEvents(feed), unseen), permissions: threadPermissions(tid) });
+      const cards = publishedCards(collapseMemoryEvents(feed), unseen);
+      // What the thread made, for the artifact chip above its composer: pages it published, then the
+      // files it left in its library folder (a published library file is listed once, as published).
+      const published = new Set(cards.filter((e) => e.type === 'artifact.published').map((e) => path.resolve(e.body.path)));
+      const files = p
+        .threadFiles(tid, store.get(tid)?.meta.name)
+        .filter((f) => !published.has(f.abs))
+        .map(({ path: rel, modified, size }) => ({ path: rel, modified, size, url: libraryUrl(p.id, rel) }));
+      res.json({ feed: cards, files, permissions: threadPermissions(tid) });
     })
   );
 

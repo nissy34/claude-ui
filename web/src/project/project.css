@@ -498,3 +498,27 @@ a.pjp-ctx-del { text-decoration: none; }
 .pj-published { width: 100%; max-width: 520px; margin: var(--sp-1) 0; }
 .pj-published.on { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
 .pj-activity-art { border-left: 0; padding-left: 0; }
+
+/* The reader (ProjectDocs): a large column beside the conversation it was opened from. */
+.pj-split > .pj-docs { flex: 1.25 1 0; width: auto; max-width: none; min-width: 360px; }
+.pj-split > .pj-docs:first-child { border-left: 0; }
+.pj-docs-head { gap: var(--sp-1); }
+.pj-docs-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-2); font-size: var(--fs-md); }
+.pj-docs-ico { color: var(--muted); }
+.pj-docs-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.pj-docs-head .panel-tabs { flex: 1; min-width: 0; }
+.pj-docs-nav { display: flex; align-items: center; gap: 2px; padding-right: var(--sp-1); white-space: nowrap; }
+.pj-docs-nav .muted { margin-right: var(--sp-1); }
+
+/* What a thread made: a chip above its composer, opening the reader. */
+.pjp-arts { display: flex; justify-content: center; align-items: center; gap: var(--sp-1); padding: var(--sp-1h) var(--sp-3) 0; }
+.pjp-art-chip { display: inline-flex; align-items: center; gap: var(--sp-2); max-width: min(100%, 360px); border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: var(--r-lg); padding: var(--sp-1h) var(--sp-3); font: inherit; font-size: var(--fs-sm); cursor: pointer; box-shadow: var(--shadow-sm, none); }
+.pjp-art-chip:hover { background: var(--hover); }
+.pjp-art-chip.on { border-color: var(--accent); }
+.pjp-art-chip .pjp-art-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pjp-art-chip .pjp-art-ico { color: var(--muted); flex: none; }
+.pjp-art-more { border: 1px solid var(--line); background: var(--panel); color: var(--muted); border-radius: var(--r-lg); padding: var(--sp-1h) var(--sp-2); font: inherit; font-size: var(--fs-sm); cursor: pointer; }
+.pjp-art-more:hover { background: var(--hover); color: var(--text); }
+.pjp-art-menu { max-height: 320px; overflow: auto; min-width: 240px; }
+.pjp-art-menu .menu-item { display: flex; gap: var(--sp-2); align-items: center; }
+.pjp-art-menu .pjp-art-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

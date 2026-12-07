@@ -157,13 +157,24 @@ export function splitImages(text) {
   return [text.slice(0, m.index), rels];
 }
 
-export function PastedImages({ projectId, rels }) {
+/** A library file as a reader item (ProjectDocs), opened inline from its signed URL. */
+export const libraryDoc = (project, rel) => ({
+  key: 'lib:' + rel,
+  title: rel.split('/').pop(),
+  path: rel,
+  url: project.libraryBase ? project.libraryBase.replace(/\/$/, '') + '/' + rel.split('/').map(encodeURIComponent).join('/') : `/api/cprojects/${project.id}/library/file?path=${encodeURIComponent(rel)}`,
+});
+
+// onOpen (given while the project's reader is open): a picture opens there, with the message's other
+// pictures to step through, beside the conversation. Otherwise it enlarges in a lightbox.
+export function PastedImages({ projectId, project, rels, onOpen }) {
   const [big, setBig] = useState(null);
   const href = (p) => `/api/cprojects/${projectId}/library/file?path=${encodeURIComponent(p)}`;
+  const group = project ? rels.map((p) => libraryDoc(project, p)) : [];
   return (
     <div className="sent-images">
-      {rels.map((p) => (
-        <button key={p} type="button" className="sent-image" title="Click to enlarge" onClick={() => setBig(href(p))}>
+      {rels.map((p, i) => (
+        <button key={p} type="button" className="sent-image" title={onOpen ? 'Click to open' : 'Click to enlarge'} onClick={() => (onOpen && project ? onOpen({ ...group[i], group }) : setBig(href(p)))}>
           <img src={href(p)} alt={p.split('/').pop()} loading="lazy" />
         </button>
       ))}
@@ -180,8 +191,8 @@ export function splitFiles(text) {
   return [text.slice(0, m.index), m[1].trim().split('\n').map((l) => l.replace(/^- /, '').trim())];
 }
 
-/** Chips for the files a message carried; each opens the file from the library. */
-export function SentFiles({ projectId, files }) {
+/** Chips for the files a message carried; each downloads the file, or opens it in the reader while that is open. */
+export function SentFiles({ projectId, project, files, onOpen }) {
   const rel = (p) => (p.includes('/library/') ? p.slice(p.lastIndexOf('/library/') + '/library/'.length) : null);
   return (
     <div className="attach-row in-bubble">
@@ -189,7 +200,7 @@ export function SentFiles({ projectId, files }) {
         const name = p.split(/[\\/]/).pop();
         const r = rel(p);
         return r ? (
-          <a key={p} className="attach" title={p} href={`/api/cprojects/${projectId}/library/file?path=${encodeURIComponent(r)}`} download={name}>
+          <a key={p} className="attach" title={p} href={`/api/cprojects/${projectId}/library/file?path=${encodeURIComponent(r)}`} download={name} onClick={(e) => onOpen && project && (e.preventDefault(), onOpen(libraryDoc(project, r)))}>
             📄 {name}
           </a>
         ) : (
@@ -203,16 +214,16 @@ export function SentFiles({ projectId, files }) {
 }
 
 /** A user's message text, with its attached pictures as thumbnails above it and other files as chips below. */
-export function TextWithImages({ projectId, text }) {
+export function TextWithImages({ projectId, project, text, onOpen }) {
   const [noImgs, imgs] = splitImages(text);
   const [rest, files] = splitFiles(noImgs);
   const [quoted, body] = splitQuote(rest); // a select-to-reply passage leads the message
   return (
     <>
       {quoted && <div className="bubble-quote">{quoted}</div>}
-      {imgs.length > 0 && <PastedImages projectId={projectId} rels={imgs} />}
+      {imgs.length > 0 && <PastedImages projectId={projectId} project={project} rels={imgs} onOpen={onOpen} />}
       {body}
-      {files.length > 0 && <SentFiles projectId={projectId} files={files} />}
+      {files.length > 0 && <SentFiles projectId={projectId} project={project} files={files} onOpen={onOpen} />}
     </>
   );
 }

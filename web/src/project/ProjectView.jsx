@@ -35,19 +35,25 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
   const [threadId, setThreadId] = useState(initialThread || null);
   // The open thread's Changes / Browser / Terminal panel, a third column (full screen on a phone).
   const side = useThreadSide(threadId);
-  // Files and artifacts from the Context tab open in a side panel of their own. Only one side panel
-  // shows at a time: opening a thread's panel closes this one, and opening a file closes the thread's.
+  // Files and artifacts open in a reader of their own, beside the conversation they came from (the
+  // thread keeps its composer). Only one side panel shows at a time: opening a thread's panel closes
+  // the reader, and opening a file closes the thread's panel.
   const docs = useProjectDocs();
   const threadPanelOpen = !!side.side;
   useEffect(() => {
     if (threadPanelOpen) docs.close();
   }, [threadPanelOpen]); // eslint-disable-line react-hooks/exhaustive-deps
-  const openDoc = (item) => {
+  const openDoc = (item, from = 'panel') => {
     side.close();
-    docs.open(item);
-    // On a phone the side panel belongs to the panel view: from the project chat, switch to it.
-    setMobileView('panel');
+    docs.open(item, from);
+    // Something a thread made (opened from the Context tab) opens with that thread beside it.
+    // The panel's tab stays as it was, so going back from the thread returns to the Context tab.
+    if (item.thread && item.thread !== threadId) {
+      setThreadId(item.thread);
+      writeHash(panel, item.thread);
+    }
   };
+  const openChatDoc = (item) => openDoc(item, 'chat');
   const [mobileView, setMobileView] = useState(initialThread ? 'panel' : ['context', 'threads', 'view'].includes(initialTab) ? 'panel' : 'chat');
   const [settings, setSettings] = useState(initialTab === 'settings' ? 'general' : null);
   const [showNew, setShowNew] = useState(false);
@@ -68,6 +74,8 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
   };
   const openThread = (tid) => {
     setThreadId(tid);
+    // A reader opened from the project chat moves over, so the thread shows beside it.
+    if (tid) docs.setFrom('panel');
     if (tid) {
       setPanelState('threads');
       setMobileView('panel');
@@ -89,10 +97,12 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
   const waiting = project.threads.filter(needsYou).length;
   const thread = threadId ? project.threads.find((t) => t.id === threadId) : null;
   const threadSideOpen = !!(side.side && thread);
-  const sideOpen = threadSideOpen || docs.isOpen;
-  // Three columns need a wide window; below that the project chat steps aside while the panel is open.
-  const showChat = narrow ? mobileView === 'chat' : !sideOpen || roomy;
-  const showPanel = !narrow || mobileView === 'panel';
+  // Three columns need a wide window. Below that the reader takes the place of the column it was not
+  // opened from: from a thread, the project chat steps aside and the thread stays beside it; from the
+  // project chat, the panel does. A thread's own panel (Changes, Browser, Terminal) moves the chat.
+  const docsMain = docs.isOpen && !narrow;
+  const showChat = narrow ? mobileView === 'chat' : threadSideOpen ? roomy : !docsMain || docs.from === 'chat' || roomy;
+  const showPanel = narrow ? mobileView === 'panel' : !docsMain || docs.from !== 'chat' || roomy;
   return (
     <div className="pj pj-split" ref={pjRef}>
       {showChat && (
@@ -132,11 +142,12 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
             </IconButton>
           </div>
           <Banners project={project} reload={reload} onError={onError} onCreate={onCreate} />
-          <ProjectChat project={project} reload={reload} openThread={openThread} onSelect={onSelect} onError={onError} onFullUsage={() => setSettings('usage')} onModels={() => setSettings('general')} openDoc={openDoc} shownDoc={docs.isOpen ? docs.tab : null} />
+          <ProjectChat project={project} reload={reload} openThread={openThread} onSelect={onSelect} onError={onError} onFullUsage={() => setSettings('usage')} onModels={() => setSettings('general')} openDoc={openChatDoc} shownDoc={docs.isOpen ? docs.tab : null} />
         </div>
       )}
+      {docsMain && <ProjectDocs ctl={docs} />}
       {showPanel && (
-        <div className={`pj-right ${showChat ? '' : 'grow'}`} ref={resize.ref} style={resize.style}>
+        <div className={`pj-right ${showChat || docsMain ? '' : 'grow'}`} ref={resize.ref} style={resize.style}>
           {resize.handle}
           {narrow && (
             <div className="pj-mobile-back">
@@ -148,7 +159,7 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
           <ProjectPanel project={project} tab={panel} setTab={setPanel} threadId={threadId} openThread={openThread} onSelect={onSelect} onError={onError} onNewThread={() => setShowNew(true)} reload={reload} onFullUsage={() => setSettings('usage')} side={side} docs={{ ...docs, open: openDoc }} />
         </div>
       )}
-      {docs.isOpen && showPanel && <ProjectDocs ctl={docs} />}
+      {docs.isOpen && narrow && <ProjectDocs ctl={docs} />}
       {threadSideOpen && showPanel && <ThreadSide project={project} thread={thread} ctl={side} sessions={sessions} onCreate={onCreate} onError={onError} />}
       {showNew && <NewThreadDialog project={project} onClose={() => setShowNew(false)} onError={onError} onDone={(tid) => { reload(); if (tid) openThread(tid); }} />}
       {settings && <ProjectSettingsModal project={project} section={settings} setSection={setSettings} onClose={() => setSettings(null)} onSelect={onSelect} onError={onError} reload={reload} onDeleted={onDeleted} projects={projects} onReloadProjects={onReloadProjects} />}
@@ -529,7 +540,7 @@ function FeedItem({ e, project, threads, decisions, onSelect, onError, openDoc, 
         <div className="msg user">
           {e.from?.kind === 'desktop' && <div className="from-label">From Claude Desktop</div>}
           <div className="bubble">
-            <TextWithImages projectId={project.id} text={b.text} />
+            <TextWithImages projectId={project.id} project={project} text={b.text} onOpen={shownDoc ? openDoc : undefined} />
           </div>
           <Reactions list={project.reactions[e.id]} />
         </div>

@@ -25,7 +25,7 @@ import { carriedShellDir, ownsPr, prStatus } from './pr-status.js';
 import { prOpts } from './pr-cache.js';
 import { worktreesOf } from './workspace.js';
 import { HOOK_MATCHER, classifyPath, inside, realPath, touchedPaths } from './thread-worktrees.js';
-import { rawUrl } from './artifacts.js';
+import { libraryUrl, rawUrl } from './artifacts.js';
 import { cleanEnv, runSetup, sandboxSupport, setupSummary, SETUP_MAX, cleanNetwork, cleanDomain, domainAllowed, networkSettings } from './project-env.js';
 export { NETWORK_ACCESS, cleanDomain, domainAllowed, networkSettings } from './project-env.js';
 import { parseEnv, setProjectEnvProvider } from './environments.js';
@@ -610,6 +610,39 @@ export class Project {
 
   get libraryDir() {
     return this.file('library');
+  }
+
+  /**
+   * Files a thread left in its own library folder (library/<thread title>, where its prompt tells it
+   * to put deliverables): library-relative paths, oldest first. Published files are listed apart.
+   */
+  threadFiles(tid, sessionName) {
+    const t = this.state.threads[tid];
+    const root = this.libraryDir;
+    const out = [];
+    const seen = new Set();
+    for (const dir of new Set([slug(t?.title || sessionName), slug(sessionName || t?.title)])) {
+      const walk = (abs, depth) => {
+        if (depth > 3 || out.length >= 50) return;
+        let list = [];
+        try {
+          list = fs.readdirSync(abs, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const e of list) {
+          if (e.name.startsWith('.') || e.name === 'node_modules') continue;
+          const f = path.join(abs, e.name);
+          if (e.isDirectory()) walk(f, depth + 1);
+          else if (e.isFile() && !seen.has(f)) {
+            seen.add(f);
+            out.push({ abs: f, path: path.relative(root, f), modified: fs.statSync(f).mtimeMs, size: fs.statSync(f).size });
+          }
+        }
+      };
+      walk(path.join(root, dir), 0);
+    }
+    return out.sort((a, b) => a.modified - b.modified);
   }
 
   load() {
@@ -1949,6 +1982,8 @@ export class Project {
       rateLimit: this.rateLimitWindows(coord),
       limit: this.state.limit,
       libraryDir: this.libraryDir,
+      // Signed base for library files (+ the encoded relative path), so the page can open them inline.
+      libraryBase: libraryUrl(this.id, ''),
       running: this.runningThreadTurns(),
       view: this.viewInfo(),
     };

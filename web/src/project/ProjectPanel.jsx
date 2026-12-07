@@ -2,7 +2,7 @@
 // (instructions, memory, files). The project chat stays on the left.
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, timeAgo } from '../api.js';
-import { Button, IconButton, Input, Menu, MenuSeparator, Modal, ModalBody, ModalHead, Spinner, Textarea } from '../ui/index.jsx';
+import { Button, IconButton, Input, Menu, MenuItem, MenuSeparator, Modal, ModalBody, ModalHead, Spinner, Textarea, useDismiss } from '../ui/index.jsx';
 import { confirmDialog, promptDialog } from '../ui/dialogs.jsx';
 import { DecisionCard, Md, MemoryUpdate, PublishedCard, publishedDoc } from './ProjectCards.jsx';
 import { ProjectMemory } from './ProjectFiles.jsx';
@@ -134,7 +134,7 @@ export function threadLine(t, decisions) {
 export default function ProjectPanel({ project, tab, setTab, threadId, openThread, onSelect, onError, onNewThread, reload, onFullUsage, side, docs }) {
   const waiting = project.threads.filter(needsYou).length;
   if (threadId && project.threads.some((t) => t.id === threadId))
-    return <ThreadPane project={project} threadId={threadId} onBack={() => openThread(null)} onSelect={onSelect} openThread={openThread} onError={onError} onFullUsage={onFullUsage} reload={reload} side={side} docs={docs} />;
+    return <ThreadPane project={project} threadId={threadId} backLabel={tab === 'context' ? 'Context' : tab === 'view' ? 'Custom view' : 'Threads'} onBack={() => openThread(null)} onSelect={onSelect} openThread={openThread} onError={onError} onFullUsage={onFullUsage} reload={reload} side={side} docs={docs} />;
   return (
     <div className="pjp">
       <div className="pjp-head">
@@ -323,11 +323,76 @@ function ThreadRow({ t, project, onOpen }) {
 }
 
 // ---------------------------------------------------------------- one thread, in the panel
-function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, onFullUsage, reload, side, docs }) {
+/** The folder name a thread's library files go in (server cprojects.js slug()). */
+export const librarySlug = (s) =>
+  String(s || 'thread').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'thread';
+
+/**
+ * What a thread made, oldest first, as reader items: pages it published (its feed's cards) and the
+ * files it left in its library folder. Each carries the whole list, so the reader can step through it.
+ */
+export function threadArtifacts(feed, files) {
+  const list = [
+    ...(feed || []).filter((e) => e.type === 'artifact.published').map((e) => ({ ...publishedDoc(e.body), at: Date.parse(e.ts) || 0 })),
+    ...(files || []).map((f) => ({ key: 'lib:' + f.path, title: f.path.split('/').pop(), path: f.path, url: f.url, at: f.modified || 0 })),
+  ].sort((a, b) => a.at - b.at);
+  return list.map((x) => ({ ...x, group: list }));
+}
+
+/** A chip above the thread's composer for the newest thing it made; the others are one click away. */
+function ThreadArtifacts({ list, docs }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef(null);
+  useDismiss(open, () => setOpen(false), root);
+  if (!list.length || !docs) return null;
+  const newest = list[list.length - 1];
+  const shownKey = docs.isOpen ? docs.tab : null;
+  const show = (x) => (setOpen(false), docs.open(x));
+  return (
+    <div className="pjp-arts" ref={root}>
+      <button className={`pjp-art-chip ${shownKey === newest.key ? 'on' : ''}`} onClick={() => show(newest)} title={newest.path}>
+        <span className="pjp-art-ico" aria-hidden="true">
+          ▤
+        </span>
+        <span className="pjp-art-name">{newest.title}</span>
+      </button>
+      {list.length > 1 && (
+        <div className="menu-wrap">
+          <button className="pjp-art-more" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)} title="Everything this thread made">
+            {list.length} artifacts ⌄
+          </button>
+          {open && (
+            <Menu place="up" align="right" className="pjp-art-menu">
+              {[...list].reverse().map((x) => (
+                <MenuItem key={x.key} on={shownKey === x.key} onClick={() => show(x)} hint={x.key.startsWith('art:') ? 'Published page' : 'File'}>
+                  <span className="pjp-art-name">{x.title}</span>
+                </MenuItem>
+              ))}
+            </Menu>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ThreadPane({ project, threadId, backLabel = 'Threads', onBack, onSelect, openThread, onError, onFullUsage, reload, side, docs }) {
   const t = project.threads.find((x) => x.id === threadId);
   const [feedRaw, setFeed] = useState(null);
   // The feed of the thread shown (null while it loads, also right after switching threads).
   const feed = feedRaw?.tid === threadId ? feedRaw.list : null;
+  const files = feedRaw?.tid === threadId ? feedRaw.files : null;
+  // What it made, for the chip above the composer; opened from anywhere in the thread, the reader can
+  // step through all of it.
+  const arts = useMemo(() => threadArtifacts(feed, files), [feed, files]);
+  const openArt = (d) => docs?.open(arts.find((x) => x.key === d.key) || d);
+  // Opened from elsewhere (the Context tab), the shown item gets this thread's list once it loads.
+  const shownDoc = docs?.isOpen ? docs.items.find((x) => x.key === docs.tab) : null;
+  useEffect(() => {
+    if (!shownDoc || shownDoc.group) return;
+    const mine = arts.find((x) => x.key === shownDoc.key);
+    if (mine) docs.open(mine);
+  }, [arts, shownDoc?.key, !!shownDoc?.group]); // eslint-disable-line react-hooks/exhaustive-deps
   const [perms, setPerms] = useState([]);
   const [text, setText] = useState('');
   const [menu, setMenu] = useState(false);
@@ -343,7 +408,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
     // A late answer for the thread shown before must not land in this one.
     let gone = false;
     api(`/api/cprojects/${project.id}/threads/${threadId}/feed`)
-      .then((r) => gone || (setFeed({ tid: threadId, list: r.feed }), setPerms(r.permissions || [])))
+      .then((r) => gone || (setFeed({ tid: threadId, list: r.feed, files: r.files || [] }), setPerms(r.permissions || [])))
       .catch((e) => gone || onError(e));
     return () => {
       gone = true;
@@ -359,7 +424,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
     if (!unseen.length) return;
     unseen.forEach((e) => {
       e.body.unseen = false;
-      docs.open(publishedDoc(e.body));
+      openArt(publishedDoc(e.body));
     });
     api(`/api/sessions/${threadId}/artifacts/seen`, { method: 'POST', body: { paths: unseen.map((e) => e.body.path) } }).catch(() => {});
   }, [feed, !!side?.side]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -475,7 +540,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
       <div className="pjp-head">
         <div className="pjp-crumbs">
           <button className="linklike" onClick={onBack}>
-            Threads
+            {backLabel}
           </button>
           <span className="sep">›</span>
           <span className="pjp-crumb-title" title={t.title}>
@@ -583,7 +648,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
               return (
                 <div key={e.id} className="pjp-msg user">
                   <div className="pjp-bubble">
-                    <TextWithImages projectId={project.id} text={b.text} />
+                    <TextWithImages projectId={project.id} project={project} text={b.text} onOpen={docs?.isOpen ? docs.open : undefined} />
                   </div>
                 </div>
               );
@@ -604,7 +669,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
             case 'artifact.published':
               return (
                 <div key={e.id} className="pjp-msg">
-                  <PublishedCard body={b} shown={docs?.isOpen && docs.tab === publishedDoc(b).key} onOpen={docs?.open} />
+                  <PublishedCard body={b} shown={docs?.isOpen && docs.tab === publishedDoc(b).key} onOpen={openArt} />
                 </div>
               );
             case 'thread.post':
@@ -703,6 +768,7 @@ function ThreadPane({ project, threadId, onBack, onSelect, openThread, onError, 
         )}
       </div>
       <div className="pjp-dock">
+        <ThreadArtifacts key={'arts' + threadId} list={arts} docs={docs} />
         <PinnedChecklist key={threadId} checklist={t.checklist} status={t.status} />
         {threadPrs(t).length ? (
           threadPrs(t).map((pr, _, all) => (
@@ -1062,10 +1128,12 @@ function ContextTab({ project, onError, reload, docs }) {
     onKeyDown: (e) => e.key === 'Enter' && e.target === e.currentTarget && docs?.open(item),
   });
   const shownKey = docs?.isOpen ? docs.tab : null;
+  // A file in a thread's library folder (library/<thread title>) opens with that thread beside it.
+  const libThread = (rel) => rel.includes('/') && project.threads.find((t) => librarySlug(t.title) === rel.split('/')[0])?.id;
   const FileRow = ({ f, name, depth = 0 }) => {
     const key = 'lib:' + f.path;
     return (
-      <div className={`pjp-ctx-row file ${shownKey === key ? 'on' : ''}`} style={{ paddingLeft: 30 + depth * 18 }} title={`${f.path} · ${kb(f.size)}`} {...openRow({ key, title: f.path.split('/').pop(), path: f.path, url: f.url || href(f.path) })}>
+      <div className={`pjp-ctx-row file ${shownKey === key ? 'on' : ''}`} style={{ paddingLeft: 30 + depth * 18 }} title={`${f.path} · ${kb(f.size)}`} {...openRow({ key, title: f.path.split('/').pop(), path: f.path, url: f.url || href(f.path), thread: libThread(f.path) || undefined })}>
         <span className="pjp-ico">▤</span>
         <span className="pjp-ctx-name">{name}</span>
         <a className="pjp-ctx-del" title="Download" href={href(f.path)} download onClick={(e) => e.stopPropagation()}>
@@ -1173,7 +1241,7 @@ function ContextTab({ project, onError, reload, docs }) {
         <>
           {arts?.length === 0 && <div className="pjp-ctx-row muted">No artifacts yet. Pages and documents that threads publish show up here.</div>}
           {arts?.map((a) => (
-            <div key={a.sessionId + a.path} className={`pjp-ctx-row file ${shownKey === 'art:' + a.sessionId + a.path ? 'on' : ''}`} title={a.path} {...openRow({ key: 'art:' + a.sessionId + a.path, title: a.title || a.name, path: a.path, url: a.url })}>
+            <div key={a.sessionId + a.path} className={`pjp-ctx-row file ${shownKey === 'art:' + a.sessionId + a.path ? 'on' : ''}`} title={a.path} {...openRow({ key: 'art:' + a.sessionId + a.path, title: a.title || a.name, path: a.path, url: a.url, thread: project.threads.some((t) => t.id === a.sessionId) ? a.sessionId : undefined })}>
               <span className="pjp-ico">◰</span>
               <span className="pjp-ctx-name">{a.title || a.name}</span>
               <span className="muted pjp-ctx-desc">{project.threads.find((t) => t.id === a.sessionId)?.title || a.sessionName || ''}</span>
