@@ -804,7 +804,8 @@ a.attach:hover { background: var(--hover); }
 .qr-keys kbd { font: inherit; opacity: .7; background: none; border: 0; box-shadow: none; padding: 0; color: inherit; min-width: 0; height: auto; }
 .qr-add:hover .qr-keys, .qr-add:focus-within .qr-keys { display: flex; }
 /* the quoted passage waiting in the message box: a card, like an attachment */
-.quote-card-wrap { position: relative; width: max-content; margin: 0 0 8px; }
+.quote-cards { display: flex; flex-wrap: wrap; gap: var(--sp-2h); margin: 0 0 8px; }
+.quote-card-wrap { position: relative; width: max-content; }
 .quote-card { position: relative; display: flex; flex-direction: column; justify-content: space-between; gap: var(--sp-2); width: 148px; height: 120px; padding: var(--sp-2h) var(--sp-3) var(--sp-2); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg); box-sizing: border-box; outline: none; }
 .quote-card .qc-text { border-left: 2px solid var(--line-strong); padding-left: var(--sp-2); color: var(--muted); font-size: var(--fs-sm); line-height: 1.45; white-space: pre-wrap; word-break: break-word; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
 .quote-card .qc-tag { align-self: flex-start; padding: 2px var(--sp-2); border-radius: var(--r-full); background: var(--panel-2); color: var(--muted); font-size: var(--fs-xs); }
@@ -816,6 +817,7 @@ a.attach:hover { background: var(--hover); }
 .qc-peek .qr-quote { -webkit-line-clamp: 4; }
 .qc-peek .qc-note { margin-top: 8px; font-size: var(--fs-lg); line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
 .quote-card-wrap:hover .qc-peek, .quote-card:focus + .qc-peek { display: block; }
+.bubble-quote-note { margin: 0 0 8px; white-space: pre-wrap; }
 .bubble-quote { border-left: 2px solid var(--line-strong); padding: 0 0 0 var(--sp-2h); margin: 2px 0 8px; color: var(--muted); font-size: .93em; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
 .clone-head .pl-ico { color: var(--muted); }
 .pl-warn.err { background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--text); }

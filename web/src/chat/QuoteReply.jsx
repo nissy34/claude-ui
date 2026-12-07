@@ -54,6 +54,29 @@ export function QuoteCard({ quote, onRemove }) {
   );
 }
 
+// Every passage waiting in the message box, one card each.
+export function QuoteCards({ quotes, onRemove }) {
+  if (!quotes?.length) return null;
+  return (
+    <div className="quote-cards">
+      {quotes.map((q, i) => (
+        <QuoteCard key={i} quote={q} onRemove={() => onRemove(i)} />
+      ))}
+    </div>
+  );
+}
+
+// The quoted passages at the top of a sent bubble (from splitQuote), each with its note.
+export function BubbleQuotes({ quotes }) {
+  if (!quotes?.length) return null;
+  return quotes.map((q, i) => (
+    <React.Fragment key={i}>
+      <div className="bubble-quote">{q.quote}</div>
+      {q.note && <div className="bubble-quote-note">{q.note}</div>}
+    </React.Fragment>
+  ));
+}
+
 export default function QuoteReply({ listRef, onSend, onQuote, disabled, quotable = QUOTABLE }) {
   const [pop, setPop] = useState(null); // { text, range, touch }
   const [reply, setReply] = useState('');

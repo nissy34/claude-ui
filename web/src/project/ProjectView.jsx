@@ -16,8 +16,8 @@ import { STATUS_LABEL, STATUS_ORDER, useProject } from './useProject.js';
 import { useGatewayMode, useOAuthTokenMode } from '../Gateway.jsx';
 import { ImageThumbs, AttachImageButton, TextWithImages, usePastedImages } from './pastedImages.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
-import QuoteReply, { QuoteCard } from '../chat/QuoteReply.jsx';
-import { withQuote } from '../chat/quote.js';
+import QuoteReply, { QuoteCards } from '../chat/QuoteReply.jsx';
+import { withQuote, quotesHaveNote } from '../chat/quote.js';
 import { parseSlash, useSlashMenu } from '../chat/SlashMenu.jsx';
 import { TEAMS_COMMAND, teamsCommand, teamsUpdateCommand, updatesProject, askUpdateEvery } from '../chat/teams.js';
 import './project.css';
@@ -266,7 +266,7 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
     } catch {}
   };
   const uploading = images.uploading;
-  const [quote, setQuote] = useState(null); // a passage picked with select-to-reply
+  const [quote, setQuote] = useState([]); // passages picked with select-to-reply, one card each
   const taRef = useRef(null);
   const post = (t) => api(`/api/cprojects/${project.id}/messages`, { method: 'POST', body: { text: t } });
   const commands = useCoordinatorCommands(project.id, project.threads.length);
@@ -303,11 +303,11 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
   };
   const send = async () => {
     const t = images.attach(text);
-    if ((!t && !quote?.note) || sending || uploading) return;
+    if ((!t && !quotesHaveNote(quote)) || sending || uploading) return;
     slash.close();
     setSending(true);
     try {
-      if (!quote && (await runLocal(text))) {
+      if (!quote.length && (await runLocal(text))) {
         saveDraft('');
         setSending(false);
         return;
@@ -319,7 +319,7 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
     }
     try {
       await post(withQuote(quote, t));
-      setQuote(null);
+      setQuote([]);
       saveDraft('');
       images.clear();
       stick.current = true;
@@ -379,14 +379,14 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
           post(t).catch(onError);
         }}
         onQuote={(q) => {
-          setQuote(q);
+          setQuote((qs) => [...qs, q]);
           taRef.current?.focus(); // inside the tap, so phones open the keyboard
         }}
       />
       <div className="pj-composer2">
         <div className="pj-composer-box">
           {slash.menu}
-          <QuoteCard quote={quote} onRemove={() => setQuote(null)} />
+          <QuoteCards quotes={quote} onRemove={(i) => setQuote((qs) => qs.filter((_, j) => j !== i))} />
           <ImageThumbs images={images} />
           <textarea
             ref={taRef}
@@ -407,7 +407,7 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
             }}
           />
           <AttachImageButton images={images} />
-          <button className="pjp-send" onClick={send} disabled={(!text.trim() && !images.pasted.length && !quote?.note) || sending || uploading} aria-label="Send">
+          <button className="pjp-send" onClick={send} disabled={(!text.trim() && !images.pasted.length && !quotesHaveNote(quote)) || sending || uploading} aria-label="Send">
             ↵
           </button>
         </div>

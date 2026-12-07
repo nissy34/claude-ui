@@ -13,8 +13,8 @@ import PrBar, { repoLabels } from '../chat/PrBar.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
 import { BrowserIcon } from '../chat/BrowserView.jsx';
 import { askWhy } from '../chat/askWhy.js';
-import QuoteReply, { QuoteCard } from '../chat/QuoteReply.jsx';
-import { withQuote } from '../chat/quote.js';
+import QuoteReply, { QuoteCards } from '../chat/QuoteReply.jsx';
+import { withQuote, quotesHaveNote } from '../chat/quote.js';
 import { parseSlash, useSlashMenu } from '../chat/SlashMenu.jsx';
 import { TEAMS_COMMAND, teamsCommand, teamsUpdateCommand, followSession, updatesSession, askUpdateEvery } from '../chat/teams.js';
 import { RELOAD_MCP_COMMAND, reloadMcpCommand, reloadMcp } from '../chat/reloadMcp.js';
@@ -439,10 +439,10 @@ function ThreadPane({ project, threadId, backLabel = 'Threads', onBack, onSelect
   const act = (a, body) => projectAction(project.id, threadId, a, body).catch(onError);
   // Pictures pasted, dropped or attached: saved to the library, sent as paths the engine turns into images.
   const images = usePastedImages(project.id, onError);
-  // A passage picked with select-to-reply, quoted at the top of the next message.
-  const [quote, setQuote] = useState(null);
+  // Passages picked with select-to-reply (one card each), quoted at the top of the next message.
+  const [quote, setQuote] = useState([]);
   const taRef = useRef(null);
-  useEffect(() => (images.clear(), setQuote(null)), [threadId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => (images.clear(), setQuote([])), [threadId]); // eslint-disable-line react-hooks/exhaustive-deps
   const post = (v) => api(`/api/cprojects/${project.id}/threads/${threadId}/message`, { method: 'POST', body: { text: v } });
   const commands = useThreadCommands(project.id, threadId, t?.status);
   const slash = useSlashMenu({ commands, text, setText, taRef });
@@ -484,11 +484,11 @@ function ThreadPane({ project, threadId, backLabel = 'Threads', onBack, onSelect
   };
   const send = async () => {
     const v = images.attach(text);
-    if ((!v && !quote?.note) || sending || images.uploading) return;
+    if ((!v && !quotesHaveNote(quote)) || sending || images.uploading) return;
     slash.close();
     setSending(true);
     try {
-      if (!quote && (await runLocal(text))) {
+      if (!quote.length && (await runLocal(text))) {
         setText('');
         setSending(false);
         return;
@@ -501,7 +501,7 @@ function ThreadPane({ project, threadId, backLabel = 'Threads', onBack, onSelect
     try {
       await post(withQuote(quote, v));
       setText('');
-      setQuote(null);
+      setQuote([]);
       images.clear();
     } catch (e) {
       onError(e);
@@ -790,16 +790,14 @@ function ThreadPane({ project, threadId, backLabel = 'Threads', onBack, onSelect
         quotable={THREAD_QUOTABLE}
         onSend={sendReply}
         onQuote={(q) => {
-          setQuote(q);
+          setQuote((qs) => [...qs, q]);
           // Focus inside the tap itself so phones open the keyboard.
           taRef.current?.focus();
         }}
       />
       <div className="pjp-composer">
         {slash.menu}
-        {quote && (
-          <QuoteCard quote={quote} onRemove={() => setQuote(null)} />
-        )}
+        <QuoteCards quotes={quote} onRemove={(i) => setQuote((qs) => qs.filter((_, j) => j !== i))} />
         <ImageThumbs images={images} />
         <textarea
           ref={taRef}
@@ -825,7 +823,7 @@ function ThreadPane({ project, threadId, backLabel = 'Threads', onBack, onSelect
           <span className="spacer" />
           <ThreadModelMenu project={project} t={t} reload={reload} onError={onError} />
           <ProjectUsageRing project={project} context={t.context} currentThread={t.id} onOpenThread={openThread} onFullUsage={onFullUsage} />
-          <button className="pjp-send" disabled={(!text.trim() && !images.pasted.length && !quote?.note) || sending || images.uploading} onClick={send} aria-label="Send">
+          <button className="pjp-send" disabled={(!text.trim() && !images.pasted.length && !quotesHaveNote(quote)) || sending || images.uploading} onClick={send} aria-label="Send">
             ↵
           </button>
         </div>
