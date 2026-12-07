@@ -83,10 +83,10 @@ export default function ArtifactView({ sessionId, path: basePath, refreshKey, ur
     if (firstReset.current) return void (firstReset.current = false);
     // Opened again: fetch it afresh (it may have been republished), and leave any linked file.
     setReload((r) => r + 1);
+    setError('');
     if (!nav.length) return;
     pending.current = null;
     setText(null);
-    setError('');
     setNav([]);
   }, [resetKey]);
   const navPath = cur?.path || null;

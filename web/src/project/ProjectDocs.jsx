@@ -77,7 +77,7 @@ export default function ProjectDocs({ ctl, popup = false }) {
     ctl.replace(shown.key, { ...next, group });
   };
   const reader = (
-    <aside className={`side-panel pj-docs from-${ctl.from}`} aria-label="Project files" role={popup ? 'dialog' : undefined}>
+    <aside className={`side-panel pj-docs from-${ctl.from}`} aria-label="Project files">
       <div className="panel-head pj-docs-head">
         {items.length > 1 ? (
           <div className="panel-tabs">

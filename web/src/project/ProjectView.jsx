@@ -162,7 +162,7 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
           doesn't remount the panel and lose its state (open folders, scroll, drafts). */}
       <div className={docsPop ? 'pj-pop' : 'pj-pop-off'}>
         {docsPop && <div className="pj-pop-scrim" onClick={docs.close} aria-hidden="true" />}
-        <div className={docsPop ? 'pj-pop-card' : 'pj-pop-off'}>
+        <div className={docsPop ? 'pj-pop-card' : 'pj-pop-off'} role={docsPop ? 'dialog' : undefined} aria-modal={docsPop || undefined} aria-label={docsPop ? 'Reader' : undefined}>
           {docsPop && <ProjectDocs ctl={docs} popup />}
           {showPanel && panelCol}
         </div>
