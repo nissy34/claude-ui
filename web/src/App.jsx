@@ -231,6 +231,18 @@ export default function App() {
         if (next) (e.preventDefault(), select(next.id));
         return;
       }
+      // Alt+1…9: the nth chat in the sidebar order. Ctrl+Alt+N: new chat (Ctrl+N is the browser's).
+      if (e.altKey && !e.ctrlKey && !e.metaKey && /^Digit[1-9]$/.test(e.code)) {
+        const list = sessions.filter((x) => !x.archived && x.kind !== 'shell' && !x.cproject);
+        const pick = list[Number(e.code.slice(5)) - 1];
+        if (pick) (e.preventDefault(), select(pick.id));
+        return;
+      }
+      if (e.ctrlKey && e.altKey && e.code === 'KeyN') {
+        e.preventDefault();
+        newChat();
+        return;
+      }
       // Ctrl+Alt+W: take the focused chat out of split view.
       if (e.ctrlKey && e.altKey && e.code === 'KeyW' && splitRef.current.split) {
         e.preventDefault();
