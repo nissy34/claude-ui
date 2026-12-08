@@ -77,6 +77,8 @@ jobs:
         run: CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)" npm run test:project-files
       - name: Attachments can be removed from every composer
         run: CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)" npm run test:attach-remove
+      - name: Typed text keeps full width with a file attached
+        run: CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)" npm run test:composer-attach-layout
       - name: Upload screenshots on failure
         if: failure()
         uses: actions/upload-artifact@v4
