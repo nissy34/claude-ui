@@ -36,11 +36,12 @@ function open(key, box) {
 const kek = (pass, kdf) => crypto.scryptSync(String(pass).normalize('NFC'), Buffer.from(kdf.salt, 'base64'), 32, { N: kdf.N, r: kdf.r, p: kdf.p, maxmem: 128 * kdf.N * kdf.r * 2 });
 
 /** The origin a saved sign-in is for: scheme://host[:port], from a URL or a bare host.
- *  A local MCP sign-in page is saved under "mcp:<fingerprint>" instead (local-signin.js). */
+ *  A local MCP sign-in page is saved under "mcp:server/<name>", the MCP server's configured name, or
+ *  "mcp:<fingerprint>" of its exact command when it has no name of the user's own (local-signin.js). */
 export function originOf(u) {
   let s = String(u || '').trim();
   if (!s) return null;
-  if (/^mcp:[0-9a-f]{64}$/.test(s)) return s;
+  if (/^mcp:[0-9a-f]{64}$/.test(s) || MCP_NAMED.test(s)) return s;
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = 'https://' + s;
   try {
     const url = new URL(s);
@@ -51,7 +52,10 @@ export function originOf(u) {
   }
 }
 
-const hostLabel = (o) => (o.startsWith('mcp:') ? 'Local MCP sign-in' : new URL(o).host);
+const MCP_NAMED = /^mcp:server\/[\w.@:-]{1,100}$/;
+/** The MCP server name of a "mcp:server/<name>" origin, or null. */
+export const mcpNameOf = (o) => (MCP_NAMED.test(String(o || '')) ? String(o).slice('mcp:server/'.length) : null);
+const hostLabel = (o) => mcpNameOf(o) || (o.startsWith('mcp:') ? 'Local MCP sign-in' : new URL(o).host);
 
 export function createVault({ dir } = {}) {
   const f = files(dir);
@@ -194,6 +198,26 @@ export function createVault({ dir } = {}) {
       Object.assign(site, { origin: o, label: String(label || '').trim().slice(0, 80) || site.label || hostLabel(o), updated: Date.now() });
       secrets[site.id] = { username, password: password ? String(password) : secrets[site.id]?.password || '' };
       saveSecrets();
+      changed();
+      return api.status();
+    },
+    /** Move a saved sign-in to another origin (an old MCP fingerprint entry to the server's name). */
+    rekey(from, to, label) {
+      const site = doc?.sites.find((s) => s.origin === from);
+      if (!site || from === to || doc.sites.some((s) => s.origin === to)) return false;
+      Object.assign(site, { origin: to, label: String(label || site.label).slice(0, 80) });
+      write();
+      changed();
+      return true;
+    },
+    removeMany(ids) {
+      const drop = new Set(ids);
+      if (!doc || !doc.sites.some((s) => drop.has(s.id))) return api.status();
+      doc.sites = doc.sites.filter((s) => !drop.has(s.id));
+      if (key) {
+        for (const id of drop) delete secrets[id];
+        saveSecrets();
+      } else write();
       changed();
       return api.status();
     },

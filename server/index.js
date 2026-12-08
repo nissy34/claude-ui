@@ -36,6 +36,7 @@ import { McpAdmin, onSignedIn, stopAllAdmins } from './mcp-admin.js';
 import { tokenKeeper } from './token-keeper.js';
 import { vault, originOf } from './vault.js';
 import { identifyLocalPage, isLocalPage } from './local-signin.js';
+import { adopt, localOrigin, tidyLocal, unusedIds, withMcp } from './local-logins.js';
 import { gatewayStatus, setGateway, gatewayModels, fixSettingsConflicts, importFromSettings, onGatewayChange, endFailover, startFailoverTimer, tokenStatus, setToken } from './gateway.js';
 import { getModels } from './models.js';
 import { folderCommands } from './chat.js';
@@ -1395,14 +1396,23 @@ async function localIdentity(url) {
 browser.setAutofill(async (url) => {
   if (!isLocalPage(url)) return vault().lookup(url);
   const who = await localIdentity(url);
-  return who ? vault().lookup(`mcp:${who.key}`) : { state: 'none' };
+  if (!who) return { state: 'none' };
+  // Saved before entries were keyed by name: the same command still runs, so it's this server's.
+  if (who.name && vault().hasSite(`mcp:${who.key}`)) adopt(vault(), `mcp:${who.key}`, localOrigin(who), who.name);
+  return vault().lookup(localOrigin(who));
 }, localIdentity);
 vault().onChange(() => {
   emitUi({ t: 'saved-logins' });
   browser.refillSignins();
 });
 const unlockFails = { n: 0, until: 0 };
-app.get('/api/saved-logins', (req, res) => res.json(vault().status()));
+// Local MCP entries: old ones move to their server's name, and each says if its server still exists.
+const savedStatus = () => {
+  tidyLocal(vault());
+  return withMcp(vault().status());
+};
+tidyLocal(vault());
+app.get('/api/saved-logins', (req, res) => res.json(savedStatus()));
 app.post(
   '/api/saved-logins/:action',
   wrap(async (req, res) => {
@@ -1412,7 +1422,8 @@ app.post(
     if (act === 'unlock' || act === 'passphrase') {
       if (Date.now() < unlockFails.until) throw new Error(`Too many wrong passphrases. Try again in ${Math.ceil((unlockFails.until - Date.now()) / 1000)} s.`);
       try {
-        res.json(act === 'unlock' ? v.unlock(b.passphrase) : v.changePassphrase(b.passphrase, b.newPassphrase));
+        (act === 'unlock' ? v.unlock(b.passphrase) : v.changePassphrase(b.passphrase, b.newPassphrase));
+        res.json(savedStatus());
         unlockFails.n = 0;
       } catch (e) {
         if (/Wrong passphrase/.test(e.message) && ++unlockFails.n >= 5) unlockFails.until = Date.now() + 30_000 * 2 ** Math.min(unlockFails.n - 5, 6);
@@ -1420,9 +1431,9 @@ app.post(
       }
       return;
     }
-    if (act === 'setup') return res.json(v.setup(b.passphrase, { remember: !!b.remember }));
-    if (act === 'lock') return res.json(v.lock());
-    if (act === 'remember') return res.json(v.remember(!!b.remember));
+    if (act === 'setup') return res.json((v.setup(b.passphrase, { remember: !!b.remember }), savedStatus()));
+    if (act === 'lock') return res.json((v.lock(), savedStatus()));
+    if (act === 'remember') return res.json((v.remember(!!b.remember), savedStatus()));
     if (act === 'save') {
       let origin = b.origin;
       // From the sign-in window on a local page: the server works out which MCP server it is.
@@ -1433,16 +1444,20 @@ app.post(
         if (isLocalPage(url)) {
           const who = await localIdentity(url);
           if (!who) throw new Error("Couldn't tell which MCP server shows this page, so its password can't be saved. Only pages served by an MCP server that a chat started can be.");
-          origin = `mcp:${who.key}`;
-          b.label ||= who.command;
+          origin = localOrigin(who);
+          b.label ||= who.name || who.command;
         } else origin = url;
-      } else if (!b.id && (/^mcp:/.test(String(origin || '')) || /^(127\.0\.0\.1|localhost|\[::1\])$/.test(loopHost(origin)))) throw new Error("Save a local sign-in (127.0.0.1) from its page in the sign-in window: it is matched by the MCP server that shows it, not its address");
-      return res.json(v.save({ id: b.id ? String(b.id) : undefined, origin, label: b.label, username: b.username, password: b.password }));
+      } else if (b.id && v.status().sites.find((x) => x.id === String(b.id))?.origin.startsWith('mcp:')) origin = v.status().sites.find((x) => x.id === String(b.id)).origin; // editing keeps which MCP server it is for
+      else if (/^mcp:/.test(String(origin || '')) || /^(127\.0\.0\.1|localhost|\[::1\])$/.test(loopHost(origin))) throw new Error("Save a local sign-in (127.0.0.1) from its page in the sign-in window: it is matched by the MCP server that shows it, not its address");
+      v.save({ id: b.id ? String(b.id) : undefined, origin, label: b.label, username: b.username, password: b.password });
+      return res.json(savedStatus());
     }
-    if (act === 'remove') return res.json(v.remove(String(b.id || '')));
+    if (act === 'remove') return res.json((v.remove(String(b.id || '')), savedStatus()));
+    // Entries for MCP servers that are no longer in any config, and old ones tied to a command no server runs.
+    if (act === 'prune') return res.json((v.removeMany(unusedIds(v.status())), savedStatus()));
     if (act === 'reset') {
       if (b.confirm !== 'forget') throw new Error('Confirm with "forget"');
-      return res.json(v.reset());
+      return res.json((v.reset(), savedStatus()));
     }
     throw new Error('Unknown action');
   })

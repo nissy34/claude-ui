@@ -305,7 +305,7 @@ export async function openSignin(url) {
       .catch(() => null)
       .then((who) => {
         if (page.isClosed() || page.url() !== at) return;
-        const label = who ? { command: who.command } : null;
+        const label = who ? { command: who.name || who.command, name: who.name || null } : null;
         if (JSON.stringify(label) !== JSON.stringify(t.local || null)) {
           t.local = label;
           signinChanged();

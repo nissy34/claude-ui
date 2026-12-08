@@ -1160,6 +1160,8 @@ body.pane-dragging iframe { pointer-events: none; }
 .saved-unlock { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
 .saved-unlock .field { flex: 1 1 180px; min-width: 0; }
 .saved-form { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-2); width: 100%; margin-top: var(--sp-2); }
+.saved-logins .item-sub.warn { color: var(--warn); }
+.saved-prune { margin: var(--sp-2) 0; }
 .saved-form .field.mono { grid-column: 1 / -1; }
 .saved-form-btns { grid-column: 1 / -1; display: flex; gap: var(--sp-2); }
 .signin-saved { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); padding: var(--sp-1h) var(--sp-3h) 0; font-size: var(--fs-sm); }
