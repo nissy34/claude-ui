@@ -425,38 +425,129 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
 
 function FileView({ sessionId, path: tabPath, refreshKey }) {
   const [data, setData] = useState(null);
+  const [edit, setEdit] = useState(null); // { text, saved (text on disk), mtimeMs, state: ''|'saving'|'saved'|'conflict'|'error', msg }
+  const [autoSave, setAutoSave] = useState(() => localStorage.getItem('cw.autosave') !== '0');
   // "root:N:<path>": a file of the chat's Nth repo (see Changes).
   const m = tabPath.match(/^root:([^:]+):(.*)$/s);
   const path = m ? m[2] : tabPath;
   const root = m ? m[1] : '';
-  useEffect(() => {
-    setData(null);
+  const editing = !!edit;
+  const load = () =>
     api(`/api/file?session=${sessionId}&path=${encodeURIComponent(path)}${root ? `&root=${encodeURIComponent(root)}` : ''}`)
       .then(setData)
       .catch((e) => setData({ error: e.message }));
-  }, [sessionId, path, root, refreshKey]);
+  useEffect(() => {
+    if (editing) return; // keep the user's edit; a save checks for changes on disk
+    setData(null);
+    load();
+  }, [sessionId, path, root, refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => setEdit(null), [sessionId, path, root]);
+
+  const save = async (force = false, text = edit?.text) => {
+    if (!edit) return;
+    setEdit((e) => e && { ...e, state: 'saving', msg: '' });
+    try {
+      const r = await api('/api/file', { method: 'PUT', body: { session: sessionId, path, root: root || undefined, content: text, mtimeMs: edit.mtimeMs, force } });
+      if (r.conflict) return setEdit((e) => e && { ...e, state: 'conflict', disk: r.content, mtimeMs: r.mtimeMs });
+      setEdit((e) => e && { ...e, saved: text, mtimeMs: r.mtimeMs, state: e.text === text ? 'saved' : '', disk: undefined });
+      setData((d) => d && { ...d, content: text, mtimeMs: r.mtimeMs });
+    } catch (err) {
+      setEdit((e) => e && { ...e, state: 'error', msg: err.message });
+    }
+  };
+  // Auto save: a moment after typing stops.
+  useEffect(() => {
+    if (!edit || !autoSave || edit.text === edit.saved || edit.state === 'conflict' || edit.state === 'saving') return;
+    const t = setTimeout(() => save(false, edit.text), 800);
+    return () => clearTimeout(t);
+  }, [edit?.text, autoSave]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (!data) return <div className="panel-empty">Loading…</div>;
   if (data.error) return <div className="panel-empty">{data.error}</div>;
   if (data.binary) return <div className="panel-empty">Binary file ({Math.round(data.size / 1024)} KB)</div>;
   if (data.tooLarge) return <div className="panel-empty">File is too large to preview ({Math.round(data.size / 1024)} KB)</div>;
   const lines = data.content.split('\n');
+  const viewOnly = /(^|[\\/])(\.mcp\.json|\.claude[\\/]settings(\.local)?\.json)$/.test(path);
+  const dirty = edit && edit.text !== edit.saved;
+  const close = async () => {
+    if (dirty && !(await confirmDialog('Discard your unsaved changes to this file?', { ok: 'Discard', danger: true }))) return;
+    setEdit(null);
+    load();
+  };
   return (
     <>
       <div className="file-meta">
         <span className="grow ellipsis">{path}</span>
-        <span>{lines.length} lines</span>
-        <Button variant="ghost" size="sm" onClick={() => copyText(data.content)}>
-          Copy
-        </Button>
+        {!edit && <span>{lines.length} lines</span>}
+        {edit && (
+          <span className={`file-save-state ${edit.state}`} aria-live="polite">
+            {edit.state === 'saving' ? 'Saving…' : edit.state === 'error' ? edit.msg : dirty ? 'Unsaved' : edit.state === 'saved' ? 'Saved' : ''}
+          </span>
+        )}
+        {!edit && (
+          <Button variant="ghost" size="sm" onClick={() => copyText(data.content)}>
+            Copy
+          </Button>
+        )}
+        {!edit && (
+          <Button variant="ghost" size="sm" disabled={viewOnly} title={viewOnly ? 'View-only here: ask Claude to change it' : 'Edit this file'} onClick={() => setEdit({ text: data.content, saved: data.content, mtimeMs: data.mtimeMs, state: '' })}>
+            Edit
+          </Button>
+        )}
+        {edit && (
+          <>
+            <label className="file-autosave" title="Save a moment after you stop typing">
+              <input
+                type="checkbox"
+                checked={autoSave}
+                onChange={(e) => {
+                  setAutoSave(e.target.checked);
+                  try {
+                    localStorage.setItem('cw.autosave', e.target.checked ? '1' : '0');
+                  } catch {}
+                }}
+              />{' '}
+              Auto save
+            </label>
+            {!autoSave && (
+              <>
+                <Button variant="ghost" size="sm" disabled={!dirty} onClick={() => setEdit((e) => ({ ...e, text: e.saved, state: '' }))}>
+                  Cancel
+                </Button>
+                <Button size="sm" variant="primary" disabled={!dirty || edit.state === 'saving'} onClick={() => save()}>
+                  Save
+                </Button>
+              </>
+            )}
+            <Button variant="ghost" size="sm" onClick={close}>
+              Done
+            </Button>
+          </>
+        )}
       </div>
-      <div className="file-view diff flush">
-        {lines.map((l, i) => (
-          <div key={i} className="ln">
-            <span className="lno">{i + 1}</span>
-            <span dangerouslySetInnerHTML={{ __html: highlight(l, path) || ' ' }} />
-          </div>
-        ))}
-      </div>
+      {edit?.state === 'conflict' && (
+        <div className="file-conflict" role="alert">
+          <span>This file changed on disk since you opened it.</span>
+          <Button size="sm" variant="primary" onClick={() => save(true)}>
+            Save mine over it
+          </Button>
+          <Button size="sm" onClick={() => setEdit((e) => ({ ...e, text: e.disk, saved: e.disk, state: '', disk: undefined }))}>
+            Discard mine
+          </Button>
+        </div>
+      )}
+      {edit ? (
+        <textarea className="file-edit" value={edit.text} spellCheck={false} aria-label={`Edit ${path}`} onChange={(e) => setEdit({ ...edit, text: e.target.value, state: edit.state === 'conflict' ? 'conflict' : '' })} />
+      ) : (
+        <div className="file-view diff flush">
+          {lines.map((l, i) => (
+            <div key={i} className="ln">
+              <span className="lno">{i + 1}</span>
+              <span dangerouslySetInnerHTML={{ __html: highlight(l, path) || ' ' }} />
+            </div>
+          ))}
+        </div>
+      )}
     </>
   );
 }
