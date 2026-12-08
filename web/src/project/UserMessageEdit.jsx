@@ -44,28 +44,27 @@ export function EditableUserMessage({ projectId, e, className, who = 'Claude', o
   };
   if (editing)
     return (
-      <div className={`${className} editing pj-editing`}>
-        <div className="edit-box">
-          <textarea
-            autoFocus
-            aria-label="Edit your message"
-            value={draft}
-            onChange={(ev) => setDraft(ev.target.value)}
-            onKeyDown={(ev) => {
-              if (ev.key === 'Escape') setEditing(false);
-              if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey) && draft.trim()) save();
-            }}
-          />
-          <div className="row">
-            <span className="muted text-sm pj-edit-hint">{b.queued ? `Not read yet: ${who} gets the new text instead.` : `${who[0].toUpperCase()}${who.slice(1)} already read it: your edit goes to it as a correction.`}</span>
-            <Button size="sm" onClick={() => setEditing(false)}>
-              Cancel
-            </Button>
-            <Button variant="primary" size="sm" disabled={saving || !draft.trim() || draft.trim() === editableText(b.text)} onClick={save}>
-              {saving ? 'Saving…' : 'Save'}
-            </Button>
-          </div>
+      <div className={`${className} pj-editing`}>
+        <textarea
+          className="pj-edit-bubble"
+          autoFocus
+          aria-label="Edit your message"
+          value={draft}
+          onChange={(ev) => setDraft(ev.target.value)}
+          onKeyDown={(ev) => {
+            if (ev.key === 'Escape') setEditing(false);
+            if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey) && draft.trim()) save();
+          }}
+        />
+        <div className="pj-edit-actions">
+          <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+            Cancel
+          </Button>
+          <Button variant="dark" size="sm" disabled={saving || !draft.trim() || draft.trim() === editableText(b.text)} onClick={save}>
+            {saving ? 'Saving…' : 'Save'}
+          </Button>
         </div>
+        <div className="muted small pj-edit-hint">{b.queued ? `Not read yet: ${who} gets the new text instead.` : `${who[0].toUpperCase()}${who.slice(1)} already read it: your edit goes to it as a correction.`}</div>
       </div>
     );
   return (
