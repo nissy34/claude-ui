@@ -414,7 +414,8 @@ export function prCommentItems({ issue = [], review = [], reviews = [] } = {}, s
     const at = r.submitted_at;
     if (!after(at) || OWN_FOOTER.test(r.body || '')) continue;
     const state = String(r.state || '').toUpperCase();
-    if (!String(r.body || '').trim() && !['APPROVED', 'CHANGES_REQUESTED'].includes(state)) continue;
+    // An empty review only matters as an approval (a change request already wakes the thread through pr.updated).
+    if (!String(r.body || '').trim() && state !== 'APPROVED') continue;
     items.push({ kind: 'review', state, author: r.user?.login || '', at, body: clip(r.body), url: r.html_url || null });
   }
   return items.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
@@ -437,10 +438,28 @@ export async function prComments(cwd, url, { env, since = '' } = {}) {
   if (!pr) return null;
   const host = pr.host === 'github.com' ? [] : ['--hostname', pr.host];
   const base = `repos/${pr.owner}/${pr.repo}`;
-  const get = (p) => gh(cwd, ['api', ...host, `${p}${p.includes('?') ? '&' : '?'}per_page=100`], env).then((out) => JSON.parse(out || '[]')).catch(() => null);
+  // Every page (oldest first; reviews have no since filter), up to 10 pages of 100. null when a request fails.
+  const get = async (p) => {
+    const all = [];
+    for (let page = 1; page <= 10; page++) {
+      const out = await gh(cwd, ['api', ...host, `${p}${p.includes('?') ? '&' : '?'}per_page=100&page=${page}`], env).catch(() => null);
+      if (out === null) return null;
+      let list;
+      try {
+        list = JSON.parse(out || '[]');
+      } catch {
+        return null;
+      }
+      if (!Array.isArray(list)) return null;
+      all.push(...list);
+      if (list.length < 100) break;
+    }
+    return all;
+  };
   const q = since ? `?since=${encodeURIComponent(since)}` : '';
   const [issue, review, reviews] = await Promise.all([get(`${base}/issues/${pr.number}/comments${q}`), get(`${base}/pulls/${pr.number}/comments${q}`), get(`${base}/pulls/${pr.number}/reviews`)]);
-  if (!issue && !review && !reviews) return null;
+  // All three or nothing: moving "seen" past one list while another failed would lose its items.
+  if (!issue || !review || !reviews) return null;
   const all = { issue: issue || [], review: review || [], reviews: reviews || [] };
   const times = [...all.issue.map((c) => c.created_at), ...all.review.map((c) => c.created_at), ...all.reviews.map((r) => r.submitted_at)].filter(Boolean).sort();
   return { items: prCommentItems(all, since), latest: times.length ? times[times.length - 1] : '' };

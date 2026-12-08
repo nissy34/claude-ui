@@ -67,7 +67,10 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
     if (initialThread) setMobileView('panel');
     if (initialTab === 'settings') setSettings('general');
   }, [projectId, initialThread, initialTab]);
-  const writeHash = (p, t) => history.replaceState(null, '', `#p=${projectId}${p === 'context' || p === 'view' ? `&tab=${p}` : ''}${t ? `&t=${t}` : ''}`);
+  const writeHash = (p, t) => {
+    history.replaceState(null, '', `#p=${projectId}${p === 'context' || p === 'view' ? `&tab=${p}` : ''}${t ? `&t=${t}` : ''}`);
+    window.dispatchEvent(new Event('cw-hash')); // replaceState fires no hashchange: tell the presence ping
+  };
   const setPanel = (p) => {
     setPanelState(p);
     writeHash(p, threadId);

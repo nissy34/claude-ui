@@ -65,8 +65,9 @@ const IDEMPOTENT_MS = 10 * 60_000;
 // A thread's unanswered card this recent blocks the coordinator from asking again (it would ask twice).
 const OPEN_CARD_MS = 60 * 60_000;
 const MAX_PROGRESS_POSTS = 2;
+const ATTACH_MAX = 25 * 1048576;
 // Test and build commands the cost guard counts, and the launch that asks the user.
-const RERUN_RE = /\b(test|tests|jest|vitest|pytest|mocha|playwright|cargo|go test|gradle|mvn|make|tsc|build|lint|check)\b/i;
+const RERUN_RE = /^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build|check|lint|typecheck|e2e)\S*|(?:npx\s+|bunx\s+)?(?:jest|vitest|pytest|mocha|playwright|tsc|eslint)|python3?\s+-m\s+(?:pytest|unittest)|(?:cargo|go|dotnet)\s+(?:test|build)|make|gradle|\.\/gradlew|mvn|node\s+\S*test\S*)\b/i;
 const RERUN_ASK_AT = 5;
 /** The sender of messages the engine itself sends a session (retries, nudges, limit resets). */
 export const PROJECT_FROM = { role: 'project', name: 'Project', kind: 'project' };
@@ -380,7 +381,11 @@ export function reduce(st, ev) {
       break;
     }
     case 'thread.renamed':
-      if (t && ev.body.title) t.title = ev.body.title;
+      if (t && ev.body.title) {
+        // Its library folder keeps the name it started with (the prompt and earlier files point there).
+        t.libSlug ||= slug(t.title);
+        t.title = ev.body.title;
+      }
       break;
     case 'message.edited':
       (st.edits ||= {})[ev.body.target] = { text: ev.body.text, ts: ev.ts };
@@ -394,6 +399,7 @@ export function reduce(st, ev) {
       break;
     case 'schedule.due':
       if (st.schedules?.[ev.body.id]) Object.assign(st.schedules[ev.body.id], { lastRun: ev.ts, nextAt: ev.body.nextAt ?? null });
+      if (st.schedules?.[ev.body.id] && !ev.body.nextAt) delete st.schedules[ev.body.id]; // spent (a "once")
       break;
     case 'pr.comments':
       if (t) (t.prCommentsSeen ||= {})[ev.body.url] = ev.body.seenAt;
@@ -654,39 +660,52 @@ export class Project {
    */
   attachOutputs(s, list) {
     if (!Array.isArray(list) || !list.length) return [];
-    const out = [];
+    const plan = [];
     fs.mkdirSync(this.libraryDir, { recursive: true });
     const root = fs.realpathSync(this.libraryDir);
     const t = this.state.threads[s.meta.id];
+    // Where a file may come from: the library, and for a thread its own folder and worktrees (never
+    // anywhere else the server can read, and nothing outside the library for the coordinator).
+    const real = (d) => {
+      try {
+        return fs.realpathSync(d);
+      } catch {
+        return null;
+      }
+    };
+    const roots = [root, ...(t ? [s.meta.cwd, ...this.engine.liveWorktrees(s).map((w) => w.path)].map((d) => d && real(d)).filter(Boolean) : [])];
+    const under = (file) => roots.some((r) => file === r || file.startsWith(r + path.sep));
     for (const raw of list.slice(0, 10)) {
       const x = typeof raw === 'string' ? (/^https?:\/\//i.test(raw) ? { url: raw } : { path: raw }) : raw || {};
       if (x.url) {
         if (!/^https?:\/\//i.test(String(x.url))) throw new Error(`Not a link: ${x.url} (use http or https)`);
-        out.push({ url: String(x.url).slice(0, 2000), title: clipText(String(x.title || ''), 120) || null });
+        plan.push({ url: String(x.url).slice(0, 2000), title: clipText(String(x.title || ''), 120) || null });
         continue;
       }
       if (!x.path) throw new Error('Each attachment is a file path or {url, title}.');
-      const abs = path.resolve(s.meta.cwd || root, String(x.path));
-      let real;
-      try {
-        real = fs.realpathSync(abs);
-      } catch {
-        throw new Error(`No such file: ${x.path}`);
-      }
-      if (!fs.statSync(real).isFile()) throw new Error(`Not a file: ${x.path}`);
-      let rel = path.relative(root, real);
+      const file = real(path.resolve(t ? s.meta.cwd || root : root, String(x.path)));
+      if (!file) throw new Error(`No such file: ${x.path}`);
+      if (!under(file)) throw new Error(t ? `Not attached: ${x.path} is outside your working folder, your worktrees and the project library.` : `Not attached: ${x.path} is not in the project library.`);
+      const st = fs.statSync(file);
+      if (!st.isFile()) throw new Error(`Not a file: ${x.path}`);
+      if (st.size > ATTACH_MAX) throw new Error(`Too big to attach: ${x.path} (${Math.round(st.size / 1048576)} MB; the limit is ${ATTACH_MAX / 1048576} MB).`);
+      plan.push({ file, title: x.title });
+    }
+    // Every attachment checked: now copy the ones outside the library into the poster's folder.
+    return plan.map((x) => {
+      if (x.url) return x;
+      let rel = path.relative(root, x.file);
       if (rel.startsWith('..') || path.isAbsolute(rel)) {
-        const dir = path.join(root, slug(t?.title || s.meta.name || 'coordinator'));
+        const dir = path.join(root, t?.libSlug || slug(t?.title || s.meta.name || 'coordinator'));
         fs.mkdirSync(dir, { recursive: true });
-        const ext = path.extname(real);
-        let dest = path.join(dir, path.basename(real));
-        for (let i = 2; fs.existsSync(dest) && i < 100; i++) dest = path.join(dir, `${path.basename(real, ext)}-${i}${ext}`);
-        fs.copyFileSync(real, dest);
+        const ext = path.extname(x.file);
+        let dest = path.join(dir, path.basename(x.file));
+        for (let i = 2; fs.existsSync(dest) && i < 100; i++) dest = path.join(dir, `${path.basename(x.file, ext)}-${i}${ext}`);
+        fs.copyFileSync(x.file, dest);
         rel = path.relative(root, dest);
       }
-      out.push({ path: rel.split(path.sep).join('/'), ...(x.title ? { title: clipText(String(x.title), 120) } : {}) });
-    }
-    return out;
+      return { path: rel.split(path.sep).join('/'), ...(x.title ? { title: clipText(String(x.title), 120) } : {}) };
+    });
   }
 
   /**
@@ -698,7 +717,7 @@ export class Project {
     const root = this.libraryDir;
     const out = [];
     const seen = new Set();
-    for (const dir of new Set([slug(t?.title || sessionName), slug(sessionName || t?.title)])) {
+    for (const dir of new Set([t?.libSlug, slug(t?.title || sessionName), slug(sessionName || t?.title)].filter(Boolean))) {
       const walk = (abs, depth) => {
         if (depth > 3 || out.length >= 50) return;
         let list = [];
@@ -1192,7 +1211,9 @@ export class Project {
    * On the fifth launch the thread is told (after that tool call) to ask the user before going on.
    */
   countLaunch(sid, cmd) {
-    if (!RERUN_RE.test(cmd)) return;
+    // Only a command that starts a test or build (after any `cd dir &&` and env assignments).
+    const parts = cmd.split(/&&|\|\||;/).map((x) => x.trim().replace(/^(?:\w+=\S*\s+)+/, ''));
+    if (!parts.some((x) => !/^cd\s/.test(x) && RERUN_RE.test(x))) return;
     const counts = (this.launches ||= new Map()).get(sid) || new Map();
     this.launches.set(sid, counts);
     const key = cmd.replace(/\s+/g, ' ');
@@ -1876,7 +1897,8 @@ export class Project {
         return `Thread "${this.state.threads[e.from?.id]?.title || e.from?.id}" corrected its earlier post (${b.target}). It now reads:\n${b.text}\nIf you relayed the old version and the correction matters to the user, tell them.`;
       case 'schedule.due': {
         const sch = this.state.schedules?.[b.id];
-        return `Scheduled task${sch?.title ? ` "${sch.title}"` : ''} (${sch ? describeSchedule(sch) : 'scheduled'}, id ${b.id}) is due. Do it now as if the user had just asked (start or message a thread as usual), and post to the user only what they need to know:\n${b.prompt}`;
+        const title = b.title || sch?.title;
+        return `Scheduled task${title ? ` "${title}"` : ''} (${b.when || (sch ? describeSchedule(sch) : 'scheduled')}, id ${b.id}) is due. Do it now as if the user had just asked (start or message a thread as usual), and post to the user only what they need to know:\n${b.prompt}`;
       }
       case 'suggestion.answered': {
         const sg = this.state.suggestions?.[b.id];
@@ -2335,7 +2357,7 @@ export class Project {
     const m = s.meta;
     const isCoord = m.id === this.state.coordinator;
     const t = this.state.threads[m.id];
-    const role = isCoord ? coordinatorPrompt(this.settings) : threadPrompt({ ...this.settings, viewDataUrl: this.viewDataUrl() }, { title: t?.title || m.name, branch: t?.branch || m.worktree?.branch, cwd: m.worktree && !m.worktreeRemoved ? m.cwd : null, home: !!m.home, side: !!t?.sideOf, homeDir: m.home ? m.cwd : null, sharedRepos: this.sharedRepos(!!m.home), plainFolders: this.settings.folders.map((f) => f.path).filter((d) => d && fs.existsSync(d) && !this.sharedRepos(true).includes(d)), worktrees: this.engine.liveWorktrees(s).filter((w) => w.path !== m.cwd).map((w) => ({ repo: path.basename(w.repo || w.path), path: w.path })), libraryDir: path.join(this.libraryDir, slug(t?.title || m.name)) });
+    const role = isCoord ? coordinatorPrompt(this.settings) : threadPrompt({ ...this.settings, viewDataUrl: this.viewDataUrl() }, { title: t?.title || m.name, branch: t?.branch || m.worktree?.branch, cwd: m.worktree && !m.worktreeRemoved ? m.cwd : null, home: !!m.home, side: !!t?.sideOf, homeDir: m.home ? m.cwd : null, sharedRepos: this.sharedRepos(!!m.home), plainFolders: this.settings.folders.map((f) => f.path).filter((d) => d && fs.existsSync(d) && !this.sharedRepos(true).includes(d)), worktrees: this.engine.liveWorktrees(s).filter((w) => w.path !== m.cwd).map((w) => ({ repo: path.basename(w.repo || w.path), path: w.path })), libraryDir: path.join(this.libraryDir, t?.libSlug || slug(t?.title || m.name)) });
     const prompt = [role, setupBlock(this.settings, m, isCoord), instructionsBlock(this.settings), memoryBlock(this.memory.index())].filter(Boolean).join('\n\n');
     // What this CLI's system prompt holds: a wake tells it when the instructions or memory index change.
     s.ctxSeen = { instr: hash(instructionsBlock(this.settings)), mem: hash(this.memory.index()) };
@@ -2863,6 +2885,18 @@ export class ProjectEngine {
   }
 
   async pollPr(p, sid) {
+    // One poll per thread at a time: a second one would read the same "seen" marks and repeat events.
+    (this.prPolling ||= new Set());
+    if (this.prPolling.has(sid)) return;
+    this.prPolling.add(sid);
+    try {
+      return await this.pollPrOnce(p, sid);
+    } finally {
+      this.prPolling.delete(sid);
+    }
+  }
+
+  async pollPrOnce(p, sid) {
     const t = p.state.threads[sid];
     const s = this.store.get(sid);
     if (!t || !s || !fs.existsSync(s.meta.cwd)) return;
@@ -3160,7 +3194,7 @@ export class ProjectEngine {
       // Schedules: a due one wakes the coordinator with its prompt; the next run is worked out now (user's zone).
       for (const sch of Object.values(p.state.schedules || {})) {
         if (!sch.nextAt || sch.nextAt > now) continue;
-        p.append({ type: 'schedule.due', body: { id: sch.id, prompt: sch.prompt, nextAt: nextScheduleRun(sch, now, this.presence.tz) } });
+        p.append({ type: 'schedule.due', body: { id: sch.id, prompt: sch.prompt, title: sch.title || null, when: describeSchedule(sch), nextAt: nextScheduleRun(sch, now, this.presence.tz) } });
       }
       // Check-ins (chatty): only when something changed since the coordinator's last turn.
       if (p.settings.policy.proactivity === 'chatty') {
@@ -3336,6 +3370,8 @@ export class ProjectEngine {
       case 'post_message': {
         const text = String(a.text ?? a.message ?? '').trim();
         if (!text) throw new Error('text is required');
+        // Checked (and copied) before the post counts: a bad attachment fails the call, not the reply.
+        const attachments = p.attachOutputs(s, a.attachments);
         info.posted = true;
         if (isCoord) {
           // Which thread the post is about: named by the coordinator, the one thread it handed work to this turn
@@ -3350,7 +3386,6 @@ export class ProjectEngine {
           const ids = named.length ? named : handed.length ? handed : inferred;
           // An ack relays nothing (the UI keeps the threads' earlier results visible), unless their news is in this wake.
           const ack = !named.length && handed.length > 0 && !ids.some((id) => info.threads?.includes(id));
-          const attachments = p.attachOutputs(s, a.attachments);
           const ev = p.append({ type: 'chat.post', from: me, trust: 'relay', cites: a.cite_ids, body: { text: clipText(text, 20_000), ...labelBody(ids, ack), ...(attachments.length ? { attachments } : {}) } });
           // The reply is here: take back the coordinator's placeholder reactions on the messages it answers
           // (cited, or the ones the threads it reports on were started for).
@@ -3366,7 +3401,6 @@ export class ProjectEngine {
           info.posted = false;
           throw new Error(`Not posted: ${MAX_PROGRESS_POSTS} progress posts since the user last wrote is the limit. Update your checklist instead (update_checklist), and post when you have a result, a blocker or a question.`);
         }
-        const attachments = p.attachOutputs(s, a.attachments);
         const ev = p.append({ type: 'thread.post', from: me, trust: 'relay', thread: s.id, body: { kind, text: clipText(text, 8000), ...seenBody(info), ...(attachments.length ? { attachments } : {}) } });
         const note = kind === 'progress' || info.inThread ? 'Shown in your thread feed.' : 'Shown in your thread feed; the coordinator will see it.';
         const open = kind === 'result' ? openSteps(t.checklist) : [];
@@ -3661,7 +3695,7 @@ function handedCommand(cmd) {
   return clipText(c, 2000);
 }
 
-const MUTATING = new Set(['suggest_thread', 'start_thread', 'message_thread', 'message_coordinator', 'post_message', 'request_decision', 'answer_decision', 'follow_up', 'share']);
+const MUTATING = new Set(['schedule', 'rename_thread', 'edit_message', 'unreact', 'suggest_thread', 'start_thread', 'message_thread', 'message_coordinator', 'post_message', 'request_decision', 'answer_decision', 'follow_up', 'share']);
 export const COORDINATOR_TOOLS = ['edit_message', 'schedule', 'post_message', 'start_thread', 'suggest_thread', 'message_thread', 'list_threads', 'read_thread', 'board', 'project_search', 'stop_thread', 'resolve_thread', 'request_decision', 'answer_decision', 'react', 'unreact', 'no_reply', 'rename_thread', 'follow_up', 'set_policy', 'set_reminder', 'memory_list', 'memory_read', 'memory_write', 'memory_delete'];
 export const THREAD_TOOLS = ['edit_message', 'post_message', 'update_checklist', 'request_decision', 'message_coordinator', 'message_thread', 'react', 'unreact', 'no_reply', 'rename_thread', 'set_reminder', 'share', 'project_search', 'board', 'read_thread', 'pin_view', 'resolve', 'list_threads', 'memory_list', 'memory_read', 'memory_write', 'memory_delete'];
 

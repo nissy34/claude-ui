@@ -463,6 +463,12 @@ async function gaps() {
   check(d.threads.find((t) => t.id === steerT.id)?.title === 'Ask about the docs' && (await api('/api/sessions')).sessions.find((x) => x.id === steerT.id)?.name === 'Ask about the docs', 'rename_thread renames the thread and its session');
   await api(`/api/cprojects/${r.id}/threads/${steerT.id}/rename`, { method: 'POST', body: { title: 'Docs ask' } });
   check((await detail(r.id)).threads.find((t) => t.id === steerT.id)?.title === 'Docs ask', 'the user renames a thread');
+  const sf = (await api(`/api/cprojects/${r.id}/threads/${steerT.id}/feed`)).files;
+  check(sf.some((f) => f.path.endsWith('report.md')), 'after renames the thread still lists the files in the library folder it started with', sf);
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === steerT.id)?.status === 'idle', 8000, 'asker idle again');
+  await api(`/api/cprojects/${r.id}/threads/${steerT.id}/message`, { method: 'POST', body: { text: [call('post_message', { kind: 'result', text: 'SECRET-TRY', attachments: ['/etc/hostname'] }), call('no_reply', {})].join('\n') } });
+  const refusedAttach = await until(() => fakeLog().find((l) => l.call === 'project__post_message' && l.input?.text === 'SECRET-TRY'), 8000, 'outside attachment tried');
+  check(/outside your working folder/.test(refusedAttach.result) && !(await detail(r.id)).feed.some((e) => e.body?.text === 'SECRET-TRY'), 'a file outside the thread\'s folders is not attached, and nothing is posted', refusedAttach.result);
 
   // Edited instructions and new memory reach the running coordinator once, in its next wake.
   await until(async () => !(await detail(r.id)).coordinatorBusy, 10_000, 'coordinator idle');
