@@ -142,9 +142,11 @@ async function launchSignin() {
 // A field is filled only in a frame whose own origin is the saved one, only when empty, and the form is
 // submitted once per step: if the site asks for the password again, it stops instead of retrying
 // (a wrong saved password must not lock the account).
-let autofillLookup = null;
-export function setAutofill(fn) {
+let autofillLookup = null; // async (url) => { state, site, username, password }
+let localIdentify = null; // (url) => { key, command } | null, for pages on this machine
+export function setAutofill(fn, identify) {
   autofillLookup = fn;
+  localIdentify = identify || null;
 }
 
 // Runs in the page: marks the username and password fields to fill. Returns what it found.
@@ -169,7 +171,8 @@ function markLoginFields() {
   }
   if (user) user.setAttribute('data-cw-fill', 'user');
   if (pass) pass.setAttribute('data-cw-fill', 'pass');
-  return { doc: performance.timeOrigin, user: !!user, userEmpty: !!user && !user.value, pass: !!pass, passEmpty: !!pass && !pass.value };
+  const inputCount = [...document.querySelectorAll('input, textarea, select')].filter((el) => visible(el) && !['hidden', 'submit', 'button', 'reset', 'image'].includes((el.getAttribute('type') || '').toLowerCase())).length;
+  return { doc: performance.timeOrigin, inputs: inputCount, user: !!user, userEmpty: !!user && !user.value, pass: !!pass, passEmpty: !!pass && !pass.value };
 }
 
 /** Try again on open sign-in pages (after saved sign-ins are unlocked or changed). */
@@ -210,20 +213,37 @@ async function fillStep(t) {
   for (const frame of t.page.frames()) {
     let cred;
     try {
-      cred = autofillLookup(frame.url());
+      cred = await autofillLookup(frame.url());
     } catch {
       cred = null;
     }
-    if (!cred || cred.state === 'none') continue;
-    if (cred.state === 'locked') {
+    let origin;
+    try {
+      origin = new URL(frame.url()).origin;
+    } catch {
+      continue;
+    }
+    // After we sent a password to a local page, keep watching it even if its server stopped listening.
+    const after = t.submitted?.[origin]?.passDoc && LOOPBACK_PAGE.test(frame.url()) && frame === t.page.mainFrame();
+    if ((!cred || cred.state === 'none') && !after) continue;
+    if (cred?.state === 'locked') {
       setFill(t, { state: 'locked', site: cred.site });
       continue;
     }
-    const origin = new URL(frame.url()).origin;
     const seen = await frame.evaluate(markLoginFields).catch(() => null);
-    if (!seen || (!seen.user && !seen.pass)) continue;
+    if (!seen) continue;
     t.submitted ||= {};
     const sent = (t.submitted[origin] ||= {});
+    // A local MCP page (no redirect to a callback to tell us) that answers our password with a page
+    // asking for nothing at all (no field of any kind, so not an MFA code page): signed in, so the
+    // tab closes like a finished sign-in.
+    if (after && seen.doc !== sent.passDoc && seen.inputs === 0) {
+      t.done = true;
+      signinChanged();
+      setTimeout(() => closeSignin(t.id), 4000);
+      return 'stop';
+    }
+    if (!cred || cred.state !== 'ok' || (!seen.user && !seen.pass)) continue;
     if (sent.passDoc && seen.pass && seen.passEmpty && seen.doc !== sent.passDoc) {
       // A new page asks for the password again after we sent it: leave it to the user.
       setFill(t, { state: 'failed', site: cred.site });
@@ -264,7 +284,7 @@ export async function openSignin(url) {
   const context = await signinPromise;
   const page = await context.newPage();
   const id = `signin-${++signinSeq}`;
-  const t = { context, page, console: [], listeners: new Set(), version: 0, signin: true, opened: Date.now(), done: false, start: normalizeUrl(url) };
+  const t = { id, context, page, console: [], listeners: new Set(), version: 0, signin: true, opened: Date.now(), done: false, start: normalizeUrl(url) };
   tabs.set(id, t);
   page.on('framenavigated', (f) => {
     autofill(t).catch(() => {});
@@ -279,6 +299,18 @@ export async function openSignin(url) {
   page.on('load', () => {
     bump(t);
     const local = LOOPBACK_PAGE.test(page.url());
+    // Which MCP server serves this local page (so its password can be saved for it).
+    const at = page.url();
+    Promise.resolve(local && localIdentify ? localIdentify(at) : null)
+      .catch(() => null)
+      .then((who) => {
+        if (page.isClosed() || page.url() !== at) return;
+        const label = who ? { command: who.command } : null;
+        if (JSON.stringify(label) !== JSON.stringify(t.local || null)) {
+          t.local = label;
+          signinChanged();
+        }
+      });
     if (!local) t.leftLocal = true;
     // Back on a local page after the identity provider: that's the callback, and the waiting
     // process has its answer. (A CLI may also start on its own local page, so only after leaving.)
@@ -314,7 +346,13 @@ export function signinSettled(id, ms) {
 export function signinList() {
   return [...tabs.entries()]
     .filter(([id]) => isSigninId(id))
-    .map(([id, t]) => ({ id, url: t.page.url(), done: t.done, opened: t.opened, fill: t.fill || null }));
+    .map(([id, t]) => ({ id, url: t.page.url(), done: t.done, opened: t.opened, fill: t.fill || null, local: t.local || null }));
+}
+
+/** The current address of a sign-in tab (for saving its local MCP sign-in). */
+export function signinUrl(id) {
+  const t = isSigninId(id) ? tabs.get(id) : null;
+  return t && !t.page.isClosed() ? t.page.url() : null;
 }
 
 export async function closeSignin(id) {

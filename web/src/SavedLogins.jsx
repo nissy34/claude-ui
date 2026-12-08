@@ -64,15 +64,17 @@ export function UnlockForm({ s, post, onError, compact }) {
 const blank = { id: null, origin: '', label: '', username: '', password: '' };
 
 /** Add/edit form. origin may be prefilled from an open sign-in page. */
-export function SiteForm({ initial, post, onError, onDone }) {
+export function SiteForm({ initial, tab, post, onError, onDone }) {
   const [f, setF] = useState({ ...blank, ...initial });
+  // A local MCP page (tab, or a saved "mcp:" entry): the server knows which MCP server it is, no address to type.
+  const local = !!tab || /^mcp:/.test(f.origin || '');
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const go = async (e) => {
     e.preventDefault();
     setBusy(true);
     try {
-      await post('save', f);
+      await post('save', tab ? { tab, local: true, label: f.label, username: f.username, password: f.password } : f);
       onDone?.();
     } catch (err) {
       onError?.(err);
@@ -82,12 +84,12 @@ export function SiteForm({ initial, post, onError, onDone }) {
   };
   return (
     <form className="saved-form" onSubmit={go}>
-      <Input mono value={f.origin} placeholder="Sign-in page, e.g. https://login.microsoftonline.com" onChange={set('origin')} spellCheck={false} />
+      {!local && <Input mono value={f.origin} placeholder="Sign-in page, e.g. https://login.microsoftonline.com" onChange={set('origin')} spellCheck={false} />}
       <Input value={f.label} placeholder="Name (optional), e.g. Work SSO" onChange={set('label')} />
       <Input value={f.username} placeholder="Username or email" onChange={set('username')} autoComplete="off" spellCheck={false} />
       <Input type="password" value={f.password} placeholder={f.id ? 'Password (leave empty to keep it)' : 'Password'} onChange={set('password')} autoComplete="new-password" />
       <div className="saved-form-btns">
-        <Button type="submit" size="sm" variant="primary" disabled={busy || !f.origin || !f.username || (!f.id && !f.password)}>
+        <Button type="submit" size="sm" variant="primary" disabled={busy || (!local && !f.origin) || !f.username || (!f.id && !f.password)}>
           {busy ? 'Saving…' : 'Save'}
         </Button>
         {onDone && (
@@ -101,6 +103,7 @@ export function SiteForm({ initial, post, onError, onDone }) {
 }
 
 const hostOf = (o) => {
+  if (/^mcp:/.test(o)) return 'local MCP page';
   try {
     return new URL(o).host;
   } catch {
@@ -119,7 +122,7 @@ export default function SavedLogins({ onError }) {
         <div className="set-label">
           Saved passwords for sign-in pages
           <div className="desc">
-            When a company sign-in page (SSO) opens in the sign-in window, its saved username and password are filled in and sent, only on the exact site you saved them for. MFA stays with you. Passwords are encrypted on the server, never shown again, and never given to Claude; Claude's own browser tabs never get them.
+            When a company sign-in page (SSO) opens in the sign-in window, its saved username and password are filled in and sent, only on the exact site you saved them for. An MCP server's own sign-in page on this machine (127.0.0.1) is matched by the MCP server that serves it instead, so save those from the sign-in window. MFA stays with you. Passwords are encrypted on the server, never shown again, and never given to Claude; Claude's own browser tabs never get them.
           </div>
         </div>
         <div className="set-ctl fields sm">

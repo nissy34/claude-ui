@@ -82,7 +82,11 @@ function SavedLoginBar({ page, onError }) {
   if (adding)
     return (
       <div className="signin-saved">
-        {s.unlocked ? <SiteForm initial={{ origin: origin || '' }} post={post} onError={onError} onDone={() => setAdding(false)} /> : <UnlockForm s={s} post={post} onError={onError} compact />}
+        {s.unlocked ? (
+          <SiteForm initial={{ origin: origin || '', label: page.local?.command || '' }} tab={page.local ? page.id : undefined} post={post} onError={onError} onDone={() => setAdding(false)} />
+        ) : (
+          <UnlockForm s={s} post={post} onError={onError} compact />
+        )}
       </div>
     );
   let text = null;
@@ -94,6 +98,11 @@ function SavedLoginBar({ page, onError }) {
     <div className="signin-saved">
       {text && <span className="muted">{text}</span>}
       {f?.state === 'locked' && !s.unlocked && <UnlockForm s={s} post={post} onError={onError} compact />}
+      {!f && page.local && (
+        <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>
+          Save a password for this MCP sign-in ({page.local.command})
+        </Button>
+      )}
       {!f && origin && (
         <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>
           Save a password for {new URL(origin).host}
