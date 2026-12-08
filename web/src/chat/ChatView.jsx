@@ -453,6 +453,12 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
   const [oauth, setOauth] = useState(session.oauth || []);
   const [insert, setInsert] = useState(null); // {text, key}: put a queued message back in the box
   const [side, setSide] = useState(null); // { q } while the side chat is open
+  // Other panes (browser element picker, file path menus) put text in this chat's message box.
+  useEffect(() => {
+    const on = (e) => e.detail?.sessionId === session.id && e.detail.text && setInsert({ text: e.detail.text, inline: !!e.detail.inline, key: `ext-${Date.now()}` });
+    window.addEventListener('cw-composer-insert', on);
+    return () => window.removeEventListener('cw-composer-insert', on);
+  }, [session.id]);
   const [find, setFind] = useState(0); // Find bar: 0 closed, else a counter (Ctrl+F again refocuses)
   const [instr, setInstr] = useState(null); // Instructions and memory dialog: 'instructions' | 'memory'
   // View modes (Ctrl+O cycles, like Desktop): normal, thinking (thinking open, tools folded), verbose.

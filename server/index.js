@@ -1595,7 +1595,7 @@ app.post(
   wrap(async (req, res) => {
     browserTabOf(req);
     const out = await browser.run(req.params.id, req.params.op, { ...(req.body || {}), quiet: true });
-    res.json({ ...(out.url ? { url: out.url, title: out.title } : out), state: await browser.state(req.params.id) });
+    res.json({ ...(out.url && !out.element ? { url: out.url, title: out.title } : out), state: await browser.state(req.params.id) });
   })
 );
 

@@ -304,7 +304,7 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
   // Edit on a queued message: it comes back into the box (after anything already typed).
   useEffect(() => {
     if (!insert) return;
-    setText((t) => (t.trim() ? `${t}\n\n${insert.text}` : insert.text));
+    setText((t) => (t.trim() ? `${t}${insert.inline ? (/\s$/.test(t) ? '' : ' ') : '\n\n'}${insert.text}` : insert.text));
     // Its pictures come back too.
     if (insert.images?.length)
       Promise.all(insert.images.map((u) => fetch(u).then((r) => (r.ok ? r.blob() : null)).then((b) => b && readFile(new File([b], 'image', { type: b.type })))).map((p) => p.catch(() => null)))

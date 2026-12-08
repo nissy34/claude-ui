@@ -18,6 +18,8 @@ export default function BrowserView({ sessionId, onError }) {
   const [editing, setEditing] = useState(false);
   const [frame, setFrame] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState(null);
   const imgRef = useRef(null);
   const base = `/api/sessions/${sessionId}/browser`;
   const visible = useRef(true);
@@ -111,6 +113,29 @@ export default function BrowserView({ sessionId, onError }) {
     if (url.trim()) act('navigate', { url: url.trim() });
   };
 
+  // Select element: the next click on the picture describes the element under it instead of
+  // clicking it, and puts that description in this chat's message box.
+  const pick = async (e) => {
+    setPicking(false);
+    try {
+      const r = await api(`${base}/inspect`, { method: 'POST', body: point(e) });
+      const el = r.element;
+      if (!el) return onError(new Error('No element there'));
+      setPicked(el);
+      const text = [
+        `Element on ${r.url || st?.url || 'the page'}:`,
+        '```html',
+        (el.html || '').slice(0, 1200),
+        '```',
+        `Selector: \`${el.selector}\`${el.box ? ` · ${Math.round(el.box.width)}×${Math.round(el.box.height)} at ${Math.round(el.box.x)},${Math.round(el.box.y)}` : ''}`,
+        el.style && Object.keys(el.style).length ? `Styles: ${Object.entries(el.style).map(([k, v]) => `${k}: ${v}`).join('; ')}` : '',
+      ].filter(Boolean).join('\n');
+      window.dispatchEvent(new CustomEvent('cw-composer-insert', { detail: { sessionId, text } }));
+    } catch (err) {
+      onError(err);
+    }
+  };
+
   const point = (e) => {
     const img = imgRef.current;
     const r = img.getBoundingClientRect();
@@ -177,9 +202,28 @@ export default function BrowserView({ sessionId, onError }) {
           <option value="phone">Phone</option>
         </select>
       </form>
+      {st?.open && (
+        <div className="browser-tabs" role="tablist">
+          {(st.tabs || []).map((t) => (
+            <div key={t.index} role="tab" aria-selected={t.active} className={`browser-tab${t.active ? ' on' : ''}`} title={t.url} onClick={() => !t.active && act('switch_tab', { index: t.index })}>
+              <span className="browser-tab-title">{t.title || t.url || 'New tab'}</span>
+              <button type="button" className="browser-tab-x" title="Close tab" aria-label="Close tab" onClick={(e) => (e.stopPropagation(), act('close_tab', { index: t.index }))}>
+                ✕
+              </button>
+            </div>
+          ))}
+          <IconButton type="button" title="New tab" aria-label="New tab" onClick={() => act('new_tab', {})}>
+            +
+          </IconButton>
+          <span style={{ flex: 1 }} />
+          <Button size="sm" variant={picking ? 'primary' : 'ghost'} title="Click an element on the page to describe it in your message" onClick={() => setPicking((v) => !v)}>
+            {picking ? 'Click an element…' : 'Select element'}
+          </Button>
+        </div>
+      )}
       {st?.open && frame ? (
-        <div className="browser-view" tabIndex={0} onKeyDown={onKey} onWheel={onWheel}>
-          <img ref={imgRef} src={frame} alt={st.title || 'Browser'} draggable={false} onClick={(e) => (e.currentTarget.parentElement.focus(), send('click', point(e)))} />
+        <div className={`browser-view${picking ? ' picking' : ''}`} tabIndex={0} onKeyDown={(e) => (picking && e.key === 'Escape' ? setPicking(false) : onKey(e))} onWheel={onWheel}>
+          <img ref={imgRef} src={frame} alt={st.title || 'Browser'} draggable={false} onClick={(e) => (e.currentTarget.parentElement.focus(), picking ? pick(e) : send('click', point(e)))} />
         </div>
       ) : (
         <div className="panel-empty">
@@ -192,7 +236,7 @@ export default function BrowserView({ sessionId, onError }) {
           </div>
         </div>
       )}
-      {st?.open && <div className="browser-foot muted">{st.title || st.url} · click, type and scroll on the page to use it</div>}
+      {st?.open && <div className="browser-foot muted">{picked && !picking ? `Added <${picked.tag}> to your message` : picking ? 'Click the element you mean · Esc to cancel' : `${st.title || st.url} · click, type and scroll on the page to use it`}</div>}
     </div>
   );
 }
