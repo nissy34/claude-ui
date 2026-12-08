@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import express from 'express';
 import path from 'node:path';
-import { PROJECT_FROM, publishedCards } from './cprojects.js';
+import { PROJECT_FROM, messageSeen, publishedCards } from './cprojects.js';
 import { collapseMemoryEvents } from './cproject-memory.js';
 import { envWebfetchHook } from './environments.js';
 import { libraryUrl } from './artifacts.js';
@@ -215,6 +215,17 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
           const notes = e.body.ids.map((id) => p.state.notes?.[id]).filter(Boolean).map((n) => ({ id: n.id, kind: n.kind, text: n.text, files: n.files, from: n.by ? p.state.threads[n.by]?.title || n.by : 'the user' }));
           if (notes.length) feed.push({ ...e, body: { ...e.body, notes } });
         }
+      }
+      // Your messages say when the thread read them, and whether it is still working on its answer.
+      const live = p.liveOf(tid);
+      const seen = messageSeen(p, tid);
+      for (let i = 0; i < feed.length; i++) {
+        const e = feed[i];
+        if (e.type !== 'user.message') continue;
+        const s = seen.get(e.id);
+        const waiting = (p.state.queue[tid] || []).some((q) => q.e === e.id) || !!p.state.inflight[tid]?.events?.includes(e.id);
+        const status = s ? { seenAt: s.at, midTurn: !!s.midTurn, replied: !!s.replied, working: !!live.busy } : { queued: waiting, working: !!live.busy };
+        feed[i] = { ...e, seen: status };
       }
       const cards = publishedCards(collapseMemoryEvents(feed), unseen);
       // What the thread made, for the artifact chip above its composer: pages it published, then the

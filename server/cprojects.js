@@ -480,15 +480,41 @@ export function threadStatus(st, t, live = {}) {
   const blocked = live.pending > 0 || !!t.error;
   // Only a main turn hides an open card: a thread that ended its turn on a card waits for the answer.
   const waiting = blocked || (openCard(st, t) && !live.busy);
-  if (t.snoozedUntil && t.snoozedUntil > (live.now || Date.now()) && !waiting) return 'snoozed';
   if (waiting) return 'waiting';
+  // A snoozed thread that is working (a reminder set while a turn runs, or the user wrote to it) shows
+  // Working: Snoozed reads as parked, and the user would wait for an answer that is on its way.
   if (busy) return 'working';
+  if (t.snoozedUntil && t.snoozedUntil > (live.now || Date.now())) return 'snoozed';
   if ((st.queue[t.id] || []).length || st.inflight[t.id]) return 'queued';
   if (st.limit && st.working[t.id]) return 'snoozed';
   const open = threadPrs(t).filter((x) => x.state === 'OPEN' || x.state === 'DRAFT');
   if (open.length && open.every((x) => x.state === 'OPEN' && (x.review === 'APPROVED' || x.autoMerge))) return 'landing';
   if (open.length) return 'review';
   return 'idle';
+}
+
+/**
+ * When a thread read each of the user's messages to it: { at, midTurn, replied } by event id. A message
+ * typed in the thread's own chat was read as it arrived; one sent from the project page when its wake
+ * was delivered (midTurn: handed over by the tool hook while a turn was running). replied: a later
+ * post of the thread answers it (a mid-turn reply, or any post after a wake that carried it).
+ */
+export function messageSeen(p, tid) {
+  const out = new Map();
+  const sent = new Map();
+  for (const e of p.events) {
+    if (e.type === 'user.message' && e.thread === tid && e.body?.where === 'thread') out.set(e.id, { at: e.ts });
+    else if (e.type === 'wake.sent' && e.body.session === tid) sent.set(e.body.wake, e.body);
+    else if (e.type === 'wake.delivered' && e.body.session === tid && sent.has(e.body.wake)) {
+      const w = sent.get(e.body.wake);
+      for (const id of w.events) if (!out.has(id)) out.set(id, { at: e.ts, midTurn: !!w.midTurn });
+    } else if (e.type === 'thread.post' && e.thread === tid) {
+      for (const id of e.body.replyTo || []) if (out.has(id)) out.get(id).replied = true;
+      // A post after a turn-start wake answers what that wake carried; a mid-turn message waits for its own reply.
+      for (const v of out.values()) if (!v.midTurn) v.replied = true;
+    }
+  }
+  return out;
 }
 
 /** Working only through background tasks (no main turn) reads "Working (background)". */
@@ -1830,7 +1856,7 @@ export class Project {
     this.refreshFiles(sid).catch((e) => console.warn('changed files:', e.message));
     if (info.engine && !info.posted && !info.resolved) {
       const text = s.lastReply().trim();
-      if (text) this.append({ type: 'thread.post', from: { kind: 'thread', id: sid }, trust: 'relay', thread: sid, body: { kind: 'result', text: clipText(text, 8000), auto: true, ...seenBody(info) } });
+      if (text) this.append({ type: 'thread.post', from: { kind: 'thread', id: sid }, trust: 'relay', thread: sid, body: { kind: 'result', text: clipText(text, 8000), auto: true, ...seenBody(info), ...(info.awaiting?.length ? { replyTo: info.awaiting } : {}) } });
     }
   }
 
@@ -2989,7 +3015,15 @@ export class ProjectEngine {
     if (info && evs.some((e) => e.trust === 'principal')) info.user = true;
     // The user typed to this thread while it worked on something else: they will read its answer here.
     if (info && !info.inThread && p.inThreadWake(sid, evs)) info.userSaw = true;
-    return `New messages arrived while you were working. Take them into account in this turn (finish or adjust what you are doing; don't resolve before handling them):\n${envelope}`;
+    // The user's own words reached it mid-turn. Its text stays in its work log until the turn ends, so it is
+    // asked to answer with post_message now; that post is linked to the message (replyTo) in the feed.
+    const asked = evs.filter((e) => e.type === 'user.message' && e.trust === 'principal' && e.thread === sid).map((e) => e.id);
+    if (asked.length) {
+      const ti = info || (p.turnInfo.set(sid, { posted: false, types: [] }), p.turnInfo.get(sid));
+      ti.awaiting = [...(ti.awaiting || []), ...asked];
+    }
+    const answer = asked.length ? ' The user wrote to you and is waiting: what you write in your turn is not shown to them until it ends, so answer them now with post_message (a line or two: what you are doing and when you will have a result), then carry on.' : '';
+    return `New messages arrived while you were working. Take them into account in this turn (finish or adjust what you are doing; don't resolve before handling them).${answer}\n${envelope}`;
   }
 
   // ------------------------------------------------------------------ tools (built-in project MCP)
@@ -3058,7 +3092,10 @@ export class ProjectEngine {
           info.posted = false;
           throw new Error(`Not posted: ${MAX_PROGRESS_POSTS} progress posts since the user last wrote is the limit. Update your checklist instead (update_checklist), and post when you have a result, a blocker or a question.`);
         }
-        const ev = p.append({ type: 'thread.post', from: me, trust: 'relay', thread: s.id, body: { kind, text: clipText(text, 8000), ...seenBody(info) } });
+        // It answers the user's mid-turn message itself: that message has its reply.
+        const replyTo = info.awaiting?.length ? info.awaiting : null;
+        info.awaiting = null;
+        const ev = p.append({ type: 'thread.post', from: me, trust: 'relay', thread: s.id, body: { kind, text: clipText(text, 8000), ...seenBody(info), ...(replyTo ? { replyTo } : {}) } });
         const note = kind === 'progress' || info.inThread ? 'Shown in your thread feed.' : 'Shown in your thread feed; the coordinator will see it.';
         const open = kind === 'result' ? openSteps(t.checklist) : [];
         return { ok: true, event_id: ev.id, note: open.length ? `${note} Your checklist still shows ${open.length} unfinished step${open.length > 1 ? 's' : ''}: bring it to its real state with update_checklist now.` : note };

@@ -331,6 +331,25 @@ export const librarySlug = (s) =>
  * What a thread made, oldest first, as reader items: pages it published (its feed's cards) and the
  * files it left in its library folder. Each carries the whole list, so the reader can step through it.
  */
+const clock = (ts) => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+/**
+ * Under your message in a thread's Conversation: whether it reached the thread yet. A message sent
+ * while the thread works waits for its current step (a command can take minutes), then is handed over
+ * mid-turn; what the thread writes stays in its work log until the turn ends, unless it posts.
+ */
+export function seenText(seen) {
+  if (!seen) return null;
+  if (seen.seenAt) return `Seen ${clock(seen.seenAt)}${seen.midTurn && !seen.replied && seen.working ? ', still working' : ''}`;
+  if (seen.queued) return seen.working ? 'Sent. It reads it after its current step' : 'Sent';
+  return null;
+}
+
+function SeenLine({ seen }) {
+  const text = seenText(seen);
+  return text ? <div className="pjp-seen">{text}</div> : null;
+}
+
 export function threadArtifacts(feed, files) {
   const list = [
     ...(feed || []).filter((e) => e.type === 'artifact.published').map((e) => ({ ...publishedDoc(e.body), at: Date.parse(e.ts) || 0 })),
@@ -650,6 +669,7 @@ function ThreadPane({ project, threadId, backLabel = 'Threads', onBack, onSelect
                   <div className="pjp-bubble">
                     <TextWithImages projectId={project.id} project={project} text={b.text} onOpen={docs?.isOpen ? docs.open : undefined} />
                   </div>
+                  <SeenLine seen={e.seen} />
                 </div>
               );
             case 'session.message':
@@ -675,6 +695,7 @@ function ThreadPane({ project, threadId, backLabel = 'Threads', onBack, onSelect
             case 'thread.post':
               return (
                 <div key={e.id} className="pjp-msg">
+                  {b.replyTo?.length > 0 && <div className="pjp-fwd left">↳ Answering your message</div>}
                   {b.kind !== 'result' && <span className={`pk pk-${b.kind}`}>{b.kind}</span>}
                   <Md text={b.text} />
                   <div className="pjp-time">{new Date(e.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</div>

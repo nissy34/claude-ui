@@ -361,6 +361,7 @@ async function main() {
   console.log('Coordination: notes, search, warm briefs, board, signals');
   await coordination();
   await steering();
+  await midTurnSeen();
   console.log('Threads started for one request report together');
   await siblings();
   await rotation();
@@ -691,6 +692,35 @@ async function steering() {
   await sleep(500);
   const ad2 = await detail(r.id);
   check(ad2.coordinator.queued > 0 && !ad2.feed.some((e) => e.type === 'turn.failed' && /OAuth/.test(e.body.text)), 'the message waits in the queue for after the log-in', { queued: ad2.coordinator.queued });
+}
+
+// A message that reaches a working thread mid-turn: the feed says when it was seen and that the thread is
+// still working, the thread is asked to answer with post_message, and that post answers the message.
+// A reminder set on a working thread does not make it look Snoozed.
+async function midTurnSeen() {
+  console.log('Mid-turn messages: seen line, asked to answer, Working beats Snoozed');
+  const { project: r } = await api('/api/cprojects', { method: 'POST', body: { name: 'Seen', folders: [repo] } });
+  const brief = ['Build the flow', '@@sleep 2500', call('board', {}), call('post_message', { kind: 'progress', text: 'MIDREPLY still on the flow' }), '@@sleep 2500', call('board', {}), '@@say flow built'].join('\n');
+  const A = (await api(`/api/cprojects/${r.id}/threads`, { method: 'POST', body: { title: 'Flow', brief } })).thread;
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === A.id)?.status === 'working', 8000, 'A working');
+  await api(`/api/cprojects/${r.id}/threads/${A.id}/remind`, { method: 'POST', body: { minutes: 60 } });
+  const snoozedBusy = (await detail(r.id)).threads.find((t) => t.id === A.id);
+  check(snoozedBusy.status === 'working', 'a working thread with a reminder shows Working, not Snoozed', snoozedBusy.status);
+  await api(`/api/cprojects/${r.id}/threads/${A.id}/message`, { method: 'POST', body: { text: 'SEEN-ONE why are you not answering?' } });
+  const feedOf = async () => (await api(`/api/cprojects/${r.id}/threads/${A.id}/feed`)).feed;
+  const msgOf = async () => (await feedOf()).find((e) => e.type === 'user.message' && e.body.text.includes('SEEN-ONE'));
+  const queued = await msgOf();
+  check(queued.seen?.queued && queued.seen.working && !queued.seen.seenAt, 'before its next tool call the message shows as sent, waiting for the current step', queued.seen);
+  const hook = await until(() => fakeLog().find((l) => l.hookContext?.includes('SEEN-ONE')), 8000, 'mid-turn message');
+  check(/answer them now with post_message/.test(hook.hookContext), 'the thread is asked to answer the user now with post_message', hook.hookContext.slice(0, 300));
+  const seen = await until(async () => { const m = await msgOf(); return m.seen?.seenAt && m; }, 8000, 'seen');
+  check(seen.seen.midTurn && seen.seen.working, 'once handed over it shows Seen, still working', seen.seen);
+  const reply = await until(async () => (await feedOf()).find((e) => e.type === 'thread.post' && e.body.text.includes('MIDREPLY')), 8000, 'reply');
+  check(reply.body.replyTo?.includes(seen.id), 'its next post answers that message', reply.body);
+  const after = await msgOf();
+  check(after.seen.replied, 'after the reply the message no longer says still working', after.seen);
+  const T = await until(async () => { const t = (await detail(r.id)).threads.find((x) => x.id === A.id); return t.status !== 'working' && t; }, 12_000, 'A done');
+  check(T.status === 'snoozed', 'when the turn ends the reminder shows again as Snoozed', T.status);
 }
 
 async function coordination() {
