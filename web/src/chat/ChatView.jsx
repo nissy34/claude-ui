@@ -6,6 +6,8 @@ import { buildItems, lastTodos, isPublishTool, isPinViewTool, isPlanTool, publis
 import { renderMarkdown } from './markdown.js';
 import SuggestedTasks from './SuggestedTasks.jsx';
 import InstructionsDialog from './InstructionsDialog.jsx';
+import FileMenu from './FileMenu.jsx';
+import { FolderBrowser } from '../project/FolderBrowser.jsx';
 import FindBar from './FindBar.jsx';
 import ReviewCard from './ReviewCard.jsx';
 import ToolCard, { Todos, ToolGroup, ImageLightbox } from './ToolCard.jsx';
@@ -460,6 +462,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
     return () => window.removeEventListener('cw-composer-insert', on);
   }, [session.id]);
   const [find, setFind] = useState(0); // Find bar: 0 closed, else a counter (Ctrl+F again refocuses)
+  const [addFolder, setAddFolder] = useState(false); // Add folder browser
   const [instr, setInstr] = useState(null); // Instructions and memory dialog: 'instructions' | 'memory'
   // View modes (Ctrl+O cycles, like Desktop): normal, thinking (thinking open, tools folded), verbose.
   const [viewMode, setViewMode] = useState(() => {
@@ -816,6 +819,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
         openPanel(key);
       },
       openBrowser: () => openPanel('browser'),
+      sessionId: session.id,
       openTask: (id) => {
         setTaskFocus(id);
         openPanel('tasks');
@@ -828,7 +832,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
       verbose,
       showThinking: viewMode !== 'normal',
     }),
-    [meta.cwd, meta.parentId, onSelect, verbose, viewMode, bgTasks, send]
+    [meta.cwd, meta.parentId, onSelect, verbose, viewMode, bgTasks, send, session.id]
   );
   useEffect(() => {
     const onKey = (e) => {
@@ -1081,6 +1085,18 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
 
           {typeof projectBar === 'function' ? projectBar({ view: projectView, setView: setProjectView }) : projectBar}
           {projectView === 'conversation' && projectConversation}
+          {addFolder && (
+            <FolderBrowser
+              start={meta.project || meta.cwd}
+              taken={[meta.cwd, ...(meta.addDirs || [])]}
+              onClose={() => setAddFolder(false)}
+              onPick={(add) => {
+                setAddFolder(false);
+                api(`/api/sessions/${session.id}/folders`, { method: 'POST', body: { add } }).catch(onError);
+              }}
+            />
+          )}
+          <FileMenu sessionId={session.id} cwd={meta.cwd} onOpen={(p) => ctx.openFile(p)} onAttach={(text) => setInsert({ text, inline: true, key: `at-${Date.now()}` })} />
           {find > 0 && !(projectView === 'conversation' && projectConversation) && (
             <div className="find-anchor">
               <FindBar key={find} rows={rows} listRef={listRef} start={start} reveal={(row) => setHidden(Math.max(0, row - 2))} onClose={() => setFind(0)} />
@@ -1335,6 +1351,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
             onStop={() => send({ t: 'interrupt' })}
             mode={meta.permissionMode || 'default'}
             onMode={setMode}
+            onAddFolder={session.kind === 'chat' && !meta.cproject ? () => setAddFolder(true) : undefined}
             model={meta.model || ''}
             activeModel={meta.activeModel}
             onModel={(model) => send({ t: 'model', model })}
@@ -1372,6 +1389,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
         {showRail && (
           <SessionRail
             sessionId={session.id}
+            onRemoveFolder={session.kind === 'chat' && !meta.cproject ? (remove) => api(`/api/sessions/${session.id}/folders`, { method: 'POST', body: { remove } }).catch(onError) : undefined}
             meta={meta}
             state={state}
             conn={conn}

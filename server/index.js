@@ -10,7 +10,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
-import { listEnvironments, createEnvironment, updateEnvironment, deleteEnvironment, getEnvironment, listFavorites, setFavorite } from './environments.js';
+import { listEnvironments, createEnvironment, updateEnvironment, deleteEnvironment, getEnvironment, sessionExtras, listFavorites, setFavorite } from './environments.js';
 import { prepareWorkspace, worktreesOf, cleanupWorktrees } from './workspace.js';
 import { checkClone, cloneRepo } from './clone.js';
 import { config, rootCaseWarning } from './config.js';
@@ -1569,6 +1569,30 @@ app.get(
 );
 
 mountChatFiles(app, { wrap, getSessionById, workRoots, pickRoot });
+
+// Add (or take away) a folder in a running chat, like Desktop's "Add folder": Claude gets it with
+// --add-dir. The CLI only reads that at launch, so the process restarts when its turn ends.
+app.post(
+  '/api/sessions/:id/folders',
+  wrap(async (req, res) => {
+    const s = getSession(req);
+    if (s.meta.kind !== 'chat' || s.meta.cproject) throw new Error('Folders can be added to chats only');
+    const cur = Array.isArray(s.meta.addDirs) ? s.meta.addDirs : sessionExtras({ ...s.meta, addDirs: undefined }).addDirs;
+    let dirs = [...cur];
+    if (req.body?.add) {
+      const d = resolveDir(String(req.body.add));
+      if (!fs.existsSync(d) || !fs.statSync(d).isDirectory()) throw new Error(`No folder at ${d}`);
+      if (d !== s.meta.cwd && !dirs.includes(d)) dirs.push(d);
+    }
+    if (req.body?.remove) dirs = dirs.filter((d) => d !== req.body.remove);
+    s.meta.addDirs = dirs;
+    store.save();
+    s.restartForEnv();
+    s.record({ k: 'notice', text: req.body?.add ? `Added folder ${dirs[dirs.length - 1]}. Claude can use it from the next message.` : `Removed folder ${req.body.remove}.` });
+    s.broadcastState();
+    res.json({ folders: dirs });
+  })
+);
 
 // ---------- built-in browser (the user's view of Claude's tab) ----------
 const browserTabOf = (req) => (browser.isSigninId(req.params.id) ? req.params.id : getSession(req).id);

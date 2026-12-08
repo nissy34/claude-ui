@@ -1263,3 +1263,5 @@ body.pane-dragging iframe { pointer-events: none; }
 .ctx-bar span { display: block; height: 100%; background: var(--accent); }
 .ctx-row.free .ctx-bar span { background: var(--line); }
 .ctx-tok { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+.rail-x { margin-left: auto; border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 10px; opacity: 0; padding: 0 2px; }
+.rail-row:hover .rail-x, .rail-x:focus-visible { opacity: 1; }

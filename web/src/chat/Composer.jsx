@@ -231,7 +231,7 @@ function UsageButton({ usage }) {
   );
 }
 
-export default function Composer({ sessionId, disabled, busy, onSend, onStop, mode, onMode, model, activeModel, onModel, effort, onEffort, commands, footer, onError, placeholder, context, onCompact, insert, usage, mcpServers, onMcpSignIn, onMcpRefresh, onSettings, onBrowser, chats, initialDraft, quote, onClearQuote, onRemoveQuote, nextPrompt, focused = true }) {
+export default function Composer({ sessionId, disabled, busy, onSend, onStop, mode, onMode, model, activeModel, onModel, effort, onEffort, commands, footer, onError, placeholder, context, onCompact, insert, usage, mcpServers, onMcpSignIn, onMcpRefresh, onSettings, onBrowser, chats, initialDraft, quote, onClearQuote, onRemoveQuote, nextPrompt, focused = true, onAddFolder }) {
   const focusedRef = useRef(focused);
   focusedRef.current = focused;
   const draftKey = `cw.draft.${sessionId}`;
@@ -614,6 +614,11 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
                 <button onClick={() => (setMenu(null), onBrowser?.())}>
                   <span className="check"><BrowserIcon /></span> Open the browser
                 </button>
+                {onAddFolder && (
+                  <button onClick={() => (setMenu(null), onAddFolder())}>
+                    <span className="check">▢</span> Add folder
+                  </button>
+                )}
                 <div className="sep" />
                 <button className={sub === 'skills' ? 'on' : ''} onMouseEnter={() => setSub('skills')} onClick={() => setSub(sub === 'skills' ? null : 'skills')}>
                   <span className="check">✦</span> Skills and commands <span className="chev-r">›</span>

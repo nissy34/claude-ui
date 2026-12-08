@@ -1,3 +1,4 @@
+import { openFileMenu } from './FileMenu.jsx';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { highlight } from './markdown.js';
@@ -415,7 +416,7 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
         {opts.list && files.length > 1 && <FileList files={files} group={opts.group} active={active} onPick={pick} />}
         <div className="changes-files" ref={listRef}>
           {files.map((f) => (
-            <div key={f.path} className="change-file" data-path={f.path}>
+            <div key={f.path} className="change-file" data-path={f.path} onContextMenu={(e) => f.status !== 'deleted' && openFileMenu(e, sessionId, roots.length > 1 && rootIdx ? `root:${roots[rootIdx].name}:${f.path}` : f.path)}>
               <button className="change-head" onClick={() => setOpen((o) => ({ ...o, [f.path]: !o[f.path] }))}>
                 <span className="chev">{open[f.path] ? '▾' : '▸'}</span>
                 <span className={`cstatus ${f.status}`}>{f.status === 'added' ? 'A' : f.status === 'deleted' ? 'D' : 'M'}</span>

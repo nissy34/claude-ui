@@ -124,6 +124,7 @@ export default function SessionRail({
   onSignIn,
   onInfo,
   onInstructions,
+  onRemoveFolder,
   onClose,
   onError,
 }) {
@@ -198,6 +199,11 @@ export default function SessionRail({
               <div key={d} className="rail-row sub" title={d}>
                 <span className="ri">+</span>
                 <span className="rv">{base(d)}</span>
+                {onRemoveFolder && (
+                  <button className="rail-x" title="Remove this folder" aria-label={`Remove ${base(d)}`} onClick={() => onRemoveFolder(d)}>
+                    ✕
+                  </button>
+                )}
               </div>
             ))}
             {branch && (
