@@ -141,7 +141,7 @@ export function startRunner({ socketPath = defaultSocketPath(), spoolDir = proce
     identifyLocal(m) {
       const pids = [...procs.values()].filter((r) => r.alive && r.kind === 'pipe').map((r) => r.pid);
       const who = identifyLocalPage(String(m.url || ''), pids);
-      return { who: who && { key: who.key, command: who.command } };
+      return { who: who && { key: who.key, command: who.command, name: who.name || null, folder: who.folder || null } };
     },
 
     spawn(m, client) {

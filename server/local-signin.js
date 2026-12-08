@@ -6,8 +6,16 @@
 // that process by its program and arguments. A saved sign-in for a local page is tied to that
 // fingerprint, so it is filled only into a page served by the same MCP server command, started by
 // one of our chats or MCP helpers. Not available off Linux (no /proc): local pages can't be saved there.
+//
+// The fingerprint changes with every new version of the server (a new commit hash or ref in its
+// command), so a saved password would stop matching. When the process is one of the MCP servers in the
+// user's own config (user scope, or the folder's local scope in ~/.claude.json), we also find its
+// configured name, by matching its command, arguments and env against that config: the password is then
+// saved for the name, which stays the same across versions. A server only a repo's .mcp.json declares
+// keeps the exact fingerprint, so a repo can't claim a name and get the password of yours.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?\//i;
@@ -82,6 +90,85 @@ function ppidOf(pid) {
 // MCP server's command with, say, NODE_OPTIONS=--require evil.js gives another key.
 const CODE_ENV = ['NODE_OPTIONS', 'NODE_PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'PYTHONPATH', 'PYTHONSTARTUP', 'PYTHONHOME', 'PERL5OPT', 'PERL5LIB', 'RUBYOPT', 'RUBYLIB', 'JAVA_TOOL_OPTIONS', 'BUN_OPTIONS', 'DENO_OPTIONS'];
 
+function environOf(pid) {
+  try {
+    return Object.fromEntries(
+      fs
+        .readFileSync(`/proc/${pid}/environ`, 'utf8')
+        .split('\0')
+        .filter((kv) => kv.includes('='))
+        .map((kv) => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)])
+    );
+  } catch {
+    return {};
+  }
+}
+const readJson = (f) => {
+  try {
+    return JSON.parse(fs.readFileSync(f, 'utf8'));
+  } catch {
+    return null;
+  }
+};
+
+/** The MCP servers a Claude CLI loaded from the user's own config: [{ name, scope, config }]. */
+export function userMcpServers(homeConfig, cwd) {
+  const home = readJson(homeConfig) || {};
+  const out = [];
+  for (const [name, config] of Object.entries(home.mcpServers || {})) out.push({ name, scope: 'user', config });
+  for (const [name, config] of Object.entries((cwd && home.projects?.[cwd]?.mcpServers) || {})) out.push({ name, scope: 'local', config });
+  return out;
+}
+/** Where a CLI keeps ~/.claude.json, from its own environment (as the CLI works it out). */
+export const homeConfigOf = (env) => (env.CLAUDE_CONFIG_DIR ? path.join(env.CLAUDE_CONFIG_DIR, '.claude.json') : path.join(env.HOME || os.homedir(), '.claude.json'));
+
+// "${VAR}" and "${VAR:-default}" in a config value are expanded by the CLI: match any text there.
+const valueRe = (v) => new RegExp('^' + String(v).split(/\$\{[^}]*\}/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[^]*') + '$');
+const same = (actual, configured) => actual === String(configured) || (String(configured).includes('${') && valueRe(configured).test(actual));
+const bare = (c) => path.basename(String(c)).replace(/\.(exe|cmd|bat|js|mjs|cjs)$/i, '');
+
+// Interpreters a #! line may run a configured command through (npx -> node /usr/bin/npx …).
+const SHEBANG = /^(node|nodejs|bun|deno|python[\d.]*|pypy[\d.]*|bash|sh|dash|zsh|perl|ruby)$/;
+// A relative path in the command or its args means other code in another folder: never named.
+const relative = (a) => /^\.\.?(\/|$)/.test(a) || (a.includes('/') && !/^[/@~]/.test(a) && !a.includes(':') && /\.(js|mjs|cjs|ts|py|sh|rb|pl|jar)$/i.test(a));
+
+/** Does a running process (argv, env) run this configured stdio MCP server? cliEnv: the env the CLI
+ *  passed down, so a code-loading variable (NODE_OPTIONS…) that neither it nor the config sets refuses. */
+export function runsConfig(argv, env, cfg, cliEnv = {}) {
+  if (!cfg || typeof cfg !== 'object' || (cfg.type && cfg.type !== 'stdio') || !cfg.command) return false;
+  const args = Array.isArray(cfg.args) ? cfg.args.map(String) : [];
+  const cfgEnv = cfg.env && typeof cfg.env === 'object' ? cfg.env : {};
+  if (relative(String(cfg.command)) || args.some(relative)) return false;
+  // The whole argv: the command itself, or one interpreter and the script the #! line named.
+  let at;
+  if (argv.length === args.length + 1 && same(argv[0], cfg.command)) at = 0;
+  else if (argv.length === args.length + 2 && SHEBANG.test(path.basename(argv[0])) && path.isAbsolute(argv[1]) && bare(argv[1]) === bare(cfg.command)) at = 1;
+  else return false;
+  if (!args.every((a, i) => same(argv[at + 1 + i], a))) return false;
+  for (const [k, v] of Object.entries(cfgEnv)) if (!same(env[k] ?? '', v)) return false;
+  for (const k of CODE_ENV) if (k in env && !(k in cfgEnv) && env[k] !== cliEnv[k]) return false;
+  return true;
+}
+
+// Names that fit a saved entry's key ("mcp:server/<name>"); others keep the exact fingerprint.
+const NAME_OK = /^[\w.:-]{1,80}$/;
+
+/** The configured MCP server a CLI (cliPid) runs as process pid: { name, folder? } or null.
+ *  folder is set for a folder's local-scope server, whose name only means something in that folder. */
+function configuredName(pid, cliPid, argv) {
+  const cliEnv = environOf(cliPid);
+  let cwd = null;
+  try {
+    cwd = fs.readlinkSync(`/proc/${cliPid}/cwd`);
+  } catch {}
+  const env = environOf(pid);
+  const hits = userMcpServers(homeConfigOf(cliEnv), cwd).filter((s) => NAME_OK.test(s.name) && runsConfig(argv, env, s.config, cliEnv));
+  const ids = new Set(hits.map((s) => `${s.scope}:${s.name}`));
+  // Two names for the very same command and env: can't tell which one it is.
+  if (ids.size !== 1) return null;
+  return hits[0].scope === 'local' ? { name: hits[0].name, folder: cwd } : { name: hits[0].name };
+}
+
 function fingerprint(pid) {
   try {
     const exe = fs.readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, '');
@@ -98,7 +185,7 @@ function fingerprint(pid) {
     );
     const key = crypto.createHash('sha256').update(JSON.stringify([exe, argv, cwd, env])).digest('hex');
     const shown = [path.basename(argv[0] || exe), ...argv.slice(1).map((a) => (a.includes('/') ? path.basename(a) : a))].join(' ');
-    return { key, command: shown.slice(0, 80) };
+    return { key, command: shown.slice(0, 80), argv };
   } catch {
     return null;
   }
@@ -131,7 +218,11 @@ export function identifyLocalPage(url, cliPids) {
       const parent = ppidOf(cur);
       if (parent && clis.has(parent)) {
         const fp = fingerprint(cur);
-        if (fp) who = { ...fp, pid };
+        if (fp) {
+          const { argv, ...rest } = fp;
+          const c = configuredName(cur, parent, argv);
+          who = { ...rest, pid, name: c?.name || null, folder: c?.folder || null };
+        }
       }
       cur = parent;
     }
