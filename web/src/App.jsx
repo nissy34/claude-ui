@@ -14,6 +14,7 @@ import Scheduled from './Scheduled.jsx';
 import ProjectView, { MoveToProjectDialog, ThreadBar, ThreadConversation } from './project/ProjectView.jsx';
 import { NewProjectDialog } from './project/ProjectSettings.jsx';
 import Palette, { rememberChat, themeActions } from './Palette.jsx';
+import { IconButton } from './ui/index.jsx';
 
 function readHash() {
   const m = location.hash.match(/s=([0-9a-f-]{36})/i);
@@ -159,7 +160,18 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
+  // Split view: a second chat beside the active one (Alt+click in the sidebar, or the row menu).
+  // Clicking a chat in the sidebar changes whichever pane has focus.
+  const [split, setSplit] = useState(null); // second chat's id
+  const [focusB, setFocusB] = useState(false);
+  const splitRef = useRef({});
+  splitRef.current = { split, focusB };
   const select = useCallback((id) => {
+    if (id && splitRef.current.split && splitRef.current.focusB) {
+      setSplit(id);
+      setDrawer(false);
+      return;
+    }
     location.hash = id ? `s=${id}` : '';
     setActiveId(id);
     setProjectRoute(null);
@@ -219,6 +231,15 @@ export default function App() {
         if (next) (e.preventDefault(), select(next.id));
         return;
       }
+      // Ctrl+Alt+W: take the focused chat out of split view.
+      if (e.ctrlKey && e.altKey && e.code === 'KeyW' && splitRef.current.split) {
+        e.preventDefault();
+        const { split: b, focusB: fb } = splitRef.current;
+        setSplit(null);
+        setFocusB(false);
+        if (!fb) select(b);
+        return;
+      }
       if (!(e.metaKey || e.ctrlKey)) return;
       if (e.key === ',') {
         e.preventDefault();
@@ -239,6 +260,11 @@ export default function App() {
   }, [collapsed, dialog, sessions, activeId, select, newChat]);
 
   const active = sessions.find((s) => s.id === activeId) || null;
+  const splitChat = split && active?.kind === 'chat' && !active.cproject ? sessions.find((s) => s.id === split && s.kind === 'chat' && s.id !== activeId) || null : null;
+  const closeSplit = () => {
+    setSplit(null);
+    setFocusB(false);
+  };
   useEffect(() => rememberChat(active?.id), [active?.id]);
 
   useEffect(() => {
@@ -257,6 +283,12 @@ export default function App() {
       <Sidebar
         sessions={sessions}
         activeId={activeId}
+        splitId={splitChat?.id}
+        onSplit={(id) => {
+          if (id === activeId) return;
+          setSplit(id);
+          setFocusB(true);
+        }}
         onSelect={select}
         onCreate={createSession}
         onNewChat={newChat}
@@ -282,6 +314,32 @@ export default function App() {
       <main className="main">
         {projectRoute && !active ? (
           <ProjectView key={projectRoute.id} projectId={projectRoute.id} tab={projectRoute.tab} thread={projectRoute.thread} projects={projects} onReloadProjects={loadProjects} sessions={sessions} onSelect={select} onCreate={createSession} onMenu={openMenu} onError={showError} onDeleted={() => select(null)} />
+        ) : active && active.kind === 'chat' && splitChat ? (
+          <div className="split-chats">
+            <div className={`split-pane ${focusB ? '' : 'focused'}`} onMouseDownCapture={() => setFocusB(false)} onFocusCapture={() => setFocusB(false)}>
+              <ChatView key={active.id} session={active} sessions={sessions} onSelect={select} onCreate={createSession} onSettings={(tab) => setDialog({ type: 'settings', tab })} focused={!focusB} onMoveToProject={() => setDialog({ type: 'move-project', session: active })} {...common} />
+            </div>
+            <div className={`split-pane ${focusB ? 'focused' : ''}`} onMouseDownCapture={() => setFocusB(true)} onFocusCapture={() => setFocusB(true)}>
+              <div className="split-bar">
+                <span className="muted">Split view</span>
+                <button
+                  className="linklike"
+                  title="Show this chat on its own"
+                  onClick={() => {
+                    const id = splitChat.id;
+                    closeSplit();
+                    select(id);
+                  }}
+                >
+                  Open alone
+                </button>
+                <IconButton size="sm" title="Close split view (Ctrl+Alt+W)" aria-label="Close split view" onClick={closeSplit}>
+                  ✕
+                </IconButton>
+              </div>
+              <ChatView key={'b' + splitChat.id} session={splitChat} sessions={sessions} onSelect={select} onCreate={createSession} onSettings={(tab) => setDialog({ type: 'settings', tab })} focused={focusB} onMoveToProject={() => setDialog({ type: 'move-project', session: splitChat })} {...common} onDeleted={closeSplit} />
+            </div>
+          </div>
         ) : active && active.kind === 'chat' ? (
           <ChatView
             key={active.id}

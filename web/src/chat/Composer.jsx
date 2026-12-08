@@ -231,7 +231,9 @@ function UsageButton({ usage }) {
   );
 }
 
-export default function Composer({ sessionId, disabled, busy, onSend, onStop, mode, onMode, model, activeModel, onModel, effort, onEffort, commands, footer, onError, placeholder, context, onCompact, insert, usage, mcpServers, onMcpSignIn, onMcpRefresh, onSettings, onBrowser, chats, initialDraft, quote, onClearQuote, onRemoveQuote, nextPrompt }) {
+export default function Composer({ sessionId, disabled, busy, onSend, onStop, mode, onMode, model, activeModel, onModel, effort, onEffort, commands, footer, onError, placeholder, context, onCompact, insert, usage, mcpServers, onMcpSignIn, onMcpRefresh, onSettings, onBrowser, chats, initialDraft, quote, onClearQuote, onRemoveQuote, nextPrompt, focused = true }) {
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
   const draftKey = `cw.draft.${sessionId}`;
   const [text, setText] = useState(() => {
     try {
@@ -494,9 +496,11 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
   const models = useModels();
   useEffect(() => {
     const onKey = (e) => {
-      if (!(e.ctrlKey || e.metaKey) || !e.shiftKey) return;
+      if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || !focusedRef.current) return;
       const k = e.key.toLowerCase();
       if (k === 'm') (e.preventDefault(), setMenu((m) => (m === 'mode' ? null : 'mode')));
+      // Ctrl+Shift+I is the browser's developer tools in Chrome; it works where the browser lets it through.
+      else if (k === 'i') (e.preventDefault(), setMenu((m) => (m === 'model' ? null : 'model')));
       else if (k === 'e') (e.preventDefault(), setMenu((m) => (m === 'effort' ? null : 'effort')));
     };
     window.addEventListener('keydown', onKey);

@@ -386,7 +386,10 @@ function InfoDialog({ meta, onClose, onSignIn }) {
   );
 }
 
-export default function ChatView({ session, sessions, onSelect, onCreate, onMenu, onError, onDeleted, onSettings, projectBar, projectConversation, onMoveToProject }) {
+export default function ChatView({ session, sessions, onSelect, onCreate, onMenu, onError, onDeleted, onSettings, projectBar, projectConversation, onMoveToProject, focused = true }) {
+  // In split view only the focused chat takes the keyboard shortcuts.
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
   // A Project thread can show its Conversation (posts and cards) instead of the full Work log.
   const [projectView, setProjectView] = useState('log');
   const [events, setEvents] = useState([]);
@@ -820,6 +823,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
   );
   useEffect(() => {
     const onKey = (e) => {
+      if (!focusedRef.current) return;
       if ((e.ctrlKey || e.metaKey) && e.key === ';') {
         e.preventDefault();
         setSide((v) => (v ? null : { q: '', key: Date.now() }));
@@ -907,6 +911,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
     const onKey = (e) => {
       const mod = e.ctrlKey || e.metaKey;
       const k = keysRef.current;
+      if (!focusedRef.current) return;
       if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'o') (e.preventDefault(), k.toggleVerbose());
       else if (e.ctrlKey && e.key === '`') (e.preventDefault(), k.toggleTerminal());
       else if (mod && e.shiftKey && e.key.toLowerCase() === 'd') (e.preventDefault(), k.panel && k.panel !== 'browser' ? setPanel(null) : openPanel('changes'));
@@ -1309,6 +1314,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
             </div>
           )}
           <Composer
+            focused={focused}
             sessionId={session.id}
             initialDraft={meta.draft}
             quote={quote}

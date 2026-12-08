@@ -58,7 +58,7 @@ export function baseName(p) {
   return (p || '').split(/[\\/]/).filter(Boolean).pop() || p;
 }
 
-export default function Sidebar({ sessions, activeId, onSelect, onCreate, onNewChat, onHistory, onSettings, onArtifacts, onScheduled, onSearch, onCustomize, onLogout, onClose, onCollapse, onError, cprojects = [], activeProjectId, onOpenProject, onNewProject }) {
+export default function Sidebar({ sessions, activeId, splitId, onSplit, onSelect, onCreate, onNewChat, onHistory, onSettings, onArtifacts, onScheduled, onSearch, onCustomize, onLogout, onClose, onCollapse, onError, cprojects = [], activeProjectId, onOpenProject, onNewProject }) {
   const [q, setQ] = useState('');
   const [showArchived, setShowArchived] = useState(false);
   const [collapsed, setCollapsed] = useState(() => {
@@ -150,9 +150,9 @@ export default function Sidebar({ sessions, activeId, onSelect, onCreate, onNewC
       key={keyPrefix + s.id}
       role="button"
       tabIndex={0}
-      className={`session-row ${s.id === activeId ? 'active' : ''} ${depth ? 'child' : ''} ${menu === 'row:' + keyPrefix + s.id ? 'menu-open' : ''}`}
+      className={`session-row ${s.id === activeId || s.id === splitId ? 'active' : ''} ${depth ? 'child' : ''} ${menu === 'row:' + keyPrefix + s.id ? 'menu-open' : ''}`}
       style={depth > 1 ? { paddingLeft: 26 + (depth - 1) * 14 } : undefined}
-      onClick={() => onSelect(s.id)}
+      onClick={(e) => (e.altKey && onSplit && s.kind === 'chat' ? onSplit(s.id) : onSelect(s.id))}
       onKeyDown={(e) => e.key === 'Enter' && onSelect(s.id)}
       onContextMenu={(e) => (e.preventDefault(), setMenu('row:' + keyPrefix + s.id))}
       title={s.cwd}
@@ -194,6 +194,11 @@ export default function Sidebar({ sessions, activeId, onSelect, onCreate, onNewC
             <button onClick={() => rowAction(s, 'rename')}>
               Rename <kbd>R</kbd>
             </button>
+            {onSplit && s.kind === 'chat' && s.id !== activeId && (
+              <button className="hide-mobile" onClick={() => (setMenu(null), onSplit(s.id))} title="Alt+click a chat does the same">
+                Open in split view
+              </button>
+            )}
             <div className="sep" />
             <button onClick={() => rowAction(s, 'archive')}>
               {s.archived ? 'Unarchive' : 'Archive'} <kbd>A</kbd>
