@@ -151,7 +151,10 @@ const env = {
 // Two eflow-like MCP servers with their own login page on a random 127.0.0.1 port.
 const localMcp = path.join(here, 'fake-local-login-mcp.mjs');
 fs.mkdirSync(path.join(tmp, 'claude'), { recursive: true });
-fs.writeFileSync(path.join(tmp, 'claude', '.claude.json'), JSON.stringify({ mcpServers: { eflow: { command: process.execPath, args: [localMcp, 'eflow'] }, other: { command: process.execPath, args: [localMcp, 'other'] } } }));
+fs.writeFileSync(path.join(tmp, 'claude', '.claude.json'), JSON.stringify({ mcpServers: { eflow: { command: process.execPath, args: [localMcp, 'eflow'] }, other: { command: process.execPath, args: [localMcp, 'other'] }, mfa: { command: process.execPath, args: [localMcp, 'mfa', 'mfa'] }, closer: { command: process.execPath, args: [localMcp, 'closer', 'close'] } } }));
+// Chats run in a session runner (as in Docker) unless NO_RUNNER=1.
+const sock = path.join(tmp, 'runner', 'runner.sock');
+if (process.env.NO_RUNNER !== '1') Object.assign(env, { CW_RUNNER: sock, CW_RUNNER_SOCKET: sock });
 const localLog = () => (fs.existsSync(env.FAKE_LOGIN_LOG) ? fs.readFileSync(env.FAKE_LOGIN_LOG, 'utf8').trim().split('\n').filter(Boolean) : []);
 if (exe) env.CW_BROWSER_PATH = exe;
 for (const k of ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CW_BROWSER', 'HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy']) delete env[k];
@@ -163,6 +166,12 @@ async function api(p, opts = {}) {
   return j;
 }
 const serverLog = [];
+const runnerProc = env.CW_RUNNER ? spawn(process.execPath, [path.join(here, '..', 'server', 'runner.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] }) : null;
+if (runnerProc) {
+  for (const s of [runnerProc.stdout, runnerProc.stderr]) s.on('data', (d) => serverLog.push(String(d)));
+  await until(async () => fs.existsSync(sock), 5000, 'runner socket');
+}
+console.log(runnerProc ? '(chats in a session runner)' : '(no session runner)');
 const server = spawn(process.execPath, [path.join(here, '..', 'server', 'index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
 for (const s of [server.stdout, server.stderr]) s.on('data', (d) => (serverLog.push(String(d)), process.env.VERBOSE && process.stderr.write(d)));
 const pages = async () => (await api('/api/signin-pages')).pages;
@@ -287,7 +296,7 @@ try {
     };
     const p1 = await openLocal('eflow__login');
     check(/fake-local-login-mcp\.mjs eflow/.test(p1.local.command) && !p1.fill, 'the window knows which MCP server shows the page, and offers saving', p1);
-    const sv = await api('/api/saved-logins/save', { method: 'POST', body: { tab: p1.id, username: 'nissan', password: LOCAL_PW } });
+    const sv = await api('/api/saved-logins/save', { method: 'POST', body: { tab: p1.id, local: true, username: 'nissan', password: LOCAL_PW } });
     const local = sv.sites.find((x) => x.origin.startsWith('mcp:'));
     check(local && local.label.includes('eflow') && !JSON.stringify(sv).includes(LOCAL_PW), 'saved under the MCP server, labelled with its command', sv.sites);
     await until(async () => localLog().includes('eflow ok'), 20_000, 'eflow login after saving');
@@ -308,11 +317,26 @@ try {
     const ip4 = await until(async () => (await pages()).find((x) => x.url === impUrl), 20_000, 'lookalike page');
     await sleep(4000);
     check(localLog().filter((l) => l.startsWith('eflow')).length === 2 && !ip4.local, 'a lookalike local page not started by a chat gets nothing and no save button', localLog());
-    const impSave = await api('/api/saved-logins/save', { method: 'POST', body: { tab: ip4.id, username: 'x', password: 'y' } }).catch((e) => e);
+    const impSave = await api('/api/saved-logins/save', { method: 'POST', body: { tab: ip4.id, local: true, username: 'x', password: 'y' } }).catch((e) => e);
     check(/Couldn't tell which MCP server/.test(impSave.message), 'saving on it is refused', impSave.message);
     const forged = await api('/api/saved-logins/save', { method: 'POST', body: { origin: local.origin.replace(/.$/, '0'), username: 'x', password: 'y' } }).catch((e) => e);
     check(/from its page/.test(forged.message), 'a local entry cannot be made up through the API', forged.message);
     imp.kill();
+
+    const pm = await openLocal('mfa__login');
+    await api('/api/saved-logins/save', { method: 'POST', body: { tab: pm.id, local: true, username: 'nissan', password: LOCAL_PW } });
+    await until(async () => localLog().includes('mfa ok'), 20_000, 'mfa password step');
+    await sleep(6000);
+    check((await pages()).some((x) => x.id === pm.id), 'a local page that asks for an MFA code next stays open for you');
+    const pc = await openLocal('closer__login');
+    await api('/api/saved-logins/save', { method: 'POST', body: { tab: pc.id, local: true, username: 'nissan', password: LOCAL_PW } });
+    await until(async () => localLog().includes('closer ok'), 20_000, 'closer login');
+    await until(async () => !(await pages()).some((x) => x.id === pc.id), 15_000, 'closer page to close');
+    check(true, 'it still closes when the MCP server stops listening after the login');
+    const moved = await api('/api/saved-logins/save', { method: 'POST', body: { tab: pm.id, username: 'x', password: 'y' } }).catch((e) => e);
+    check(/changed while you were saving/.test(moved.message), 'a save whose page changed kind is refused', moved.message);
+    const typed = await api('/api/saved-logins/save', { method: 'POST', body: { origin: 'http://127.0.0.1:8400', username: 'x', password: 'y' } }).catch((e) => e);
+    check(/from its page in the sign-in window/.test(typed.message), 'a typed 127.0.0.1 address is refused with a pointer to the sign-in window', typed.message);
   }
 
   console.log('Claude never sees it');
@@ -331,6 +355,7 @@ try {
   await ui?.close().catch(() => {});
   imp?.kill();
   server.kill();
+  runnerProc?.kill('SIGKILL');
   idp.close();
   cb.close();
 }

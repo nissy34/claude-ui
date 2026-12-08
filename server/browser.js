@@ -171,7 +171,8 @@ function markLoginFields() {
   }
   if (user) user.setAttribute('data-cw-fill', 'user');
   if (pass) pass.setAttribute('data-cw-fill', 'pass');
-  return { doc: performance.timeOrigin, user: !!user, userEmpty: !!user && !user.value, pass: !!pass, passEmpty: !!pass && !pass.value };
+  const inputCount = [...document.querySelectorAll('input, textarea, select')].filter((el) => visible(el) && !['hidden', 'submit', 'button', 'reset', 'image'].includes((el.getAttribute('type') || '').toLowerCase())).length;
+  return { doc: performance.timeOrigin, inputs: inputCount, user: !!user, userEmpty: !!user && !user.value, pass: !!pass, passEmpty: !!pass && !pass.value };
 }
 
 /** Try again on open sign-in pages (after saved sign-ins are unlocked or changed). */
@@ -216,25 +217,33 @@ async function fillStep(t) {
     } catch {
       cred = null;
     }
-    if (!cred || cred.state === 'none') continue;
-    if (cred.state === 'locked') {
+    let origin;
+    try {
+      origin = new URL(frame.url()).origin;
+    } catch {
+      continue;
+    }
+    // After we sent a password to a local page, keep watching it even if its server stopped listening.
+    const after = t.submitted?.[origin]?.passDoc && LOOPBACK_PAGE.test(frame.url()) && frame === t.page.mainFrame();
+    if ((!cred || cred.state === 'none') && !after) continue;
+    if (cred?.state === 'locked') {
       setFill(t, { state: 'locked', site: cred.site });
       continue;
     }
-    const origin = new URL(frame.url()).origin;
     const seen = await frame.evaluate(markLoginFields).catch(() => null);
     if (!seen) continue;
     t.submitted ||= {};
     const sent = (t.submitted[origin] ||= {});
     // A local MCP page (no redirect to a callback to tell us) that answers our password with a page
-    // asking for nothing: signed in, so the tab closes like a finished sign-in.
-    if (sent.passDoc && seen.doc !== sent.passDoc && !seen.pass && !seen.user && LOOPBACK_PAGE.test(frame.url()) && frame === t.page.mainFrame()) {
+    // asking for nothing at all (no field of any kind, so not an MFA code page): signed in, so the
+    // tab closes like a finished sign-in.
+    if (after && seen.doc !== sent.passDoc && seen.inputs === 0) {
       t.done = true;
       signinChanged();
       setTimeout(() => closeSignin(t.id), 4000);
       return 'stop';
     }
-    if (!seen.user && !seen.pass) continue;
+    if (!cred || cred.state !== 'ok' || (!seen.user && !seen.pass)) continue;
     if (sent.passDoc && seen.pass && seen.passEmpty && seen.doc !== sent.passDoc) {
       // A new page asks for the password again after we sent it: leave it to the user.
       setFill(t, { state: 'failed', site: cred.site });
@@ -291,15 +300,17 @@ export async function openSignin(url) {
     bump(t);
     const local = LOOPBACK_PAGE.test(page.url());
     // Which MCP server serves this local page (so its password can be saved for it).
-    let who = null;
-    try {
-      who = local && localIdentify ? localIdentify(page.url()) : null;
-    } catch {}
-    const label = who ? { command: who.command } : null;
-    if (JSON.stringify(label) !== JSON.stringify(t.local || null)) {
-      t.local = label;
-      signinChanged();
-    }
+    const at = page.url();
+    Promise.resolve(local && localIdentify ? localIdentify(at) : null)
+      .catch(() => null)
+      .then((who) => {
+        if (page.isClosed() || page.url() !== at) return;
+        const label = who ? { command: who.command } : null;
+        if (JSON.stringify(label) !== JSON.stringify(t.local || null)) {
+          t.local = label;
+          signinChanged();
+        }
+      });
     if (!local) t.leftLocal = true;
     // Back on a local page after the identity provider: that's the callback, and the waiting
     // process has its answer. (A CLI may also start on its own local page, so only after leaving.)

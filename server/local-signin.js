@@ -36,13 +36,14 @@ function readTcpListeners(port) {
   return inodes;
 }
 
-function pidOfInodes(inodes) {
-  if (!inodes.size) return null;
+function pidsOfInodes(inodes) {
+  const out = [];
+  if (!inodes.size) return out;
   let pids = [];
   try {
     pids = fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d));
   } catch {
-    return null;
+    return out;
   }
   for (const pid of pids) {
     let fds;
@@ -59,10 +60,13 @@ function pidOfInodes(inodes) {
         continue;
       }
       const m = /^socket:\[(\d+)\]$/.exec(l);
-      if (m && inodes.has(m[1])) return Number(pid);
+      if (m && inodes.has(m[1])) {
+        out.push(Number(pid));
+        break;
+      }
     }
   }
-  return null;
+  return out;
 }
 
 function ppidOf(pid) {
@@ -74,11 +78,25 @@ function ppidOf(pid) {
   }
 }
 
+// Variables that make the same program run other code: part of the fingerprint, so starting the
+// MCP server's command with, say, NODE_OPTIONS=--require evil.js gives another key.
+const CODE_ENV = ['NODE_OPTIONS', 'NODE_PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'PYTHONPATH', 'PYTHONSTARTUP', 'PYTHONHOME', 'PERL5OPT', 'PERL5LIB', 'RUBYOPT', 'RUBYLIB', 'JAVA_TOOL_OPTIONS', 'BUN_OPTIONS', 'DENO_OPTIONS'];
+
 function fingerprint(pid) {
   try {
     const exe = fs.readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, '');
-    const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter((x, i, a) => x !== '' || i < a.length - 1);
-    const key = crypto.createHash('sha256').update(JSON.stringify([exe, argv])).digest('hex');
+    const cwd = fs.readlinkSync(`/proc/${pid}/cwd`);
+    const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
+    if (argv[argv.length - 1] === '') argv.pop();
+    const env = Object.fromEntries(
+      fs
+        .readFileSync(`/proc/${pid}/environ`, 'utf8')
+        .split('\0')
+        .map((kv) => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)])
+        .filter(([k]) => CODE_ENV.includes(k))
+        .sort()
+    );
+    const key = crypto.createHash('sha256').update(JSON.stringify([exe, argv, cwd, env])).digest('hex');
     const shown = [path.basename(argv[0] || exe), ...argv.slice(1).map((a) => (a.includes('/') ? path.basename(a) : a))].join(' ');
     return { key, command: shown.slice(0, 80) };
   } catch {
@@ -86,26 +104,40 @@ function fingerprint(pid) {
   }
 }
 
+// The listening socket doesn't change while a sign-in page is open: keep its answer for a while,
+// so the /proc scan runs once per page instead of on every autofill step.
+const cache = new Map(); // inode -> { at, who }
+const CACHE_MS = 60_000;
+
 /**
  * The MCP server behind a local sign-in page, or null.
- * cliPids: the process ids of the Claude CLIs this server runs (chats, MCP helpers).
+ * cliPids: the process ids of the Claude CLIs (chats, MCP helpers), as seen from this process.
  */
 export function identifyLocalPage(url, cliPids) {
   if (process.platform !== 'linux') return null;
   const m = LOOPBACK.exec(String(url || ''));
   if (!m) return null;
-  const port = Number(m[2] || 80);
-  const pid = pidOfInodes(readTcpListeners(port));
-  if (!pid) return null;
+  const inodes = readTcpListeners(Number(m[2] || 80));
+  if (inodes.size !== 1) return null; // nobody, or more than one socket: don't guess
+  const [inode] = inodes;
+  const hit = cache.get(inode);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.who;
   const clis = new Set(cliPids.filter(Boolean).map(Number));
-  let cur = pid;
-  for (let i = 0; i < 40 && cur && cur > 1; i++) {
-    const parent = ppidOf(cur);
-    if (parent && clis.has(parent)) {
-      const fp = fingerprint(cur);
-      return fp && { ...fp, pid };
+  let who = null;
+  // A socket can be shared (a forking server and its workers): take the holder whose chain reaches a CLI.
+  for (const pid of pidsOfInodes(inodes)) {
+    let cur = pid;
+    for (let i = 0; i < 40 && cur && cur > 1 && !who; i++) {
+      const parent = ppidOf(cur);
+      if (parent && clis.has(parent)) {
+        const fp = fingerprint(cur);
+        if (fp) who = { ...fp, pid };
+      }
+      cur = parent;
     }
-    cur = parent;
+    if (who) break;
   }
-  return null;
+  for (const [k, v] of cache) if (Date.now() - v.at >= CACHE_MS) cache.delete(k);
+  cache.set(inode, { at: Date.now(), who });
+  return who;
 }

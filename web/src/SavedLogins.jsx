@@ -74,7 +74,7 @@ export function SiteForm({ initial, tab, post, onError, onDone }) {
     e.preventDefault();
     setBusy(true);
     try {
-      await post('save', tab ? { tab, label: f.label, username: f.username, password: f.password } : f);
+      await post('save', tab ? { tab, local: true, label: f.label, username: f.username, password: f.password } : f);
       onDone?.();
     } catch (err) {
       onError?.(err);

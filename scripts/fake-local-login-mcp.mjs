@@ -8,6 +8,8 @@ import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 
 const NAME = process.argv[2] || 'eflow';
+// mode: '' (success page, keeps listening) | 'mfa' (asks for a code next) | 'close' (stops listening after success)
+const MODE = process.argv[3] || '';
 const PASSWORD = process.env.FAKE_LOGIN_PASSWORD || '';
 const log = (s) => process.env.FAKE_LOGIN_LOG && fs.appendFileSync(process.env.FAKE_LOGIN_LOG, `${NAME} ${s}\n`);
 const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
@@ -21,7 +23,13 @@ function login() {
         if (req.method === 'POST') {
           const f = new URLSearchParams(body);
           const ok = f.get('username') === 'nissan' && f.get('password') === PASSWORD;
+          if (f.has('code')) {
+            log('code');
+            return res.end('<html><body><h2>Logged in.</h2></body></html>');
+          }
           log(ok ? 'ok' : 'bad');
+          if (ok && MODE === 'mfa') return res.end('<html><body><form method=post><h2>Enter the code from your app</h2><input name=code inputmode=numeric><button>Verify</button></form></body></html>');
+          if (ok && MODE === 'close') res.on('finish', () => srv.close());
           return res.end(`<html><body><h2>${ok ? 'Logged in. You can close this.' : 'Wrong password'}</h2>${ok ? '' : '<form method=post><input name=username value="nissan"><input name=password type=password><button>Log in</button></form>'}</body></html>`);
         }
         res.end(`<!doctype html><html><head><title>${NAME} login</title></head><body style="font-family:sans-serif;display:grid;place-items:center;height:90vh"><form method=post style="display:grid;gap:10px;width:280px"><h2>${NAME} login</h2><input name=username placeholder=Username><input name=password type=password placeholder=Password><button>Log in</button></form></body></html>`);
