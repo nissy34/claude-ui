@@ -3,7 +3,7 @@ import { ChatCtx } from '../chat/ctx.js';
 import { api, timeAgo } from '../api.js';
 import { askWhy } from '../chat/askWhy.js';
 import { Button, IconButton, Input, Menu, Modal, ModalBody, ModalFoot, ModalHead, Pill, Segmented, Spinner, Textarea, useDismiss } from '../ui/index.jsx';
-import { DecisionCard, Md, MemoryUpdate, PublishedCard, publishedDoc, StatusPill, SuggestionCard, ThreadCard } from './ProjectCards.jsx';
+import { DecisionCard, Edited, Md, MemoryUpdate, PublishedCard, publishedDoc, StatusPill, SuggestionCard, ThreadCard } from './ProjectCards.jsx';
 import { confirmDialog, promptDialog } from '../ui/dialogs.jsx';
 import { useResizable } from '../ui/resizable.jsx';
 import { ProjectSettingsModal } from './ProjectSettings.jsx';
@@ -557,7 +557,8 @@ function FeedItem({ e, project, threads, decisions, onSelect, onError, openDoc, 
     case 'chat.post':
       return (
         <div className="msg assistant pj-post">
-          <Md text={b.text} />
+          <Md text={b.text} onThread={(id) => threads[id] && onSelect(id)} />
+          <Edited at={b.edited} />
           <PostAttachments project={project} attachments={b.attachments} onOpen={openDoc} />
           <AboutLabel ids={aboutIds(b)} threads={threads} onSelect={onSelect} />
         </div>
@@ -589,7 +590,7 @@ function FeedItem({ e, project, threads, decisions, onSelect, onError, openDoc, 
         <div className={`pj-activity kind-${b.kind}`}>
           <AboutLabel ids={e.thread ? [e.thread] : []} threads={threads} onSelect={onSelect} />
           <div>
-            {b.kind !== 'result' && <span className={`pk pk-${b.kind}`}>{b.kind}</span>} <ActivityText text={b.text} />
+            {b.kind !== 'result' && <span className={`pk pk-${b.kind}`}>{b.kind}</span>} <ActivityText text={b.text} /> <Edited at={b.edited} />
           </div>
           <PostAttachments project={project} attachments={b.attachments} onOpen={openDoc} />
         </div>

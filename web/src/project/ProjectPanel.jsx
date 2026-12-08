@@ -4,7 +4,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { api, timeAgo } from '../api.js';
 import { Button, IconButton, Input, Menu, MenuItem, MenuSeparator, Modal, ModalBody, ModalHead, Spinner, Textarea, useDismiss } from '../ui/index.jsx';
 import { confirmDialog, promptDialog } from '../ui/dialogs.jsx';
-import { DecisionCard, Md, MemoryUpdate, PublishedCard, publishedDoc } from './ProjectCards.jsx';
+import { DecisionCard, Edited, Md, MemoryUpdate, PublishedCard, publishedDoc } from './ProjectCards.jsx';
 import { ProjectMemory } from './ProjectFiles.jsx';
 import { projectAction } from './useProject.js';
 import { AttachImageButton, ImageThumbs, PostAttachments, TextWithImages, usePastedImages } from './pastedImages.jsx';
@@ -125,6 +125,7 @@ export function threadLine(t, decisions) {
     if (t.error) return t.error;
   }
   if (t.status === 'queued') return 'Queued: waiting for a free slot';
+  if (t.status === 'snoozed' && t.reminder?.at) return `Reminder ${new Date(t.reminder.at).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}${t.reminder.note ? `: ${plain(t.reminder.note)}` : ''}`;
   if (t.backgroundOnly) return `Working in the background: ${t.background} task${t.background === 1 ? '' : 's'} running`;
   if (t.stuck) return 'No activity for a while: open it to check, or nudge it';
   return t.lastPost ? plain(t.lastPost.text) : plain(t.checklist?.steps?.find((s) => s.status === 'in_progress')?.step || '');
@@ -259,7 +260,8 @@ function PinPicker({ project, onClose, onPick, onError }) {
 const GROUPS = [
   ['waiting', 'Waiting on you', ['waiting']],
   ['working', 'Working', ['working', 'queued', 'landing']],
-  ['idle', 'Idle', ['review', 'idle', 'snoozed']],
+  ['idle', 'Idle', ['review', 'idle']],
+  ['snoozed', 'Reminder set', ['snoozed']],
 ];
 
 function ThreadsList({ project, openThread }) {
@@ -674,7 +676,12 @@ function ThreadPane({ project, threadId, backLabel = 'Threads', onBack, onSelect
                 </div>
               );
             case 'checklist.updated':
-              return null; // pinned above the composer
+              // Pinned above the composer; a new task in the thread shows where it begins.
+              return b.startNew ? (
+                <div key={e.id} className="pjp-note">
+                  New task{b.title ? `: ${b.title}` : ''}
+                </div>
+              ) : null;
             case 'artifact.published':
               return (
                 <div key={e.id} className="pjp-msg">
@@ -685,7 +692,8 @@ function ThreadPane({ project, threadId, backLabel = 'Threads', onBack, onSelect
               return (
                 <div key={e.id} className="pjp-msg">
                   {b.kind !== 'result' && <span className={`pk pk-${b.kind}`}>{b.kind}</span>}
-                  <Md text={b.text} />
+                  <Md text={b.text} onThread={(id) => project.threads.some((x) => x.id === id) && openThread(id)} />
+                  <Edited at={b.edited} />
                   <PostAttachments project={project} attachments={b.attachments} onOpen={docs?.open} />
                   <div className="pjp-time">{new Date(e.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</div>
                 </div>

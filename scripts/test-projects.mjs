@@ -476,6 +476,44 @@ async function gaps() {
   await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: `GAP-SECOND\n${call('post_message', { text: 'ok2' })}` } });
   const ew2 = await until(() => fakeLog().find((l) => l.prompt?.includes('GAP-SECOND') && l.prompt.includes('<project-wake')), 8000, 'second wake');
   check(!ew2.prompt.includes('project instructions changed'), 'only once');
+
+  // P3: corrections, schedules, a new task's checklist, the cost guard.
+  const { nextScheduleRun, cleanSchedule, describeSchedule } = await import('../server/cproject-schedule.js');
+  const daily = cleanSchedule({ prompt: 'x', preset: 'daily', time: '09:00' });
+  const from = Date.UTC(2026, 11, 8, 0, 0); // 02:00 in Jerusalem
+  check(nextScheduleRun(daily, from, 'Asia/Jerusalem') === Date.UTC(2026, 11, 8, 7, 0), 'a daily 09:00 schedule runs at 09:00 in the user\'s zone', new Date(nextScheduleRun(daily, from, 'Asia/Jerusalem')).toISOString());
+  const wk = cleanSchedule({ prompt: 'x', preset: 'weekdays', time: '08:30' });
+  check(new Date(nextScheduleRun(wk, Date.UTC(2026, 11, 11, 12, 0), 'UTC')).toISOString() === '2026-12-14T08:30:00.000Z', 'weekdays skip the weekend');
+  check(describeSchedule(wk) === 'weekdays at 08:30', 'schedules describe themselves');
+  let bad = '';
+  try {
+    cleanSchedule({ prompt: 'x', preset: 'custom', cron: 'nope' });
+  } catch (e) {
+    bad = e.message;
+  }
+  check(/cron/i.test(bad), 'a bad cron is refused', bad);
+
+  await until(async () => !(await detail(r.id)).coordinatorBusy, 10_000, 'coordinator idle');
+  await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: [call('schedule', { prompt: 'Summarize open PRs', title: 'PR digest', preset: 'weekdays', time: '09:00' }), call('post_message', { text: 'scheduled' })].join('\n') } });
+  d = await until(async () => { const x = await detail(r.id); return x.schedules?.length && x; }, 8000, 'schedule set');
+  check(d.schedules[0].title === 'PR digest' && d.schedules[0].when === 'weekdays at 09:00' && d.schedules[0].nextAt > Date.now(), 'the coordinator sets a schedule; the project lists it with its next run', d.schedules);
+  await api(`/api/cprojects/${r.id}/schedules/${d.schedules[0].id}`, { method: 'DELETE' });
+  check(!(await detail(r.id)).schedules.length, 'the user removes a schedule');
+
+  const E = (await api(`/api/cprojects/${r.id}/threads`, { method: 'POST', body: { title: 'Corrector', brief: [call('post_message', { kind: 'result', text: 'The port is 8080' }), '@@sleep 300'].join('\n') } })).thread;
+  const posted = await until(async () => (await detail(r.id)).feed.find((e) => e.type === 'thread.post' && e.thread === E.id), 8000, 'first post');
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === E.id)?.status === 'idle', 8000, 'corrector idle');
+  await api(`/api/cprojects/${r.id}/threads/${E.id}/message`, { method: 'POST', body: { text: [call('edit_message', { event_id: posted.id, text: 'The port is 3000' }), call('update_checklist', { start_new: true, title: 'Docs', steps: [{ step: 'write', status: 'in_progress' }] }), ...Array.from({ length: 5 }, () => '@@bash npm test'), call('no_reply', {})].join('\n') } });
+  await until(async () => (await detail(r.id)).feed.find((e) => e.id === posted.id)?.body.text === 'The port is 3000', 8000, 'edit applied');
+  const edited = (await detail(r.id)).feed.find((e) => e.id === posted.id);
+  check(edited.body.edited > 0, 'the corrected post shows the new text, marked edited');
+  const tf = (await api(`/api/cprojects/${r.id}/threads/${E.id}/feed`)).feed;
+  check(tf.find((e) => e.id === posted.id)?.body.text === 'The port is 3000' && tf.some((e) => e.type === 'checklist.updated' && e.body.startNew), 'the thread feed shows the correction and where the new task begins');
+  await until(() => fakeLog().some((l) => l.prompt?.includes('corrected its earlier post') && l.prompt.includes('The port is 3000')), 10_000, 'coordinator hears the correction');
+  check(true, 'a corrected result reaches the coordinator');
+  const guard = fakeLog().find((l) => l.hookContext?.includes('Cost guard') && l.hookContext.includes('npm test'));
+  check(guard && /5 times/.test(guard.hookContext) && /request_decision/.test(guard.hookContext), 'the fifth launch of the same test command asks the thread to check with the user', fakeLog().filter((l) => l.hookContext).map((l) => l.hookContext.slice(0, 120)));
+  check(fakeLog().filter((l) => l.hookContext?.includes('Cost guard')).length === 1, 'the cost guard speaks once');
   ws.close();
 }
 

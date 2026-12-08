@@ -119,6 +119,17 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
     })
   );
 
+  // Schedules the coordinator set up (recurring work): the user can remove one.
+  app.delete(
+    '/api/cprojects/:id/schedules/:sid',
+    wrap(async (req, res) => {
+      const p = project(req);
+      if (!p.state.schedules?.[req.params.sid]) throw new Error('No such schedule');
+      p.append({ type: 'schedule.removed', from: { kind: 'user' }, trust: 'principal', body: { id: req.params.sid } });
+      res.json({ schedules: p.scheduleList() });
+    })
+  );
+
   // The Custom view tab: add it (empty), pin one of the project's pages, or remove it.
   app.post(
     '/api/cprojects/:id/view',
@@ -224,7 +235,7 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
         .threadFiles(tid, store.get(tid)?.meta.name)
         .filter((f) => !published.has(f.abs))
         .map(({ path: rel, modified, size }) => ({ path: rel, modified, size, url: libraryUrl(p.id, rel) }));
-      res.json({ feed: cards, files, permissions: threadPermissions(tid) });
+      res.json({ feed: p.withEdits(cards), files, permissions: threadPermissions(tid) });
     })
   );
 

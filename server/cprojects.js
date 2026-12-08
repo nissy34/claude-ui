@@ -32,6 +32,7 @@ import { parseEnv, setProjectEnvProvider } from './environments.js';
 import { cachedCommands, slashName } from './chat.js';
 import { coordinatorPrompt, threadPrompt, instructionsBlock, memoryBlock } from './cproject-prompts.js';
 import { localTime, presenceText, validTimeZone, WATCH_MS } from './cproject-presence.js';
+import { cleanSchedule, describeSchedule, nextScheduleRun } from './cproject-schedule.js';
 import { ProjectMemory, collapseMemoryEvents } from './cproject-memory.js';
 import { NOTE_KINDS, NOTE_MAX_CHARS, NOTES_PER_HOUR, MEMORY_FILE_FOR, cleanFiles, liveNotes, noteLine, noteMatchesThread, packNotes, search, similarThreads } from './cproject-notes.js';
 
@@ -64,6 +65,9 @@ const IDEMPOTENT_MS = 10 * 60_000;
 // A thread's unanswered card this recent blocks the coordinator from asking again (it would ask twice).
 const OPEN_CARD_MS = 60 * 60_000;
 const MAX_PROGRESS_POSTS = 2;
+// Test and build commands the cost guard counts, and the launch that asks the user.
+const RERUN_RE = /\b(test|tests|jest|vitest|pytest|mocha|playwright|cargo|go test|gradle|mvn|make|tsc|build|lint|check)\b/i;
+const RERUN_ASK_AT = 5;
 /** The sender of messages the engine itself sends a session (retries, nudges, limit resets). */
 export const PROJECT_FROM = { role: 'project', name: 'Project', kind: 'project' };
 /** Colors a project's icon can have (design tokens); the default is picked from its id. */
@@ -273,7 +277,7 @@ export function reduce(st, ev) {
       }
       break;
     case 'checklist.updated':
-      if (t) t.checklist = { title: ev.body.title || t.checklist?.title || null, steps: ev.body.steps || [] };
+      if (t) t.checklist = { title: ev.body.title || (ev.body.startNew ? null : t.checklist?.title) || null, steps: ev.body.steps || [] };
       break;
     case 'decision.requested':
       st.decisions[ev.body.id] = { ...ev.body, by: ev.from, thread: ev.thread || null, ts: ev.ts, eventId: ev.id, answer: null };
@@ -377,6 +381,19 @@ export function reduce(st, ev) {
     }
     case 'thread.renamed':
       if (t && ev.body.title) t.title = ev.body.title;
+      break;
+    case 'message.edited':
+      (st.edits ||= {})[ev.body.target] = { text: ev.body.text, ts: ev.ts };
+      if (t?.lastPost?.id === ev.body.target) t.lastPost = { ...t.lastPost, text: clipText(ev.body.text, 2000) };
+      break;
+    case 'schedule.set':
+      (st.schedules ||= {})[ev.body.id] = { ...ev.body.schedule, id: ev.body.id, createdAt: st.schedules?.[ev.body.id]?.createdAt || ev.ts, nextAt: ev.body.nextAt ?? null, lastRun: st.schedules?.[ev.body.id]?.lastRun || 0 };
+      break;
+    case 'schedule.removed':
+      if (st.schedules) delete st.schedules[ev.body.id];
+      break;
+    case 'schedule.due':
+      if (st.schedules?.[ev.body.id]) Object.assign(st.schedules[ev.body.id], { lastRun: ev.ts, nextAt: ev.body.nextAt ?? null });
       break;
     case 'pr.comments':
       if (t) (t.prCommentsSeen ||= {})[ev.body.url] = ev.body.seenAt;
@@ -874,6 +891,11 @@ export class Project {
         return [];
       case 'pr.updated':
         return ev.body.wake ? [{ s: ev.thread, batch: true }] : [];
+      case 'message.edited':
+        // A thread corrected a report the coordinator relayed: it hears the new text (batched).
+        return ev.from?.kind === 'thread' && ev.body.relayed ? coord({ batch: true }) : [];
+      case 'schedule.due':
+        return coord();
       case 'pr.comments':
         return ev.body.items?.length && !this.state.threads[ev.thread]?.resolved ? [{ s: ev.thread, batch: true }] : [];
       default:
@@ -902,6 +924,7 @@ export class Project {
   afterEvent(ev) {
     if (ev.type === 'decision.answered' && (ev.trust === 'principal' || (ev.from?.kind === 'coordinator' && ev.cites?.length))) this.decisionNote(ev);
     if (ev.type === 'user.message' && ev.thread && ev.trust === 'principal' && (ev.body.where === 'thread' || ev.body.where === 'steer')) this.correctionNote(ev);
+    if (ev.type === 'user.message' && ev.thread) this.launches?.delete(ev.thread); // the cost guard counts from the user's last message
     if (ev.type === 'thread.resolved') this.dependencyLanded(ev.thread);
     if (ev.type === 'files.changed') this.overlapCheck(ev.thread);
     if (ev.type === 'memory.changed') this.memoryNotice(ev);
@@ -1151,13 +1174,31 @@ export class Project {
     const sid = s.id;
     const w = ((this.toolWatch ||= new Map()).get(sid)) || { cmds: new Map(), fails: new Map() };
     this.toolWatch.set(sid, w);
-    if (ev.k === 'block' && ev.block?.type === 'tool_use' && ev.block.name === 'Bash' && !ev.parent) w.cmds.set(ev.block.id, String(ev.block.input?.command || '').trim().slice(0, 300));
+    if (ev.k === 'block' && ev.block?.type === 'tool_use' && ev.block.name === 'Bash' && !ev.parent) {
+      const cmd = String(ev.block.input?.command || '').trim().slice(0, 300);
+      w.cmds.set(ev.block.id, cmd);
+      this.countLaunch(sid, cmd);
+    }
     if (ev.k === 'tool_result' && ev.isError && !ev.parent && w.cmds.has(ev.toolUseId)) {
       const cmd = w.cmds.get(ev.toolUseId);
       const n = (w.fails.get(cmd) || 0) + 1;
       w.fails.set(cmd, n);
       if (n === 3) this.stuckSignal(sid, `stuckcmd:${sid}:${this.state.working[sid] || 0}:${crypto.createHash('sha1').update(cmd).digest('hex').slice(0, 10)}`, `the command \`${clipText(cmd, 160)}\` failed three times in this turn.`, `${cmd} ${clipText(ev.text || '', 200)}`);
     }
+  }
+
+  /**
+   * Cost guard: the same test or build command launched again and again since the user last wrote.
+   * On the fifth launch the thread is told (after that tool call) to ask the user before going on.
+   */
+  countLaunch(sid, cmd) {
+    if (!RERUN_RE.test(cmd)) return;
+    const counts = (this.launches ||= new Map()).get(sid) || new Map();
+    this.launches.set(sid, counts);
+    const key = cmd.replace(/\s+/g, ' ');
+    const n = (counts.get(key) || 0) + 1;
+    counts.set(key, n);
+    if (n === RERUN_ASK_AT) (this.nudges ||= new Map()).set(sid, `Cost guard: you have launched \`${clipText(key, 160)}\` ${n} times since the user last wrote. Before running it again, ask the user with request_decision ("I've run ${clipText(key, 60)} ${n} times in this thread; <what still fails>."), options "Keep trying with only the failing tests" (recommended), "Keep trying with the full suite", "Stop and show me what fails". While you wait, re-run only what failed.`);
   }
 
   /** Changed files of a thread's worktree after each turn (git diff against where it started). */
@@ -1675,6 +1716,17 @@ export class Project {
     return out.join('\n');
   }
 
+  /** Feed events with corrections applied (edit_message): the new text, and when it was edited. */
+  withEdits(events) {
+    const ed = this.state.edits || {};
+    return events.map((e) => (ed[e.id] ? { ...e, body: { ...e.body, text: ed[e.id].text, edited: ed[e.id].ts } } : e));
+  }
+
+  /** Schedules for the UI and the coordinator: what, when, next run. */
+  scheduleList() {
+    return Object.values(this.state.schedules || {}).map((x) => ({ id: x.id, title: x.title || null, prompt: x.prompt, when: describeSchedule(x), nextAt: x.nextAt, lastRun: x.lastRun || null }));
+  }
+
   /**
    * The user's own messages a thread passes on: ids that name principal user messages, plus with
    * quoteUser the latest message the user wrote to this thread (typed there, or the one it was started for).
@@ -1820,6 +1872,12 @@ export class Project {
         return `${b.summary || 'Your pull request changed.'}${b.pr?.url ? ` ${b.pr.url}` : ''}`;
       case 'pr.comments':
         return b.text || `New activity on ${b.url}.`;
+      case 'message.edited':
+        return `Thread "${this.state.threads[e.from?.id]?.title || e.from?.id}" corrected its earlier post (${b.target}). It now reads:\n${b.text}\nIf you relayed the old version and the correction matters to the user, tell them.`;
+      case 'schedule.due': {
+        const sch = this.state.schedules?.[b.id];
+        return `Scheduled task${sch?.title ? ` "${sch.title}"` : ''} (${sch ? describeSchedule(sch) : 'scheduled'}, id ${b.id}) is due. Do it now as if the user had just asked (start or message a thread as usual), and post to the user only what they need to know:\n${b.prompt}`;
+      }
       case 'suggestion.answered': {
         const sg = this.state.suggestions?.[b.id];
         return `The user dismissed your suggested thread "${sg?.title || b.id}". Don't start it.`;
@@ -2158,7 +2216,8 @@ export class Project {
       activity: this.activity(60),
       followUps: Object.values(this.state.followUps),
       reactions: this.state.reactions,
-      feed,
+      feed: this.withEdits(feed),
+      schedules: this.scheduleList(),
       usage: { total: this.state.cost, coordinator: this.state.coordinatorCost || 0, tokens: this.state.tokens || 0, coordinatorTokens: this.state.coordinatorTokens || 0 },
       rateLimit: this.rateLimitWindows(coord),
       limit: this.state.limit,
@@ -3098,6 +3157,11 @@ export class ProjectEngine {
       for (const t of Object.values(p.state.threads)) {
         if (t.reminder && t.reminder.at <= now && !t.resolved) p.append({ type: 'reminder.due', thread: t.id, body: { note: t.reminder.note } });
       }
+      // Schedules: a due one wakes the coordinator with its prompt; the next run is worked out now (user's zone).
+      for (const sch of Object.values(p.state.schedules || {})) {
+        if (!sch.nextAt || sch.nextAt > now) continue;
+        p.append({ type: 'schedule.due', body: { id: sch.id, prompt: sch.prompt, nextAt: nextScheduleRun(sch, now, this.presence.tz) } });
+      }
       // Check-ins (chatty): only when something changed since the coordinator's last turn.
       if (p.settings.policy.proactivity === 'chatty') {
         const last = p.state.lastCoordinatorTurn || 0;
@@ -3203,7 +3267,9 @@ export class ProjectEngine {
     if (!p || !p.state.threads[s.id]) return {};
     // Messages for a busy thread (a follow-up the coordinator forwarded, the user typing in the
     // thread) reach it after its next tool call instead of after its turn, like steering.
-    const text = this.takeMessages(p, s) || p.takeNotes(s.id, { via: 'tool' });
+    const nudge = p.nudges?.get(s.id);
+    if (nudge) p.nudges.delete(s.id);
+    const text = [nudge, this.takeMessages(p, s) || p.takeNotes(s.id, { via: 'tool' })].filter(Boolean).join('\n\n');
     return text ? { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text } } : {};
   }
 
@@ -3310,7 +3376,8 @@ export class ProjectEngine {
         if (isCoord) throw new Error('Only threads keep a checklist.');
         const steps = parseSteps(a);
         if (!steps.length) throw new Error('steps is required: [{step, status}] or text with one step per line starting with ✓, ✱ or ○');
-        p.append({ type: 'checklist.updated', from: me, trust: 'relay', thread: s.id, body: { title: a.title, steps } });
+        // start_new: a new task in this thread (e.g. after it was reopened); the feed shows where it begins.
+        p.append({ type: 'checklist.updated', from: me, trust: 'relay', thread: s.id, body: { title: a.title, steps, ...(a.start_new ? { startNew: true } : {}) } });
         return { ok: true, done: steps.filter((x) => x.status === 'completed').length, total: steps.length };
       }
       case 'request_decision': {
@@ -3369,6 +3436,34 @@ export class ProjectEngine {
         if (!p.byId.get(target)) throw new Error('No such event id');
         p.append({ type: 'reaction.removed', from: me, trust: 'relay', body: { target, ...(a.emoji ? { emoji: clipText(String(a.emoji), 16) } : {}) } });
         return { ok: true };
+      }
+      case 'edit_message': {
+        const target = String(a.event_id || a.message_id || '');
+        const ev0 = p.byId.get(target);
+        const mine = ev0 && (isCoord ? ev0.type === 'chat.post' && ev0.from?.kind === 'coordinator' : ev0.type === 'thread.post' && ev0.thread === s.id);
+        if (!mine) throw new Error(isCoord ? 'event_id must be one of your own posts in the project chat.' : 'event_id must be one of your own posts in this thread.');
+        const text = String(a.text ?? '').trim();
+        if (!text) throw new Error('text is required: the whole corrected message');
+        // A correction of a report that went to the coordinator reaches it too.
+        const relayed = !isCoord && ['result', 'blocker', 'question'].includes(ev0.body?.kind) && !ev0.body?.inThread;
+        p.append({ type: 'message.edited', from: me, trust: 'relay', ...(isCoord ? {} : { thread: s.id }), body: { target, text: clipText(text, isCoord ? 20_000 : 8000), ...(relayed ? { relayed: true } : {}) } });
+        return { ok: true, note: `Edited in place, marked "edited"; nobody is notified${relayed ? ' except the coordinator, which relayed it' : ''}.` };
+      }
+      case 'schedule': {
+        if (!isCoord) throw new Error('Only the coordinator keeps schedules.');
+        if (a.remove) {
+          const id = String(a.id || '');
+          if (!p.state.schedules?.[id]) throw new Error(`No schedule ${id}. Schedules: ${JSON.stringify(p.scheduleList())}`);
+          p.append({ type: 'schedule.removed', from: me, trust: 'relay', body: { id } });
+          return { ok: true, removed: id };
+        }
+        if (a.list) return { schedules: p.scheduleList() };
+        const sch = cleanSchedule(a);
+        const id = a.id && p.state.schedules?.[a.id] ? String(a.id) : newId('sch');
+        const nextAt = nextScheduleRun(sch, Date.now(), this.presence.tz);
+        if (!nextAt) throw new Error('That schedule never runs.');
+        p.append({ type: 'schedule.set', from: me, trust: 'relay', body: { id, schedule: sch, nextAt } });
+        return { ok: true, schedule_id: id, when: describeSchedule(sch), next_run: localTime(nextAt, this.presence.tz), note: 'Each run wakes you with the prompt. Tell the user in one line when it runs.' };
       }
       case 'no_reply': {
         info.silent = true;
@@ -3567,8 +3662,8 @@ function handedCommand(cmd) {
 }
 
 const MUTATING = new Set(['suggest_thread', 'start_thread', 'message_thread', 'message_coordinator', 'post_message', 'request_decision', 'answer_decision', 'follow_up', 'share']);
-export const COORDINATOR_TOOLS = ['post_message', 'start_thread', 'suggest_thread', 'message_thread', 'list_threads', 'read_thread', 'board', 'project_search', 'stop_thread', 'resolve_thread', 'request_decision', 'answer_decision', 'react', 'unreact', 'no_reply', 'rename_thread', 'follow_up', 'set_policy', 'set_reminder', 'memory_list', 'memory_read', 'memory_write', 'memory_delete'];
-export const THREAD_TOOLS = ['post_message', 'update_checklist', 'request_decision', 'message_coordinator', 'message_thread', 'react', 'unreact', 'no_reply', 'rename_thread', 'set_reminder', 'share', 'project_search', 'board', 'read_thread', 'pin_view', 'resolve', 'list_threads', 'memory_list', 'memory_read', 'memory_write', 'memory_delete'];
+export const COORDINATOR_TOOLS = ['edit_message', 'schedule', 'post_message', 'start_thread', 'suggest_thread', 'message_thread', 'list_threads', 'read_thread', 'board', 'project_search', 'stop_thread', 'resolve_thread', 'request_decision', 'answer_decision', 'react', 'unreact', 'no_reply', 'rename_thread', 'follow_up', 'set_policy', 'set_reminder', 'memory_list', 'memory_read', 'memory_write', 'memory_delete'];
+export const THREAD_TOOLS = ['edit_message', 'post_message', 'update_checklist', 'request_decision', 'message_coordinator', 'message_thread', 'react', 'unreact', 'no_reply', 'rename_thread', 'set_reminder', 'share', 'project_search', 'board', 'read_thread', 'pin_view', 'resolve', 'list_threads', 'memory_list', 'memory_read', 'memory_write', 'memory_delete'];
 
 function parseSteps(a) {
   if (Array.isArray(a.steps)) {
