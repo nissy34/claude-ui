@@ -1244,3 +1244,4 @@ body.pane-dragging iframe { pointer-events: none; }
   .split-pane:not(.focused) { display: none; }
   .split-pane + .split-pane { border-left: 0; }
 }
+.side-chats-head { display: flex; align-items: center; justify-content: space-between; }
