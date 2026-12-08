@@ -544,3 +544,11 @@ a.pjp-ctx-del { text-decoration: none; }
 .pj-decision-note { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1h); }
 .pj-decision-note > textarea { flex-basis: 100%; }
 .pj-decision-note .spacer { flex: 1; }
+
+/* Editing your own message (project chat and threads) */
+.pj-user-meta { display: flex; align-items: center; gap: var(--sp-1); justify-content: flex-end; min-height: 26px; }
+.pjp-msg:hover .msg-actions, .pjp-msg:focus-within .msg-actions { opacity: 1; }
+.pjp-msg.user.pj-editing, .msg.user.pj-editing { align-self: stretch; max-width: 100%; align-items: stretch; }
+.pj-editing .edit-box .row { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.pj-edit-hint { margin-right: auto; }
+@media (hover: none) { .pj-user-meta .msg-actions { opacity: 1; } }

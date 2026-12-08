@@ -79,6 +79,8 @@ jobs:
         run: CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)" npm run test:attach-remove
       - name: Typed text keeps full width with a file attached
         run: CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)" npm run test:composer-attach-layout
+      - name: Edit your own messages in threads and the project chat
+        run: CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)" npm run test:message-edit
       - name: Upload screenshots on failure
         if: failure()
         uses: actions/upload-artifact@v4

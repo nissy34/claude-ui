@@ -369,6 +369,7 @@ async function main() {
   await decisionsFromChat();
   await backgroundWork();
   await gaps();
+  await userEdits();
 
   await stop();
   console.log(`\n${passes} passed, ${failures} failed`);
@@ -525,6 +526,50 @@ async function gaps() {
 
 // A thread whose turn ended but whose background subagent still runs: "Working (background)", not idle
 // or "Ready for review", with the task count on its summary; back to normal once the task ends.
+// Editing your own message: still queued, the new text is what gets delivered; already read, the
+// session gets the edit as a correction. Attachment lists stay; only your own messages can be edited.
+async function userEdits() {
+  console.log('Edit your own messages in threads and the project chat');
+  const { project: r } = await api('/api/cprojects', { method: 'POST', body: { name: 'Edits', folders: [repo] } });
+  const T = (await api(`/api/cprojects/${r.id}/threads`, { method: 'POST', body: { title: 'Editable', brief: ['Work on it', '@@sleep 2500', '@@say first done'].join('\n') } })).thread;
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === T.id)?.status === 'working', 8000, 'thread working');
+  const { event: m1 } = await api(`/api/cprojects/${r.id}/threads/${T.id}/message`, { method: 'POST', body: { text: 'EDIT-OLD-ONE please use tabs\n\nAttached files:\n- /tmp/library/uploads/notes.txt' } });
+  let feed = (await api(`/api/cprojects/${r.id}/threads/${T.id}/feed`)).feed;
+  check(feed.find((e) => e.id === m1.id)?.body.queued, 'a message the thread has not read yet is marked queued in the feed');
+  const e1 = await api(`/api/cprojects/${r.id}/messages/${m1.id}`, { method: 'PATCH', body: { text: 'EDIT-NEW-ONE please use spaces' } });
+  check(e1.event && !e1.correction && e1.event.body.pending, 'editing it while queued is not a correction', e1);
+  check(e1.event.body.text.endsWith('Attached files:\n- /tmp/library/uploads/notes.txt'), 'the attachment list stays on the edited message', e1.event.body.text);
+  const got = await until(() => fakeLog().find((l) => l.prompt?.includes('EDIT-NEW-ONE')), 10_000, 'edited text delivered');
+  check(!got.prompt.includes('EDIT-OLD-ONE'), 'the thread gets only the new text', got.prompt.slice(0, 600));
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === T.id)?.status !== 'working', 10_000, 'thread idle');
+  feed = (await api(`/api/cprojects/${r.id}/threads/${T.id}/feed`)).feed;
+  const shown = feed.find((e) => e.id === m1.id);
+  check(shown.body.text.startsWith('EDIT-NEW-ONE') && shown.body.edited && !shown.body.queued && !shown.body.correction, 'the feed shows the new text, marked edited', shown.body);
+
+  const e2 = await api(`/api/cprojects/${r.id}/messages/${m1.id}`, { method: 'PATCH', body: { text: 'EDIT-NEW-TWO actually use tabs' } });
+  check(e2.correction, 'editing it after it was read is a correction', e2);
+  const corr = await until(() => fakeLog().find((l) => l.prompt?.includes('message.edited') && l.prompt.includes('EDIT-NEW-TWO')), 10_000, 'correction delivered');
+  check(corr.prompt.includes('It used to read:') && corr.prompt.includes('EDIT-NEW-ONE') && corr.prompt.includes('answer them in your reply'), 'the thread gets old and new text as a correction, answered in the thread', corr.prompt.slice(0, 1600));
+  feed = (await api(`/api/cprojects/${r.id}/threads/${T.id}/feed`)).feed;
+  check(feed.find((e) => e.id === m1.id)?.body.correction, 'the feed marks it as sent as a correction');
+  const same = await api(`/api/cprojects/${r.id}/messages/${m1.id}`, { method: 'PATCH', body: { text: 'EDIT-NEW-TWO actually use tabs' } });
+  check(same.event === null, 'saving the same text again changes nothing', same);
+  const started = (await detail(r.id)).feed.find((e) => e.type === 'thread.started');
+  const bad = await api(`/api/cprojects/${r.id}/messages/${started.id}`, { method: 'PATCH', body: { text: 'x' }, allowError: true });
+  check(/only edit your own/.test(bad.error || ''), "only the user's own messages can be edited", bad);
+
+  // The project chat: a message waiting behind a busy coordinator goes out edited.
+  await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: ['busy', '@@sleep 2000', '@@say ok'].join('\n') } });
+  await until(async () => (await detail(r.id)).coordinator.busy, 8000, 'coordinator busy');
+  const { event: c1 } = await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: 'CHAT-OLD what is up' } });
+  check((await detail(r.id)).feed.find((e) => e.id === c1.id)?.body.queued, 'a queued project chat message is marked queued');
+  await api(`/api/cprojects/${r.id}/messages/${c1.id}`, { method: 'PATCH', body: { text: 'CHAT-NEW what changed' } });
+  const cg = await until(() => fakeLog().find((l) => l.prompt?.includes('CHAT-NEW')), 10_000, 'edited chat message delivered');
+  check(!cg.prompt.includes('CHAT-OLD'), 'the coordinator gets the edited text', cg.prompt.slice(0, 600));
+  const cf = (await detail(r.id)).feed.find((e) => e.id === c1.id);
+  check(cf.body.text === 'CHAT-NEW what changed' && cf.body.edited, 'the project chat shows the edited message', cf.body);
+}
+
 async function backgroundWork() {
   console.log('Background tasks keep a thread Working');
   const brief = ['@@bgtask 6000 background job done', call('post_message', { kind: 'progress', text: 'handed off to a subagent' })].join('\n');

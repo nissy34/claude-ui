@@ -15,6 +15,7 @@ import ProjectDocs, { useProjectDocs } from './ProjectDocs.jsx';
 import { STATUS_LABEL, STATUS_ORDER, useProject } from './useProject.js';
 import { useGatewayMode, useOAuthTokenMode } from '../Gateway.jsx';
 import { ImageThumbs, AttachImageButton, PostAttachments, TextWithImages, usePastedImages } from './pastedImages.jsx';
+import { EditableUserMessage } from './UserMessageEdit.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
 import QuoteReply, { QuoteCards } from '../chat/QuoteReply.jsx';
 import { withQuote, quotesHaveNote } from '../chat/quote.js';
@@ -548,13 +549,13 @@ function FeedItem({ e, project, threads, decisions, onSelect, onError, openDoc, 
       );
     case 'user.message': {
       return (
-        <div className="msg user">
+        <EditableUserMessage projectId={project.id} e={e} className="msg user" who="Claude" onError={onError}>
           {e.from?.kind === 'desktop' && <div className="from-label">From Claude Desktop</div>}
           <div className="bubble">
             <TextWithImages projectId={project.id} project={project} text={b.text} onOpen={shownDoc ? openDoc : undefined} />
           </div>
           <Reactions list={project.reactions[e.id]} />
-        </div>
+        </EditableUserMessage>
       );
     }
     case 'chat.post':
@@ -1002,9 +1003,9 @@ export function ThreadConversation({ session, onSelect, onError }) {
             );
           if (e.type === 'user.message')
             return (
-              <div key={e.id} className="msg user">
+              <EditableUserMessage key={e.id} projectId={project.id} e={e} className="msg user" who="the thread" onError={onError}>
                 <div className="bubble">{b.text}</div>
-              </div>
+              </EditableUserMessage>
             );
           if (e.type === 'session.message')
             return e.from?.id === session.id ? (

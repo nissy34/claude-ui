@@ -119,6 +119,16 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
     })
   );
 
+  // Edit one of your own messages (project chat or a thread): delivered as edited, or as a correction.
+  app.patch(
+    '/api/cprojects/:id/messages/:eid',
+    wrap(async (req, res) => {
+      const p = project(req);
+      const ev = engine.editUserMessage(p, req.params.eid, req.body?.text);
+      res.json({ event: ev, correction: !!ev && !ev.body.pending });
+    })
+  );
+
   // Schedules the coordinator set up (recurring work): the user can remove one.
   app.delete(
     '/api/cprojects/:id/schedules/:sid',
@@ -235,7 +245,7 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
         .threadFiles(tid, store.get(tid)?.meta.name)
         .filter((f) => !published.has(f.abs))
         .map(({ path: rel, modified, size }) => ({ path: rel, modified, size, url: libraryUrl(p.id, rel) }));
-      res.json({ feed: p.withEdits(cards), files, permissions: threadPermissions(tid) });
+      res.json({ feed: p.withUserEdits(cards), files, permissions: threadPermissions(tid) });
     })
   );
 
