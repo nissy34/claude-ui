@@ -2102,8 +2102,13 @@ export class Project {
     // (its brief, a message, the user, a card's answer). After a PR, reminder, dependency or note wake
     // it is usually "nothing to do" or "CI is green again", which is not news for the user.
     const TASK_WAKES = ['thread.started', 'session.message', 'user.message', 'decision.answered', 'turn.interrupted'];
-    if (info.engine && !info.posted && !info.silent && !info.resolved && (info.types || []).some((x) => TASK_WAKES.includes(x))) {
-      const text = s.lastReply().trim();
+    // The user typing in the thread's own chat (direct) gets the same: their message shows in the feed,
+    // so the answer does too (inThread: it stays out of the coordinator's chat).
+    // A quick answer to a mid-turn message (post_message with replyTo, as the thread is asked to) is not the
+    // turn's report: what it wrote after that still goes to the feed.
+    const afterAck = info.ackAt != null;
+    if ((info.engine || info.direct) && (!info.posted || afterAck) && !info.silent && !info.resolved && (info.types || []).some((x) => TASK_WAKES.includes(x))) {
+      const text = (afterAck ? s.replySince(info.ackAt) : s.lastReply()).trim();
       if (text) this.append({ type: 'thread.post', from: { kind: 'thread', id: sid }, trust: 'relay', thread: sid, body: { kind: 'result', text: clipText(text, 8000), auto: true, ...seenBody(info), ...(info.awaiting?.length ? { replyTo: info.awaiting } : {}) } });
     }
   }
@@ -2143,6 +2148,16 @@ export class Project {
 
   onSignal(s, kind, info) {
     // A background task started or ended: its thread's status may have changed, and a follow-up may be due.
+    // Claude Code started a turn by itself (a background task finished): log its start and give it a turn
+    // record, so messages handed over mid-turn (takeMessages) mark what it answers.
+    if (kind === 'turn_started') {
+      const sid = s.id;
+      if ((sid !== this.state.coordinator && !this.state.threads[sid]) || this.state.working[sid] || this.state.inflight[sid]) return;
+      this.append({ type: 'turn.started', body: { session: sid, self: true } });
+      // Fresh: a record left between turns (a background agent's tool call) belongs to no turn.
+      this.turnInfo.set(sid, { posted: false, types: [], self: true });
+      return;
+    }
     if (kind === 'tasks') {
       this.checkFollowUps();
       return this.engine.changed(this);
@@ -3347,17 +3362,35 @@ export class ProjectEngine {
     const envelope = p.renderWake(sid, wake, evs, s);
     p.append({ type: 'wake.sent', body: { session: sid, wake, events: evs.map((e) => e.id), midTurn: true } });
     p.append({ type: 'wake.delivered', body: { session: sid, wake } });
-    const info = p.turnInfo.get(sid);
-    if (info && evs.some((e) => e.trust === 'principal')) info.user = true;
+    let info = p.turnInfo.get(sid);
+    if (!info) p.turnInfo.set(sid, (info = { posted: false, types: [] }));
+    if (evs.some((e) => e.trust === 'principal')) info.user = true;
+    // A turn claude-ui did not hand a task (the CLI started it to read a background result, or it only
+    // used a tool so far): these messages are now what it answers, so its final reply goes to the feed
+    // like a reply to a wake. When they are the user's own words to this thread, it answers them there.
+    const fromUser = p.inThreadWake(sid, evs);
+    if (!info.engine) {
+      info.engine = true;
+      info.wake ||= wake;
+      info.types = [...new Set([...(info.types || []), ...evs.map((e) => e.type)])];
+      if (fromUser) info.inThread = true;
+    } else if (evs.some((e) => e.type === 'user.message' && e.trust === 'principal')) {
+      // A task turn (a PR or reminder wake) that the user wrote to: its answer is news for them. Other
+      // mid-turn events (a coordinator FYI) don't turn a "CI is green" turn into a result post.
+      info.types = [...new Set([...(info.types || []), 'user.message'])];
+    }
+    // Words that are not the user's own to this thread (the coordinator forwarding something): the answer is
+    // for the coordinator too, so it no longer stays only in the thread.
+    if (info.inThread && !fromUser) {
+      info.inThread = false;
+      info.userSaw = true;
+    }
     // The user typed to this thread while it worked on something else: they will read its answer here.
-    if (info && !info.inThread && p.inThreadWake(sid, evs)) info.userSaw = true;
+    if (!info.inThread && fromUser) info.userSaw = true;
     // The user's own words reached it mid-turn. Its text stays in its work log until the turn ends, so it is
     // asked to answer with post_message now; that post is linked to the message (replyTo) in the feed.
     const asked = evs.filter((e) => e.type === 'user.message' && e.trust === 'principal' && e.thread === sid).map((e) => e.id);
-    if (asked.length) {
-      const ti = info || (p.turnInfo.set(sid, { posted: false, types: [] }), p.turnInfo.get(sid));
-      ti.awaiting = [...(ti.awaiting || []), ...asked];
-    }
+    if (asked.length) info.awaiting = [...(info.awaiting || []), ...asked];
     const answer = asked.length ? ' The user wrote to you and is waiting: what you write in your turn is not shown to them until it ends, so answer them now with post_message (a line or two: what you are doing and when you will have a result), then carry on.' : '';
     return `New messages arrived while you were working. Take them into account in this turn (finish or adjust what you are doing; don't resolve before handling them).${answer}\n${envelope}`;
   }
@@ -3438,6 +3471,7 @@ export class ProjectEngine {
         // It answers the user's mid-turn message itself: that message has its reply.
         const replyTo = info.awaiting?.length ? info.awaiting : null;
         info.awaiting = null;
+        info.ackAt = replyTo ? s.events.length : null; // a later plain post is the turn's report
         const ev = p.append({ type: 'thread.post', from: me, trust: 'relay', thread: s.id, body: { kind, text: clipText(text, 8000), ...seenBody(info), ...(replyTo ? { replyTo } : {}), ...(attachments.length ? { attachments } : {}) } });
         const note = kind === 'progress' || info.inThread ? 'Shown in your thread feed.' : 'Shown in your thread feed; the coordinator will see it.';
         const open = kind === 'result' ? openSteps(t.checklist) : [];

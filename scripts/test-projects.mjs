@@ -369,6 +369,7 @@ async function main() {
   await noDoubleAsk();
   await decisionsFromChat();
   await backgroundWork();
+  await feedAnswers();
   await gaps();
 
   await stop();
@@ -554,6 +555,55 @@ async function backgroundWork() {
     return t && t.background === 0 && t.status !== 'working' && t;
   }, 10_000, 'background task stopped');
   check(!!stopped, 'Stop on a thread working in the background stops its background tasks', stopped?.status);
+}
+
+// The thread's Conversation (feed) shows its answer to every message of the user's it shows:
+// one handed over mid-turn in a turn the CLI started by itself, and one typed in the thread's own chat.
+async function feedAnswers() {
+  console.log('Thread answers reach the feed');
+  const { default: WebSocket } = await import('ws');
+  const script = ['@@say reading the background result', '@@sleep 2500', call('board', {}), '@@say BG-ANSWER the families are split'].join(' ;; ');
+  const brief = [`@@bgtask 1500 ${script}`, call('post_message', { text: 'first done' }), '@@say PREV-TURN agent started'].join('\n');
+  const { project: r } = await api('/api/cprojects', { method: 'POST', body: { name: 'Feed answers', folders: [repo] } });
+  const T = (await api(`/api/cprojects/${r.id}/threads`, { method: 'POST', body: { title: 'Answer in the feed', brief } })).thread;
+  const tfeed = async () => (await api(`/api/cprojects/${r.id}/threads/${T.id}/feed`)).feed;
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === T.id)?.lastPost?.text === 'first done', 10_000, 'first turn');
+  // The CLI starts a turn by itself when the background task ends: the project logs its start.
+  const events = () => fs.readFileSync(path.join(tmp, 'data', 'cprojects', r.id, 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const self = await until(() => events().find((e) => e.type === 'turn.started' && e.body.session === T.id && e.body.self), 10_000, 'self-started turn logged');
+  check(!!self, 'a turn the CLI starts by itself is logged as turn.started');
+  await api(`/api/cprojects/${r.id}/threads/${T.id}/message`, { method: 'POST', body: { text: 'FEED-Q1 separate the families' } });
+  await until(() => fakeLog().some((l) => l.hookContext?.includes('FEED-Q1')), 10_000, 'mid-turn hand-over');
+  const bg = await until(async () => (await tfeed()).find((e) => e.type === 'thread.post' && e.body.auto && e.body.text.includes('BG-ANSWER')), 10_000, 'self-turn answer in the feed');
+  check(bg.body.text.startsWith('reading the background result'), "that reply is the self-started turn's own text, not the turn before's", bg.body.text);
+  check(bg.body.inThread && !(bg.to || []).length, 'its final reply to a message handed over mid-turn shows in the feed, without waking the coordinator', bg);
+
+  // Typed in the thread's own chat: the question shows in the feed, so the answer does too.
+  await new Promise((resolve, reject) => {
+    const ws = new WebSocket(`${base.replace('http', 'ws')}/ws?id=${T.id}`, { headers: { cookie } });
+    const timer = setTimeout(() => (ws.terminate(), reject(new Error('thread chat socket sent nothing'))), 10_000);
+    ws.once('message', () => (clearTimeout(timer), ws.send(JSON.stringify({ t: 'send', text: 'FEED-Q2 what is behaviours then\n@@say TYPED-ANSWER behaviours are the second family' })), setTimeout(() => (ws.close(), resolve()), 300)));
+    ws.once('error', (e) => (clearTimeout(timer), reject(e)));
+  });
+  const typed = await until(async () => (await tfeed()).find((e) => e.type === 'thread.post' && e.body.auto && e.body.text.includes('TYPED-ANSWER')), 10_000, 'typed answer in the feed');
+  const q = (await tfeed()).find((e) => e.type === 'user.message' && e.body.where === 'thread' && e.body.text.includes('FEED-Q2'));
+  check(q && typed.ts > q.ts, 'a message typed in the thread chat gets its answer in the feed under it', { q: !!q });
+  check(typed.body.inThread && !(typed.to || []).length, 'that answer does not wake the coordinator', typed);
+  await sleep(800);
+
+  // A quick answer to the mid-turn message (post_message, as the thread is asked to) does not swallow the
+  // turn's final reply: what it wrote after that answer still reaches the feed.
+  const A = (await api(`/api/cprojects/${r.id}/threads`, { method: 'POST', body: { title: 'Ack then answer', brief: ['@@say working on it', '@@sleep 2500', call('board', {}), call('post_message', { kind: 'progress', text: 'ACK looking now' }), '@@say FINAL-ANSWER it is done'].join('\n') } })).thread;
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === A.id)?.status === 'working', 8000, 'A working');
+  await api(`/api/cprojects/${r.id}/threads/${A.id}/message`, { method: 'POST', body: { text: 'FEED-Q3 how is it going' } });
+  const afeed = async () => (await api(`/api/cprojects/${r.id}/threads/${A.id}/feed`)).feed;
+  const fin = await until(async () => (await afeed()).find((e) => e.type === 'thread.post' && e.body.auto), 12_000, 'final reply after the ack');
+  const ack = (await afeed()).find((e) => e.type === 'thread.post' && e.body.text === 'ACK looking now');
+  check(ack?.body.replyTo?.length === 1 && fin.body.text === 'FINAL-ANSWER it is done', 'after a mid-turn answer, the rest of the final reply still reaches the feed (only the text after that answer)', { ack: ack?.body, fin: fin.body.text });
+
+  const coord = (await detail(r.id)).coordinator?.id;
+  const handed = events().filter((e) => e.type === 'wake.sent' && e.body.session === coord).flatMap((e) => e.body.events);
+  check(coord && !handed.some((id) => id === bg.id || id === typed.id), 'the coordinator is not handed either answer', { coord });
 }
 
 // A card the user answers in words in the project chat: the coordinator closes it (answer_decision), and a

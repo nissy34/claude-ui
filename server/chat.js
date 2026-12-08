@@ -754,6 +754,7 @@ export class ChatSession {
     if ((msg.type === 'assistant' || msg.type === 'stream_event') && this.turns === 0 && !msg.parent_tool_use_id) {
       this.turns = 1;
       this.broadcastState();
+      if (m.cproject) this.store.onSignal?.(this, 'turn_started');
     }
     switch (msg.type) {
       case 'system':
@@ -1541,11 +1542,28 @@ export class ChatSession {
     return text;
   }
 
+  /** Claude's text in this conversation from event index i on (the rest of a turn after some point). */
+  replySince(i) {
+    return this.events
+      .slice(i)
+      .filter((e) => e.k === 'block' && e.block.type === 'text' && !e.parent)
+      .map((e) => e.block.text)
+      .join('\n\n');
+  }
+
   lastReply() {
     let out = [];
+    let ended = false; // passed this turn's own result
     for (let i = this.events.length - 1; i >= 0; i--) {
       const e = this.events[i];
       if (e.k === 'user' && !e.steered) break;
+      // A turn Claude Code started by itself (a background task finished) has no user message: stop at
+      // the previous turn's end instead of running into its text.
+      if (e.k === 'result') {
+        if (ended || out.length) break;
+        ended = true;
+        continue;
+      }
       if (e.k === 'block' && e.block.type === 'text' && !e.parent) out.unshift(e.block.text);
     }
     return out.join('\n\n');
