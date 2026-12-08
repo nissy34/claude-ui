@@ -465,10 +465,16 @@ mark.dw { background: color-mix(in srgb, var(--green) 28%, transparent); color: 
 .ctx-ring.hot { color: var(--accent); }
 .chip.rec { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, var(--line)); animation: pulse 1.2s ease-in-out infinite; }
 .attach-row { display: flex; flex-wrap: wrap; gap: var(--sp-1h); padding: var(--sp-2) var(--sp-2h) 0; }
-.attach { display: inline-flex; align-items: center; gap: var(--sp-1); max-width: 260px; font-size: var(--fs-sm); background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r-md); padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.attach.loading { opacity: .6; padding-right: var(--sp-2); }
+.attach { display: inline-flex; align-items: center; gap: var(--sp-1); max-width: min(320px, 100%); min-width: 0; font-size: var(--fs-sm); background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r-md); padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Only the name shortens: the size and the remove button always fit (a long name used to push ✕ out of sight). */
+.attach-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.attach-detail, .attach-x { flex-shrink: 0; }
+.attach.loading { opacity: .6; }
 .attach button { background: none; border: 0; color: var(--muted); font-size: var(--fs-2xs); padding: var(--sp-0) var(--sp-1); border-radius: var(--r-xs); }
 .attach button:hover { background: var(--hover); color: var(--text); }
+.attach-x { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; min-height: 20px; }
+.attach-x:focus-visible, .thumb button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (pointer: coarse) { .attach-x { min-width: 28px; min-height: 28px; font-size: var(--fs-xs); } .thumb button { width: 24px; height: 24px; } }
 .queued-note { font-size: var(--fs-sm); color: var(--muted); padding: var(--sp-2) var(--sp-3) 0; }
 .msg-actions .ts { font-size: var(--fs-xs); color: var(--muted); align-self: center; padding: 0 var(--sp-1h); }
 
