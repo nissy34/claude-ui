@@ -1147,3 +1147,18 @@ body.pane-dragging iframe { pointer-events: none; }
 .signin-saved { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); padding: var(--sp-1h) var(--sp-3h) 0; font-size: var(--fs-sm); }
 .signin-saved .saved-form { margin-top: 0; }
 @media (max-width: 640px) { .saved-form { grid-template-columns: 1fr; } }
+
+/* Settings > Chats: server-side chat settings */
+.set-sub { margin: var(--sp-5) 0 var(--sp-2); font-size: var(--fs-sm); font-weight: 600; color: var(--text-2, var(--muted)); }
+.set-err { color: var(--red); font-size: var(--fs-sm); }
+.turn-end .retry-row { display: inline-flex; gap: var(--sp-2); margin-left: var(--sp-3); vertical-align: middle; }
+
+/* Suggested tasks (ui MCP suggest_tasks) */
+.suggested { margin: var(--sp-3) 0; padding: var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-3); }
+.suggested-head { display: flex; align-items: center; justify-content: space-between; font-size: var(--fs-sm); font-weight: 600; color: var(--muted); }
+.suggested-task + .suggested-task { border-top: 1px solid var(--line); padding-top: var(--sp-3); }
+.suggested-title { font-weight: 600; }
+.suggested-prompt { font-size: var(--fs-sm); margin: 2px 0 var(--sp-2); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
+.suggested-actions { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
+.suggested-opts { display: flex; gap: var(--sp-4); align-items: center; margin-top: var(--sp-2); font-size: var(--fs-sm); flex-wrap: wrap; }
+.suggested-done { font-size: var(--fs-sm); }

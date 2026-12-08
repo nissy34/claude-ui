@@ -1,4 +1,5 @@
 // Git and file helpers: changes panel, @-mention file search, file preview, worktrees.
+import { chatPrefs } from './chat-prefs.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -310,9 +311,12 @@ export async function createWorktree(cwd, name, { base, at, fresh: wantFresh, br
   if (wanted && (!SAFE_REF.test(wanted) || wanted.includes('..') || !wanted.includes('/'))) throw new Error('Bad branch name');
   // `branch`: a set name (a project thread uses one name in every repo it changes), else claude/<slug>-<id>.
   const id = wanted ? wanted.split('/').pop() : `${slugify(name)}-${Date.now().toString(36)}`;
-  let dir = at && !fs.existsSync(at) ? at : path.join(top, '.claude', 'worktrees', id); // at: reuse a removed worktree's folder
+  // Settings > Chats: a worktree folder outside the repo (one subfolder per repo) and a branch prefix.
+  const prefs = chatPrefs();
+  const home = prefs.worktreeDir ? path.join(prefs.worktreeDir, path.basename(top)) : path.join(top, '.claude', 'worktrees');
+  let dir = at && !fs.existsSync(at) ? at : path.join(home, id); // at: reuse a removed worktree's folder
   if (!at && fs.existsSync(dir)) dir = `${dir}-${Date.now().toString(36)}`;
-  const branch = wanted || `claude/${id}`;
+  const branch = wanted || `${prefs.branchPrefix || 'claude/'}${id}`;
   if (base?.startsWith('-')) throw new Error('Bad branch name');
   // A set branch that already exists here (the thread worked in this repo before): check it out again.
   const existing = wanted && (await revParse(top, `refs/heads/${wanted}`));
@@ -334,10 +338,35 @@ export async function createWorktree(cwd, name, { base, at, fresh: wantFresh, br
       fs.appendFileSync(exclude, '\n.claude/worktrees/\n');
     }
   } catch {}
+  if (!existing) await copyWorktreeIncludes(top, dir);
   const from = fresh.from || base || (await git(top, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => '')).trim() || undefined;
   const out = { path: fs.realpathSync(dir), branch, repo: top, base: baseSha, from };
   if (fresh.remote) Object.assign(out, { fetched: !!fresh.fetched, ...(fresh.fetchError ? { fetchError: fresh.fetchError.slice(0, 300) } : {}), ...(fresh.unpushed ? { unpushed: fresh.unpushed } : {}) });
   return out;
+}
+
+/**
+ * .worktreeinclude (gitignore syntax, like Claude Code's): files git ignores that a new worktree
+ * should still get, such as .env. Copies the ignored, untracked files of the main checkout that
+ * match it. At most 500 files; failures are skipped.
+ */
+async function copyWorktreeIncludes(top, dir) {
+  const inc = path.join(top, '.worktreeinclude');
+  if (!fs.existsSync(inc)) return [];
+  const list = async (args) => (await git(top, ['ls-files', '--others', '--ignored', ...args]).catch(() => '')).split('\n').filter(Boolean);
+  const ignored = new Set(await list(['--exclude-standard']));
+  const wanted = (await list([`--exclude-from=${inc}`])).filter((f) => ignored.has(f)).slice(0, 500);
+  const copied = [];
+  for (const f of wanted) {
+    try {
+      const to = path.join(dir, f);
+      if (fs.existsSync(to)) continue;
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.copyFileSync(path.join(top, f), to);
+      copied.push(f);
+    } catch {}
+  }
+  return copied;
 }
 
 /** Switches a normal checkout to another branch (fetching it from the remote if it is only there). */

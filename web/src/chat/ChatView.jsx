@@ -4,6 +4,7 @@ import { api, wsUrl } from '../api.js';
 import ArtifactsGallery from '../ArtifactsGallery.jsx';
 import { buildItems, lastTodos, isPublishTool, isPinViewTool, isPlanTool, publishedPath, publishedTitle, localPageFromUrl } from './model.js';
 import { renderMarkdown } from './markdown.js';
+import SuggestedTasks from './SuggestedTasks.jsx';
 import ToolCard, { Todos, ToolGroup, ImageLightbox } from './ToolCard.jsx';
 import Permission from './Permission.jsx';
 import { Elicitation, McpSignInBar, startSignIn, needsSignIn, deliverCallback, LOCAL_CALLBACK } from './McpAuth.jsx';
@@ -177,7 +178,7 @@ function QueuedMessage({ item, busy, onNow, onEdit, onRemove, onOpen, chats }) {
         )}
       </div>
       <div className="queued-row">
-        <span className="queued-tag">{item.now ? 'Sending…' : busy ? 'Queued' : 'Waiting to send'}</span>
+        <span className="queued-tag">{item.now ? 'Sending…' : busy ? (item.steer ? 'Claude reads it after its current step' : 'Queued') : 'Waiting to send'}</span>
         {!item.now && (
           <>
             <Button size="sm" onClick={onNow} title={busy ? 'Stop what Claude is doing and send this now' : 'Send this now'}>
@@ -238,7 +239,8 @@ function UserMessage({ item, canEdit, onEdit, onOpen, onFork, chats }) {
         </div>
       )}
       {item.from?.role === 'project' && <div className="from-label">{item.from.name === 'You (project)' ? 'From you, via the project' : `From the project · ${item.from.name}`}</div>}
-      {item.from && item.from.role !== 'desktop' && item.from.role !== 'project' && (
+      {item.from?.role === 'github' && <div className="from-label">{item.from.name}</div>}
+      {item.from && item.from.role !== 'desktop' && item.from.role !== 'project' && item.from.role !== 'github' && (
         <div className="from-label">
           {KIND_NAME[item.from.kind] || 'From'} {ROLE_NAME[item.from.role] || 'chat'}{' '}
           <button className="linklike" onClick={() => onOpen?.(item.from.id)} title="Open that chat">
@@ -248,6 +250,7 @@ function UserMessage({ item, canEdit, onEdit, onOpen, onFork, chats }) {
           {item.from.kind === 'reply' && <span className="from-hint"> · answered the question Claude was waiting on</span>}
         </div>
       )}
+      {item.steered && <div className="from-label">Sent while Claude was working · read after its current step</div>}
       <div className="bubble">
         <BubbleQuotes quotes={quoted} split={split} />
         <SentImages images={item.images} />
@@ -605,7 +608,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
   // Fold runs of tool calls into one summary row ("Edited app.js, ran 2 commands"), like Desktop.
   // Calls that ask for something or show their own card stay on their own.
   const rows = useMemo(() => {
-    const ALONE = new Set(['TodoWrite', 'Task', 'Agent', 'ExitPlanMode', 'AskUserQuestion', 'EnterPlanMode']);
+    const ALONE = new Set(['TodoWrite', 'Task', 'Agent', 'ExitPlanMode', 'AskUserQuestion', 'EnterPlanMode', 'mcp__ui__suggest_tasks']);
     const groupable = (it) =>
       it.type === 'tool' &&
       !ALONE.has(it.name) &&
@@ -661,6 +664,10 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
   const barPr = prLive !== undefined ? prLive : meta.pr;
   // Resume shows on an exit error only while it is the latest thing in the chat.
   const lastResumable = busy ? -1 : rows.findLastIndex((r) => ['error', 'user', 'text', 'tool', 'group'].includes(r.type));
+  // Try again: only under the latest turn, when it ended in an error that wasn't a Stop.
+  const lastResult = busy ? -1 : rows.findLastIndex((r) => r.type === 'result' || r.type === 'user');
+  const retryable = (it) => it.isError && !/^interrupted$/i.test(it.text || '') && !['error_max_turns'].includes(it.subtype);
+  const modelGone = (t) => /model[^.]{0,80}(not (found|available|supported)|unavailable|does not exist|isn't available|no longer)|not_found_error.*model|invalid model/i.test(t || '');
   // Rows added after the chat opened always show; only the history above them is held back.
   useEffect(() => {
     if (hidden == null && loaded && rows.length) setHidden(Math.max(0, rows.length - PAGE_ROWS));
@@ -1051,7 +1058,13 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
                   case 'group':
                     return <ToolGroup key={it.key} tools={it.tools} cwd={meta.cwd} />;
                   case 'user':
-                    return <UserMessage key={`u${it.index}`} item={it} canEdit={!busy && conn === 'open' && !it.from} onEdit={(index, text) => send({ t: 'edit', index, text })} onFork={busy ? null : fork} onOpen={(id) => sessions?.some((x) => x.id === id) && onSelect?.(id)} chats={chatList} />;
+                    if (it.retry)
+                      return (
+                        <div key={`u${it.index}`} className="notice">
+                          ↻ Tried again
+                        </div>
+                      );
+                    return <UserMessage key={`u${it.index}`} item={it} canEdit={!busy && conn === 'open' && !it.from && !it.steered} onEdit={(index, text) => send({ t: 'edit', index, text })} onFork={busy ? null : fork} onOpen={(id) => sessions?.some((x) => x.id === id) && onSelect?.(id)} chats={chatList} />;
                   case 'text':
                     return (
                       <div key={it.key || n} className="msg assistant">
@@ -1068,6 +1081,8 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
                   case 'thinking':
                     return <Thinking key={it.key || n} text={it.text} streaming={it.streaming} />;
                   case 'tool':
+                    if (it.name === 'mcp__ui__suggest_tasks' && !it.result?.isError)
+                      return <SuggestedTasks key={it.id} item={it} meta={meta} busy={busy} onCreate={onCreate} onSend={(t) => submit(t, [])} onOpen={(id) => onSelect?.(id)} />;
                     return (
                       <ToolCard key={it.id} item={it} cwd={meta.cwd}>
                         {it.perm && !(it.perm.done === 'allow' && it.perm.tool !== 'AskUserQuestion' && !verbose) && <Permission perm={it.perm} cwd={meta.cwd} onAnswer={answer} onMode={setMode} showBody={false} />}
@@ -1082,6 +1097,18 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
                       <div key={n} className={`turn-end ${it.isError ? 'err' : ''}`}>
                         {it.isError ? it.text || `Stopped (${it.subtype})` : null}
                         {!it.isError && <span className="muted">{[fmtDuration(it.durationMs), it.cost ? `$${it.cost.toFixed(3)}` : ''].filter(Boolean).join(' · ')}</span>}
+                        {n === lastResult && retryable(it) && (
+                          <span className="retry-row">
+                            <Button size="sm" disabled={conn !== 'open'} onClick={() => send({ t: 'retry' })}>
+                              ↻ Try again
+                            </Button>
+                            {modelGone(it.text) && (
+                              <Button size="sm" disabled={conn !== 'open'} onClick={() => send({ t: 'retry', model: '' })} title="Switch this chat to the default model and try again">
+                                Switch to the default model
+                              </Button>
+                            )}
+                          </span>
+                        )}
                       </div>
                     );
                   case 'error':

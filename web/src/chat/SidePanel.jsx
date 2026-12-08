@@ -43,10 +43,18 @@ export function PrCard({ sessionId, refreshKey, onPrompt, busy, onError }) {
       onError?.(e);
     }
   };
-  return all.map((pr) => <PrView key={pr.url} pr={pr} repo={repos.get(pr.url)} linked={pr !== st.pr} onRefresh={load} onMerge={merge} onPrompt={onPrompt} busy={busy} />);
+  const autofix = async (pr, on) => {
+    try {
+      await api(`/api/sessions/${sessionId}/pr/autofix`, { method: 'POST', body: { url: pr.url, number: pr.number, on } });
+      load();
+    } catch (e) {
+      onError?.(e);
+    }
+  };
+  return all.map((pr) => <PrView key={pr.url} pr={pr} repo={repos.get(pr.url)} linked={pr !== st.pr} onRefresh={load} onMerge={merge} onPrompt={onPrompt} busy={busy} autofix={st.autofix?.url === pr.url ? st.autofix : null} onAutofix={(on) => autofix(pr, on)} />);
 }
 
-function PrView({ pr, repo, linked, onRefresh, onMerge, onPrompt, busy }) {
+function PrView({ pr, repo, linked, onRefresh, onMerge, onPrompt, busy, autofix, onAutofix }) {
   const [open, setOpen] = useState(false);
   const [merging, setMerging] = useState(false);
   const { pass, fail, pending: pend } = pr.summary;
@@ -102,6 +110,8 @@ function PrView({ pr, repo, linked, onRefresh, onMerge, onPrompt, busy }) {
         {pr.review === 'APPROVED' ? 'Approved' : pr.review === 'CHANGES_REQUESTED' ? 'Changes requested' : pr.review === 'REVIEW_REQUIRED' ? 'Review required' : ''}
         {pr.mergeable === 'CONFLICTING' ? ' · Merge conflict' : ''}
         {pr.autoMerge ? ' · Auto-merge on' : ''}
+        {autofix ? ' · Auto-fix on' : ''}
+        {autofix?.error ? <span title={autofix.error}> (can't reach the PR: {autofix.error})</span> : null}
       </div>
       {(pr.state === 'OPEN' || pr.state === 'DRAFT') && (
         <div className="git-actions">
@@ -120,6 +130,15 @@ function PrView({ pr, repo, linked, onRefresh, onMerge, onPrompt, busy }) {
               Resolve conflict
             </Button>
           )}
+          <Button
+            size="sm"
+            on={!!autofix}
+            aria-pressed={!!autofix}
+            onClick={() => onAutofix(!autofix)}
+            title={autofix ? 'Stop watching this PR' : 'Claude watches this PR and fixes new failing checks and answers review comments from others'}
+          >
+            {autofix ? 'Auto-fix on ✓' : 'Auto-fix'}
+          </Button>
           {!pr.autoMerge && pr.state === 'OPEN' && (
             <Button size="sm" disabled={merging} onClick={merge}>
               {merging ? 'Turning on…' : 'Merge when ready'}

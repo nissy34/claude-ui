@@ -86,6 +86,7 @@ const INTERRUPT_GRACE_MS = Number(process.env.CW_INTERRUPT_GRACE_MS) || 5000;
 const queueId = () => Math.random().toString(36).slice(2, 10);
 
 function fromLabel(f) {
+  if (f.role === 'github') return `[${f.name}: pull request activity sent by this web UI's auto-fix, not by a person or another session. Act on it in this chat.]`;
   if (f.role === 'desktop')
     return f.kind === 'handoff'
       ? "[Handoff from Claude Desktop, the user's Claude app. It can't see this chat; the user follows along here, and Desktop can read this chat later. Shared notes (the notes tools) may hold more context.]"
@@ -363,6 +364,8 @@ export class ChatSession {
         images: b.images || 0,
         refs: b.refs?.length ? b.refs : undefined,
         now: !!b.now,
+        // Claude reads it after its current step (steering), not only when the turn ends.
+        steer: !!this.steerHook && !b.from && !b.images?.length && !b.text.trim().startsWith('/'),
         ts: b.ts,
       };
     });
@@ -437,7 +440,7 @@ export class ChatSession {
       if (builtin.sessions) allowed.push(...['send_to_session', 'read_session', 'list_sessions', 'rename_session'].map((t) => `mcp__sessions__${t}`));
       if (builtin.browser) allowed.push(...['snapshot', 'screenshot', 'console', 'scroll', 'wait_for', 'back', 'reload', 'resize'].map((t) => `mcp__browser__${t}`));
       if (builtin.schedule) allowed.push('mcp__schedule__list_scheduled_tasks');
-      allowed.push('mcp__ui__update_plan', 'mcp__ui__publish_artifact');
+      allowed.push('mcp__ui__update_plan', 'mcp__ui__publish_artifact', 'mcp__ui__suggest_tasks');
       if (builtin.server) allowed.push('mcp__server__check_for_update');
       if (builtin.notes) allowed.push(...['list_notes', 'read_note', 'write_note'].map((t) => `mcp__notes__${t}`));
       if (proj?.allowed) allowed.push(...proj.allowed);
@@ -452,6 +455,13 @@ export class ChatSession {
       settings = { ...(settings || {}), attribution: { ...(settings?.attribution || {}), ...attribution } };
       // Updating the server always asks (and the server checks the answer too: self-update.js).
       if (builtin.server) settings.permissions = { ...(settings.permissions || {}), ask: [...(settings.permissions?.ask || []), UPDATE_TOOL] };
+      // Steering: after each tool call the CLI asks this server for messages the user typed
+      // meanwhile (an HTTP hook), and Claude reads them mid-turn instead of after the turn.
+      if (!proj && config.internalUrl && process.env.CW_CHAT_STEER !== '0') {
+        const hook = { type: 'http', url: `${config.internalUrl}/internal/chat/hook`, headers: { 'x-cw-token': '$CW_INTERNAL_TOKEN', 'x-cw-session': '$CW_SESSION_ID' }, allowedEnvVars: ['CW_INTERNAL_TOKEN', 'CW_SESSION_ID'], timeout: 5 };
+        settings.hooks = { ...(settings.hooks || {}), PostToolUse: [...(settings.hooks?.PostToolUse || []), { matcher: '*', hooks: [hook] }] };
+        this.steerHook = true;
+      } else this.steerHook = false;
       args.push('--settings', JSON.stringify(settings));
       if (proj && typeof proj.tools === 'string') args.push('--tools', proj.tools);
       for (const d of proj?.addDirs || []) args.push('--add-dir', d);
@@ -1010,6 +1020,29 @@ export class ChatSession {
     return this.send(msg);
   }
 
+  /**
+   * Steering (PostToolUse hook, see launch): the user's own queued text messages go to Claude after
+   * its current tool call, as additional context, without stopping the turn. Messages with
+   * pictures, slash commands, Send now picks and other sessions' messages still wait for the turn
+   * to end. Returns the hook's answer.
+   */
+  takeSteer() {
+    if (!this.steerHook || this.turns <= 0 || this.store.draining) return {};
+    const take = this.inbox.filter((b) => !b.from && !b.now && !b.images?.length && typeof b.text === 'string' && b.text.trim() && !b.text.trim().startsWith('/'));
+    if (!take.length) return {};
+    this.meta.inbox = this.inbox.filter((b) => !take.includes(b));
+    for (const b of take) this.record({ k: 'user', text: b.text, steered: true, ...(b.refs?.length ? { refs: b.refs } : {}) });
+    this.store.save();
+    this.broadcastState();
+    const text = take.map((b) => b.text.trim()).join('\n\n---\n\n');
+    return {
+      hookSpecificOutput: {
+        hookEventName: 'PostToolUse',
+        additionalContext: `The user sent this message while you were working. It is a new message from the user, not part of the tool result. Take it into account now: adjust or stop what you are doing as it asks, and answer it.\n\n<user_message>\n${text}\n</user_message>`,
+      },
+    };
+  }
+
   /** Send now: stop the current turn and send this queued message as soon as it has stopped. */
   async sendQueuedNow(id) {
     const item = this.inbox.find((b) => b.id === id);
@@ -1080,7 +1113,18 @@ export class ChatSession {
     if (this.waiting) this.settleWait(this.waiting, { answered: false, reason });
   }
 
-  send({ text, images, refs, from, batch, envelope, wake }) {
+  /**
+   * Try again after a reply failed (server error, overload, lost connection): asks Claude to go on
+   * from where it stopped; the conversation already holds the message. `model` switches first (the
+   * Switch model button, when the model was unavailable).
+   */
+  async retry({ model } = {}) {
+    if (this.isBusy()) throw new Error('Claude is already working');
+    if (typeof model === 'string') await this.setModel(model);
+    this.send({ text: 'Your last reply failed with an error before it finished. Please try again, continuing from where you stopped.', retry: true });
+  }
+
+  send({ text, images, refs, from, batch, envelope, wake, retry }) {
     if (batch) {
       // Several queued messages (yours and other sessions') sent as one turn, in order.
       text = batch.map((b) => (b.from?.name ? `${fromLabel(b.from)}\n\n${b.text}` : b.text)).join('\n\n---\n\n');
@@ -1142,7 +1186,7 @@ export class ChatSession {
     }, 60_000);
     this.watchdog.unref?.();
     if (batch) for (const b of batch) this.record({ k: 'user', text: b.text, images: Array.isArray(b.images) ? b.images : this.saveImages(b.imageData), ...(b.refs?.length ? { refs: b.refs } : {}), ...(b.from ? { from: b.from } : {}) });
-    else this.record({ k: 'user', text, images: this.saveImages(imgs), ...(chats.length ? { refs: chats.map((c) => ({ id: c.id, name: c.meta.name })) } : {}), ...(from?.name ? { from } : {}), ...(wake ? { wake } : {}) });
+    else this.record({ k: 'user', text, images: this.saveImages(imgs), ...(chats.length ? { refs: chats.map((c) => ({ id: c.id, name: c.meta.name })) } : {}), ...(from?.name ? { from } : {}), ...(wake ? { wake } : {}), ...(retry ? { retry: true } : {}) });
     clearTimeout(this.idleTimer);
     this.store.save();
     this.broadcastState();
@@ -1453,7 +1497,7 @@ export class ChatSession {
     let out = [];
     for (let i = this.events.length - 1; i >= 0; i--) {
       const e = this.events[i];
-      if (e.k === 'user') break;
+      if (e.k === 'user' && !e.steered) break;
       if (e.k === 'block' && e.block.type === 'text' && !e.parent) out.unshift(e.block.text);
     }
     return out.join('\n\n');
@@ -1480,6 +1524,7 @@ export class ChatSession {
   async editMessage({ index, text }) {
     const ev = this.events[index];
     if (!ev || ev.k !== 'user') throw new Error('That message can no longer be edited');
+    if (ev.steered) throw new Error('A message sent while Claude was working can\'t be edited. Edit the message before it instead.');
     if (this.turns > 0) throw new Error('Wait for Claude to finish (or stop it) before editing');
     // The prompt's own id arrives as a user_uuid event right after it.
     let userUuid = null;

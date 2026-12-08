@@ -43,6 +43,8 @@ import { sideChat } from './side-chat.js';
 import { openDiagnosis, diagnoseTool } from './diagnose.js';
 import { prStatus, mergeWhenReady } from './pr-status.js';
 import { rememberPr, startPrSweep, prOpts } from './pr-cache.js';
+import { setAutofix, startAutofixSweep } from './pr-autofix.js';
+import { chatPrefs, setChatPrefs } from './chat-prefs.js';
 import * as schedules from './schedules.js';
 import * as notes from './notes.js';
 import { controlSession } from './session-control.js';
@@ -76,7 +78,7 @@ app.disable('x-powered-by');
 const jsonSmall = express.json({ limit: '1mb' });
 const jsonBig = express.json({ limit: '40mb' });
 // The project hook (after every tool call of a thread) needs no body, which can be a large tool result.
-app.use((req, res, next) => (req.path === '/internal/cproject/hook' ? next() : req.method === 'POST' && (/^\/api\/cprojects\/[^/]+\/library$/.test(req.path) || req.path === '/internal/cproject/edit') ? jsonBig(req, res, next) : jsonSmall(req, res, next)));
+app.use((req, res, next) => (req.path === '/internal/cproject/hook' || req.path === '/internal/chat/hook' ? next() : req.method === 'POST' && (/^\/api\/cprojects\/[^/]+\/library$/.test(req.path) || req.path === '/internal/cproject/edit') ? jsonBig(req, res, next) : jsonSmall(req, res, next)));
 app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -621,6 +623,27 @@ mountUpdateRoutes(app, { store });
 
 // Projects API (behind the login check above; the internal tool route checks its own token).
 mountProjectRoutes(app, { engine, store, resolveDir: (d) => resolveDir(d), wrap });
+
+// PostToolUse hook of a regular chat: hands Claude the user's messages typed while it works (steering).
+// The body (the tool's input and result) can be large and only agent_id matters, so read a little of it.
+app.post('/internal/chat/hook', (req, res) => {
+  let head = '';
+  req.on('data', (d) => {
+    if (head.length < 4096) head += d.toString('utf8', 0, Math.min(d.length, 4096));
+  });
+  req.on('end', () => {
+    let out = {};
+    try {
+      const s = store.get(req.headers['x-cw-session']);
+      // Inside a subagent the context would go to the subagent: wait for the main conversation.
+      const inSubagent = /"agent_id"\s*:\s*"[^"]/.test(head);
+      out = s && typeof s.takeSteer === 'function' && !inSubagent ? s.takeSteer() : {};
+    } catch (e) {
+      console.warn('chat hook:', e.message);
+    }
+    res.json(out);
+  });
+});
 
 // ---------- helpers ----------
 function resolveDir(input) {
@@ -1459,7 +1482,8 @@ app.get(
     const s = getSession(req);
     const { folders, ...st } = await prStatus(s.meta.cwd, prOpts(s, { linked: true })); // folders: server paths, server-side only
     rememberPr(s, st, store);
-    res.json(st);
+    const a = s.meta.autofix;
+    res.json({ ...st, autofix: a?.on ? { url: a.url, on: true, error: a.error || null } : null });
   })
 );
 app.post(
@@ -1470,6 +1494,20 @@ app.post(
     rememberPr(s, st, store);
     res.json(st);
   })
+);
+
+app.post(
+  '/api/sessions/:id/pr/autofix',
+  wrap(async (req, res) => {
+    const s = getSession(req);
+    res.json(await setAutofix(s, store, { url: req.body?.url, number: req.body?.number, on: !!req.body?.on }));
+  })
+);
+
+app.get('/api/chat-prefs', (req, res) => res.json(chatPrefs()));
+app.put(
+  '/api/chat-prefs',
+  wrap(async (req, res) => res.json(setChatPrefs(req.body || {})))
 );
 
 // Side chat: streams the answer as NDJSON lines ({d: text} … then {done} or {error}).
@@ -1973,6 +2011,7 @@ function handleChat(ws, s) {
       else if (msg.t === 'resume') await s.resume();
       else if (msg.t === 'effort') await s.setEffort(msg.effort);
       else if (msg.t === 'edit') await s.editMessage(msg);
+      else if (msg.t === 'retry') await s.retry(msg);
     } catch (e) {
       ws.send(JSON.stringify({ t: 'error', error: e.message }));
     }
@@ -2003,6 +2042,7 @@ if (config.schedules) schedules.startScheduler(async (t) => {
 await store.ready;
 server.listen(config.port, config.host, () => {
   startPrSweep(store);
+  startAutofixSweep(store);
   tokenKeeper.start();
   startCleanup();
   startFailoverTimer();

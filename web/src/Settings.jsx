@@ -17,7 +17,7 @@ import { Button, IconButton, Modal, ModalHead, Segmented, Toggle } from './ui/in
 
 const TABS = [
   ['general', 'General'],
-  ['chats', 'New chats'],
+  ['chats', 'Chats'],
   ['environments', 'Environments'],
   ['permissions', 'Permissions'],
   ['mcp', 'MCP servers'],
@@ -130,6 +130,41 @@ function Chats({ prefs, set }) {
           <option value="max">Max</option>
         </select>
       </Row>
+      <ServerChatPrefs />
+    </>
+  );
+}
+
+// Chat settings kept on the server (background work needs them): auto-archive and worktrees.
+function ServerChatPrefs() {
+  const [p, setP] = useState(null);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    api('/api/chat-prefs').then(setP).catch((e) => setErr(e.message));
+  }, []);
+  const save = async (patch) => {
+    setErr('');
+    try {
+      setP(await api('/api/chat-prefs', { method: 'PUT', body: patch }));
+    } catch (e) {
+      setErr(e.message);
+    }
+  };
+  if (!p) return err ? <p className="set-err">{err}</p> : null;
+  return (
+    <>
+      <h4 className="set-sub">Pull requests and worktrees</h4>
+      <Row label="Auto-archive after PR merge or close" desc="A chat whose pull request merged or closed moves to Archived once it is idle. Pinned chats stay.">
+        <Toggle value={p.autoArchive} onChange={(v) => save({ autoArchive: v })} label="Auto-archive after PR merge or close" />
+      </Row>
+      <Row label="Worktree folder" desc="Where new worktrees go, one subfolder per repository. Empty: inside each repository, in .claude/worktrees.">
+        <input defaultValue={p.worktreeDir} placeholder="Inside the repository" onBlur={(e) => e.target.value !== p.worktreeDir && save({ worktreeDir: e.target.value })} />
+      </Row>
+      <Row label="Branch prefix" desc="Put before every new worktree branch name.">
+        <input defaultValue={p.branchPrefix} placeholder="claude/" onBlur={(e) => e.target.value !== p.branchPrefix && save({ branchPrefix: e.target.value })} />
+      </Row>
+      <p className="muted set-note">A <code>.worktreeinclude</code> file in a repository (gitignore syntax) copies matching ignored files, such as <code>.env</code>, into each new worktree.</p>
+      {err && <p className="set-err">{err}</p>}
     </>
   );
 }

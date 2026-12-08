@@ -2124,14 +2124,14 @@ export class Project {
       // shell or web), only the project tools. Work on the code goes to threads.
       cfg.tools = '';
       cfg.addDirs = [];
-      cfg.disallowed = ['mcp__sessions'];
+      cfg.disallowed = ['mcp__sessions', 'mcp__ui__suggest_tasks'];
       cfg.allowed = ['mcp__project', 'mcp__ui__publish_artifact'];
     } else {
       cfg.allowed = ['mcp__project'];
       // update_checklist is a thread's one task list (pinned above the user's composer). The CLI's
       // own todo tools keep a second, invisible list and nudge the model toward it, so the pinned
       // one went stale: turn them off. (TaskStop/TaskOutput for background jobs stay.)
-      cfg.disallowed = ['mcp__sessions', ...CLI_TODO_TOOLS];
+      cfg.disallowed = ['mcp__sessions', 'mcp__ui__suggest_tasks', ...CLI_TODO_TOOLS];
       const net = networkSettings(this.settings.network, config.internalUrl && process.env.CW_PROJECT_HOOKS !== '0' ? `${config.internalUrl}/internal/cproject/webfetch` : null);
       const settings = { ...(net.sandbox ? { sandbox: net.sandbox } : {}) };
       const perms = { ...net.permissions };
