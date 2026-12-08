@@ -21,7 +21,7 @@ export const MODES = [
   { id: 'bypassPermissions', label: 'Bypass permissions', short: 'Bypass', desc: 'Everything runs without asking. Use with care' },
 ];
 
-const EFFORTS = [
+export const EFFORTS = [
   { id: '', label: 'Default effort' },
   { id: 'low', label: 'Low' },
   { id: 'medium', label: 'Medium' },
@@ -30,7 +30,7 @@ const EFFORTS = [
   { id: 'max', label: 'Max' },
 ];
 
-function readFile(file) {
+export function readFile(file) {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
     r.onload = () => resolve({ media_type: file.type, data: String(r.result).split(',')[1], url: r.result, name: file.name });
@@ -109,7 +109,7 @@ function MenuIcon({ type }) {
   );
 }
 
-const SpeechRec = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
+export const SpeechRec = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
 
 // Close a popover when clicking anywhere outside its .menu-wrap.
 function useOutsideClose(open, close) {
@@ -123,7 +123,7 @@ function useOutsideClose(open, close) {
   return ref;
 }
 
-function fmtSize(n) {
+export function fmtSize(n) {
   return n > 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
 }
 
