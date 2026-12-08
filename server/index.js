@@ -1255,6 +1255,15 @@ app.post(
     res.json({ ok: true });
   })
 );
+// The context window by category (Desktop's Context card, the CLI's /context).
+app.get(
+  '/api/sessions/:id/context',
+  wrap(async (req, res) => {
+    const s = chatSession(req);
+    if (!s.proc) return res.json({ idle: true });
+    res.json(await s.control({ subtype: 'get_context_usage', detail: 'summary' }, 10_000));
+  })
+);
 app.get('/api/sessions/:id/tasks', wrap(async (req, res) => res.json({ tasks: chatSession(req).tasksSummary() })));
 app.get('/api/sessions/:id/tasks/:task/output', wrap(async (req, res) => res.json(await chatSession(req).taskOutput(req.params.task))));
 app.post('/api/sessions/:id/tasks/:task/stop', wrap(async (req, res) => (await chatSession(req).stopTask(req.params.task), res.json({ ok: true }))));

@@ -1245,3 +1245,13 @@ body.pane-dragging iframe { pointer-events: none; }
   .split-pane + .split-pane { border-left: 0; }
 }
 .side-chats-head { display: flex; align-items: center; justify-content: space-between; }
+
+/* Context breakdown in the details rail */
+.ctx-breakdown { margin-top: 4px; }
+.ctx-rows { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; }
+.ctx-row { display: grid; grid-template-columns: minmax(0, 1fr) 60px 44px; align-items: center; gap: 6px; font-size: var(--fs-xs, 11px); color: var(--text-2); }
+.ctx-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-bar { height: 5px; border-radius: 3px; background: var(--hover); overflow: hidden; }
+.ctx-bar span { display: block; height: 100%; background: var(--accent); }
+.ctx-row.free .ctx-bar span { background: var(--line); }
+.ctx-tok { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
