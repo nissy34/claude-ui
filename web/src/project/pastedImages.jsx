@@ -11,7 +11,7 @@ import { IconButton } from '../ui/index.jsx';
 import { ImageLightbox } from '../chat/ToolCard.jsx';
 import { splitQuote } from '../chat/quote.js';
 import { BubbleQuotes } from '../chat/QuoteReply.jsx';
-import { sendableImage } from '../chat/Composer.jsx';
+import { sendableImage, AttachChip } from '../chat/Composer.jsx';
 
 const MAX_FILE = 50 * 1024 * 1024;
 
@@ -108,13 +108,7 @@ export function ImageThumbs({ images, className = '' }) {
       {files.length > 0 && (
         <div className={`attach-row pj-files ${className}`}>
           {files.map((p) => (
-            <span key={p.key} className={`attach ${p.abs ? '' : 'loading'}`} title={p.abs || 'Uploading…'}>
-              📄 {p.name}
-              <span className="muted"> · {p.abs ? fmtSize(p.size) : 'uploading…'}</span>
-              <button onClick={() => images.remove(p)} aria-label={`Remove ${p.name}`}>
-                ✕
-              </button>
-            </span>
+            <AttachChip key={p.key} name={p.name} detail={p.abs ? fmtSize(p.size) : 'uploading…'} title={p.abs || 'Uploading…'} loading={!p.abs} onRemove={() => images.remove(p)} />
           ))}
         </div>
       )}
@@ -123,7 +117,7 @@ export function ImageThumbs({ images, className = '' }) {
           {pics.map((p) => (
             <div key={p.key} className={`thumb ${p.abs ? '' : 'uploading'}`}>
               <img src={p.url} alt="Pasted image" />
-              <button onClick={() => images.remove(p)} aria-label="Remove">
+              <button type="button" onClick={() => images.remove(p)} aria-label="Remove image" title="Remove">
                 ✕
               </button>
             </div>

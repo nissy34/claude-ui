@@ -127,6 +127,19 @@ function fmtSize(n) {
   return n > 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
 }
 
+/** A file waiting to go with the next message. The name shortens to fit, so the ✕ always shows. */
+export function AttachChip({ name, detail, title, loading, onRemove }) {
+  return (
+    <span className={`attach ${loading ? 'loading' : ''}`} title={title}>
+      <span className="attach-name">📄 {name}</span>
+      {detail && <span className="muted attach-detail">· {detail}</span>}
+      <button type="button" className="attach-x" onClick={onRemove} aria-label={`Remove ${name}`} title="Remove">
+        ✕
+      </button>
+    </span>
+  );
+}
+
 // A small ring that fills as the context window is used. Click for details and /compact.
 // Window: what the CLI reported for the chat's model. Before it has (older CLIs, or a chat from
 // before this was tracked) guess from the model name, and never claim a window smaller than the
@@ -534,15 +547,14 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
         {attachments.length > 0 && (
           <div className="attach-row">
             {attachments.map((a) => (
-              <span key={a.key || a.path} className={`attach ${a.uploading ? 'loading' : ''}`} title={a.path || 'Uploading…'}>
-                📄 {a.name}
-                {a.size != null && <span className="muted"> · {fmtSize(a.size)}</span>}
-                {!a.uploading && (
-                  <button onClick={() => setAttachments((x) => x.filter((y) => y !== a))} aria-label="Remove">
-                    ✕
-                  </button>
-                )}
-              </span>
+              <AttachChip
+                key={a.key || a.path}
+                name={a.name}
+                detail={a.uploading ? 'uploading…' : a.size != null ? fmtSize(a.size) : ''}
+                title={a.path || 'Uploading…'}
+                loading={a.uploading}
+                onRemove={() => setAttachments((x) => x.filter((y) => y !== a))}
+              />
             ))}
           </div>
         )}
@@ -551,7 +563,7 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
             {images.map((im, i) => (
               <div key={i} className="thumb">
                 <img src={im.url} alt={im.name} />
-                <button onClick={() => setImages((x) => x.filter((_, j) => j !== i))} aria-label="Remove">
+                <button type="button" onClick={() => setImages((x) => x.filter((_, j) => j !== i))} aria-label={`Remove ${im.name || 'image'}`} title="Remove">
                   ✕
                 </button>
               </div>
