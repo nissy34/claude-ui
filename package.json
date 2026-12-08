@@ -24,6 +24,7 @@
     "test:attach-remove": "node scripts/test-attach-remove.mjs",
     "test:composer-attach-layout": "node scripts/test-composer-attach-layout.mjs",
     "test:thread-quote": "node scripts/test-thread-quote.mjs",
+    "test:thread-seen": "node scripts/test-thread-seen.mjs",
     "test:thread-perms": "node scripts/test-thread-perms.mjs",
     "test:project-slash": "node scripts/test-project-slash.mjs",
     "test:runner": "node scripts/test-runner.mjs",

@@ -1542,6 +1542,15 @@ export class ChatSession {
     return text;
   }
 
+  /** Claude's text in this conversation from event index i on (the rest of a turn after some point). */
+  replySince(i) {
+    return this.events
+      .slice(i)
+      .filter((e) => e.k === 'block' && e.block.type === 'text' && !e.parent)
+      .map((e) => e.block.text)
+      .join('\n\n');
+  }
+
   lastReply() {
     let out = [];
     let ended = false; // passed this turn's own result
