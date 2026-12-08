@@ -45,7 +45,8 @@
     "test:mcp-reload": "node scripts/test-mcp-reload.mjs",
     "test:folder-picker": "node scripts/test-folder-picker.mjs",
     "test:mermaid": "node scripts/test-mermaid.mjs",
-    "test:saved-logins": "node scripts/test-saved-logins.mjs"
+    "test:saved-logins": "node scripts/test-saved-logins.mjs",
+    "test:decision-dismiss": "node scripts/test-decision-dismiss.mjs"
   },
   "engines": {
     "node": ">=20.6"

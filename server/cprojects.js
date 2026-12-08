@@ -62,6 +62,7 @@ const RECENT_RESOLVED_MS = 3 * 60 * 60_000;
 const IDEMPOTENT_MS = 10 * 60_000;
 // A thread's unanswered card this recent blocks the coordinator from asking again (it would ask twice).
 const OPEN_CARD_MS = 60 * 60_000;
+const STALE_CARD_MS = Number(process.env.CW_STALE_CARD_MS) || 24 * 3_600_000; // an open card this old, with turns since, gets a stale_decision signal
 const MAX_PROGRESS_POSTS = 2;
 /** The sender of messages the engine itself sends a session (retries, nudges, limit resets). */
 export const PROJECT_FROM = { role: 'project', name: 'Project', kind: 'project' };
@@ -277,12 +278,12 @@ export function reduce(st, ev) {
       break;
     case 'decision.answered': {
       const d = st.decisions[ev.body.id];
-      if (d) d.answer = { choice: ev.body.choice, label: ev.body.label, note: ev.body.note || '', ...(ev.body.other ? { other: ev.body.other } : {}), ...(ev.body.skipped ? { skipped: true } : {}), by: ev.from, ts: ev.ts };
+      if (d) d.answer = { choice: ev.body.choice, label: ev.body.label, note: ev.body.note || '', ...(ev.body.other ? { other: ev.body.other } : {}), ...(ev.body.skipped ? { skipped: true } : {}), ...(ev.body.saidIn ? { saidIn: ev.body.saidIn } : {}), by: ev.from, ts: ev.ts };
       break;
     }
     case 'decision.withdrawn': {
       const d = st.decisions[ev.body.id];
-      if (d && !d.answer) d.answer = { withdrawn: true, ts: ev.ts, by: ev.from };
+      if (d && !d.answer) d.answer = { withdrawn: true, ...(ev.body.reason ? { reason: ev.body.reason } : {}), ts: ev.ts, by: ev.from };
       break;
     }
     case 'thread.resolved':
@@ -383,6 +384,8 @@ export function reduce(st, ev) {
     }
     case 'turn.started':
       st.working[ev.body.session] = ev.ts;
+      // Turns the asker took after its card was asked: a card it has worked past is a stale-card candidate.
+      for (const d of Object.values(st.decisions)) if (!d.answer && d.ts < ev.ts && (d.thread ? d.thread === ev.body.session : ev.body.session === st.coordinator)) d.turnsSince = (d.turnsSince || 0) + 1;
       if (st.threads[ev.body.session]) {
         st.threads[ev.body.session].lastActivity = ev.ts;
         st.threads[ev.body.session].error = null;
@@ -763,6 +766,7 @@ export class Project {
       case 'decision.answered': {
         const d = this.state.decisions[ev.body.id];
         if (!d) return [];
+        if (ev.from?.kind === 'thread' && ev.from.id === d.thread) return []; // the thread closed its own card: it knows
         if (ev.from?.kind === 'coordinator') {
           // Closed from the project chat: the coordinator knows already, and when it also handed the user's
           // words to the thread this turn (message_thread), that message is the thread's wake. Skip the duplicate.
@@ -794,6 +798,7 @@ export class Project {
         return ev.body.forCoordinator ? coord({ batch: true }) : [];
       case 'signal':
         if (ev.body.kind === 'dependency_landed') return [{ s: ev.thread }]; // wakes the waiting thread directly
+        if (ev.body.kind === 'stale_decision') return ev.body.asker ? [{ s: ev.body.asker, batch: true }] : []; // the card's asker confirms or closes it
         return coord({ batch: true });
       case 'suggestion.answered':
         return ev.body.action === 'dismiss' ? coord({ batch: true }) : []; // a start shows up as the new thread
@@ -805,8 +810,11 @@ export class Project {
       case 'checkin.due':
       case 'turn.guard':
         return coord();
-      case 'decision.withdrawn':
-        return [];
+      case 'decision.withdrawn': {
+        // Only a card its asker is still waiting on wakes it; otherwise a note tells it at its next wake (afterEvent).
+        const d = this.state.decisions[ev.body.id];
+        return d && ev.body.wake ? [{ s: d.thread || c, user: ev.trust === 'principal' }].filter((r) => r.s) : [];
+      }
       case 'turn.interrupted':
         return [{ s: ev.body.session }];
       case 'limit.reset':
@@ -837,7 +845,8 @@ export class Project {
   }
 
   afterEvent(ev) {
-    if (ev.type === 'decision.answered' && (ev.trust === 'principal' || (ev.from?.kind === 'coordinator' && ev.cites?.length))) this.decisionNote(ev);
+    if (ev.type === 'decision.answered' && (ev.trust === 'principal' || ((ev.from?.kind === 'coordinator' || ev.from?.kind === 'thread') && ev.cites?.length))) this.decisionNote(ev);
+    if (ev.type === 'decision.withdrawn') this.withdrawnNote(ev);
     if (ev.type === 'user.message' && ev.thread && ev.trust === 'principal' && (ev.body.where === 'thread' || ev.body.where === 'steer')) this.correctionNote(ev);
     if (ev.type === 'thread.resolved') this.dependencyLanded(ev.thread);
     if (ev.type === 'files.changed') this.overlapCheck(ev.thread);
@@ -987,6 +996,24 @@ export class Project {
     }
   }
 
+  /** Words for the asker about its withdrawn card. */
+  withdrawnText(ev) {
+    const d = this.state.decisions[ev.body.id];
+    const who = ev.from?.kind === 'user' ? 'The user dismissed' : ev.from?.kind === 'coordinator' ? 'The coordinator withdrew' : 'Withdrawn:';
+    const why = ev.body.reason ? ` Reason: ${ev.body.reason}.` : ev.from?.kind === 'user' ? ' They marked it no longer relevant.' : '';
+    return `${who} your decision card "${d?.question || ev.body.id}" without answering it.${why} It is not an answer: don't take any of its options because of this. Carry on with what was already settled; ask again only if the choice really still needs the user.`;
+  }
+
+  /** A withdrawn card whose asker isn't woken for it: a note tells the asker at its next wake or tool call. */
+  withdrawnNote(ev) {
+    const d = this.state.decisions[ev.body.id];
+    if (!d || ev.body.wake) return;
+    const asker = d.thread || this.state.coordinator;
+    const self = ev.from?.kind === 'thread' ? ev.from.id === d.thread : ev.from?.kind === 'coordinator' && !d.thread;
+    if (!asker || self || this.state.threads[d.thread]?.resolved) return;
+    this.append({ type: 'note.shared', from: { kind: ev.from?.kind || 'user' }, trust: ev.trust, thread: d.thread || undefined, body: { id: newId('note'), kind: 'decision', text: clipText(this.withdrawnText(ev), 900), files: [], durable: false, pushTo: [asker], decision: d.id } });
+  }
+
   /** You answered a decision card: every open thread hears it at its next wake, and memory keeps it. */
   decisionNote(ev) {
     const d = this.state.decisions[ev.body.id];
@@ -1005,7 +1032,7 @@ export class Project {
     const id = newId('note');
     // The coordinator already hears its own card's answer; a thread's card reaches it batched.
     this.append({ type: 'note.shared', from: { kind: 'user' }, trust: 'principal', thread: d.thread || undefined, body: { id, kind: 'decision', text, files: [], durable: true, forCoordinator: !!d.thread && ev.from?.kind !== 'coordinator', pushTo, decision: d.id } });
-    const inChat = ev.from?.kind === 'coordinator' ? ', said in the project chat' : '';
+    const inChat = ev.from?.kind === 'coordinator' || ev.from?.kind === 'thread' ? (ev.body.saidIn === 'thread' ? ', said in the thread' : ', said in the project chat') : '';
     this.noteToMemory({ id, kind: 'decision', text, where: `${d.thread ? `card from thread "${this.state.threads[d.thread]?.title}"` : 'card from the coordinator'}${inChat}` });
   }
 
@@ -1152,13 +1179,19 @@ export class Project {
         const waits = [...(t.dependsOn || []).filter((d) => !this.state.threads[d]?.resolved).map((d) => `thread "${this.state.threads[d]?.title || d}"`), ...(this.needsYou(t.id) ? ['the user'] : [])];
         return {
           id: t.id,
-          text: `- ${t.id} "${t.title}" · ${this.statusLabelOf(t.id)}${step ? ` · now: ${clipText(step, 100)}` : ''}${t.checklist?.steps?.length ? ` (${t.checklist.steps.filter((x) => x.status === 'completed').length}/${t.checklist.steps.length})` : ''}\n  brief: ${clipText(String(t.brief || '').replace(/\s+/g, ' '), 140)}${t.lastPost ? `\n  last post (${t.lastPost.kind}): ${clipText(t.lastPost.text.replace(/\s+/g, ' '), 200)}` : ''}${t.changedFiles?.length ? `\n  changed: ${t.changedFiles.slice(0, 8).join(', ')}${t.changedFiles.length > 8 ? ` +${t.changedFiles.length - 8}` : ''}` : ''}${waits.length ? `\n  waits on: ${waits.join(', ')}` : ''}${threadPrs(t).map((x) => `\n  PR: ${x.url} (${String(x.state || '').toLowerCase()})`).join('')}`,
+          text: `- ${t.id} "${t.title}" · ${this.statusLabelOf(t.id)}${step ? ` · now: ${clipText(step, 100)}` : ''}${t.checklist?.steps?.length ? ` (${t.checklist.steps.filter((x) => x.status === 'completed').length}/${t.checklist.steps.length})` : ''}\n  brief: ${clipText(String(t.brief || '').replace(/\s+/g, ' '), 140)}${t.lastPost ? `\n  last post (${t.lastPost.kind}): ${clipText(t.lastPost.text.replace(/\s+/g, ' '), 200)}` : ''}${t.changedFiles?.length ? `\n  changed: ${t.changedFiles.slice(0, 8).join(', ')}${t.changedFiles.length > 8 ? ` +${t.changedFiles.length - 8}` : ''}` : ''}${waits.length ? `\n  waits on: ${waits.join(', ')}` : ''}${threadPrs(t).map((x) => `\n  PR: ${x.url} (${String(x.state || '').toLowerCase()})`).join('')}${this.openCards(t.id).map((d) => `\n  open card ${d.id} (asked ${cardDate(d.ts)}): ${clipText(d.question, 140)}`).join('')}`,
         };
       });
   }
 
   board() {
-    return this.boardRows().map((r) => r.text).join('\n') || '(no open threads)';
+    const mine = this.openCards(null).map((d) => `- ${d.id} (asked ${cardDate(d.ts)}): ${clipText(d.question, 140)}`);
+    return (this.boardRows().map((r) => r.text).join('\n') || '(no open threads)') + (mine.length ? `\nYour own open cards:\n${mine.join('\n')}` : '');
+  }
+
+  /** Open decision cards of a thread, or the coordinator's own (sid null). */
+  openCards(sid) {
+    return Object.values(this.state.decisions).filter((d) => !d.answer && (d.thread || null) === sid);
   }
 
   /** The coordinator gets only the rows that changed since its last wake (all of them after a reset). */
@@ -1501,6 +1534,8 @@ export class Project {
             return b.text;
           case 'decision.answered':
             return `Decision ${b.skipped ? 'skipped' : `answered: ${b.other ? `Other: ${b.other}` : b.label}`}${b.note ? ` (${b.note})` : ''}`;
+          case 'decision.withdrawn':
+            return `Decision ${e.from?.kind === 'user' ? 'dismissed' : 'withdrawn'}${b.reason ? `: ${b.reason}` : ''}`;
           case 'thread.post':
             return `${this.state.threads[e.thread]?.title || 'Thread'} (${b.kind}): ${b.text}`;
           case 'reminder.due':
@@ -1532,6 +1567,7 @@ export class Project {
       case 'note.shared':
         return b.kind === 'decision' ? `Your decision: ${b.text}` : `Note from ${this.state.threads[e.from?.id]?.title || 'a thread'}: ${b.text}`;
       case 'signal':
+        if (b.kind === 'stale_decision') return `Is this card still open for a reason? ${this.state.decisions[b.decision]?.question || b.decision}`;
         return b.kind === 'dependency_landed' ? `A thread you depend on landed: ${this.state.threads[b.of]?.title || b.of}` : `Signal (${b.kind}): ${b.text}`;
       default:
         return e.type;
@@ -1596,6 +1632,12 @@ export class Project {
     const coordFooter = userAsked
       ? `\nThe user wrote: answer with post_message (or react when the work comes first).${relayAsk} Then end your turn without further text.`
       : '\nPost to the user only when they need to know or decide something; saying nothing is fine. End your turn without further text.';
+    // The user wrote to this thread while its cards are open: their words may answer or override one.
+    const cards = sid !== this.state.coordinator && evs.some((e) => e.type === 'user.message' && e.trust === 'principal') ? this.openCards(sid) : [];
+    if (cards.length)
+      out.push(
+        `\n⟦${marker}⟧ your open decision cards · trust: system\n${esc(cards.map((d) => `- ${d.id} "${d.question}": ${d.options.map((o, i) => `${i}: ${o.label}`).join('; ')}`).join('\n'))}\nIf the user's words above answer one of these (e.g. "1", "go with the second", "yes, push it") or override it, close that card in this turn with answer_decision (choice, or other for their own answer; cite_ids with their message). If their words make a card moot, withdraw_decision it with a short reason.`
+      );
     const threadFooter = this.inThreadWake(sid, evs)
       ? '\nThe user is talking to you here directly: answer them in your reply. This exchange stays in this thread; the coordinator is not woken for it.'
       : '\nReport with post_message (result, blocker, question). The user may also type to you here directly.';
@@ -1624,7 +1666,7 @@ export class Project {
         // Cards the user answered in this thread since its last post, so the coordinator knows the choice.
         const prev = [...this.events].reverse().find((x) => x.thread === e.thread && x.type === 'thread.post' && x.id < e.id);
         const answered = Object.values(this.state.decisions).filter((d) => d.thread === e.thread && d.answer && !d.answer.withdrawn && (!prev || d.answer.ts > prev.ts));
-        const dec = answered.map((d) => `\nThe user answered this thread's card "${d.question}": "${d.answer.other ? `none of the options, in their own words: ${d.answer.other}` : d.answer.skipped ? 'skipped it (the thread goes on with its own judgment)' : d.answer.label}"${d.answer.note ? ` (note: ${d.answer.note})` : ''}${d.answer.by?.kind === 'user' ? '' : d.answer.by?.kind === 'coordinator' ? ' (said in the project chat)' : ' (via Claude Desktop)'}.`).join('');
+        const dec = answered.map((d) => `\nThe user answered this thread's card "${d.question}": "${d.answer.other ? `none of the options, in their own words: ${d.answer.other}` : d.answer.skipped ? 'skipped it (the thread goes on with its own judgment)' : d.answer.label}"${d.answer.note ? ` (note: ${d.answer.note})` : ''}${d.answer.by?.kind === 'user' ? '' : d.answer.by?.kind === 'coordinator' || d.answer.by?.kind === 'thread' ? (d.answer.saidIn === 'thread' ? ' (said in the thread)' : ' (said in the project chat)') : ' (via Claude Desktop)'}.`).join('');
         const open = Object.values(this.state.decisions).filter((d) => d.thread === e.thread && !d.answer);
         const asked = open.map((d) => `\nThis thread already asked the user with decision card ${d.id}: "${d.question}". The card is shown in the project chat and the answer goes to the thread. Don't ask it again.`).join('');
         const saw = b.userSaw ? '\nThe user was typing to this thread directly while it worked and has read this there: relay only what answers something they asked in the project chat, and do not repeat the rest.' : '';
@@ -1632,7 +1674,7 @@ export class Project {
       }
       case 'decision.answered': {
         const d = this.state.decisions[b.id];
-        const via = e.trust === 'principal' ? '' : e.from?.kind === 'coordinator' ? " The user said this in the project chat (their words are cited below) and the coordinator closed the card for them; nobody else will pass it on." : ' (Answered through Claude Desktop on behalf of the user.)';
+        const via = e.trust === 'principal' ? '' : e.from?.kind === 'coordinator' ? ` The user said this in ${b.saidIn === 'thread' ? 'your thread' : 'the project chat'} (their words are cited below) and the coordinator closed the card for them; nobody else will pass it on.` : ' (Answered through Claude Desktop on behalf of the user.)';
         if (b.skipped) {
           const rec = d && Number.isInteger(d.recommended) && d.options?.[d.recommended] ? ` ("${d.options[d.recommended].label}")` : '';
           const go = d?.irreversible ? "It was about a step that can't be undone, so don't take that step: leave it out and carry on with the rest." : `Go with your recommended option${rec}, or your best judgment, and say in your next report what you chose.`;
@@ -1641,6 +1683,8 @@ export class Project {
         const picked = b.other ? `none of your options. The user's own answer: "${b.other}"` : `option ${b.choice + 1}, "${b.label}"`;
         return `Your decision card "${d?.question}" was answered: ${picked}${b.note ? `. Note: ${b.note}` : ''}.${via}`;
       }
+      case 'decision.withdrawn':
+        return this.withdrawnText(e);
       case 'reminder.due':
         return `Your reminder is due${b.note ? `: ${b.note}` : ''}. Check on what you were waiting for.`;
       case 'follow_up.due':
@@ -1672,6 +1716,11 @@ export class Project {
         const hits = (b.hits || []).map((h) => `\n  - [${h.source}${h.thread_title ? `, thread "${h.thread_title}"` : ''}] ${h.snippet}`).join('');
         if (b.kind === 'dependency_landed') return `${b.text}\nCheck whether that changes your work (rebase or merge its branch if you need its changes).`;
         if (b.kind === 'overlap') return `Signal (file overlap): ${b.text}\nDecide whether to sequence them, tell one of them, or leave it (separate parts of a file often merge fine).`;
+        if (b.kind === 'stale_decision') {
+          const d = this.state.decisions[b.decision];
+          if (!d || d.answer) return `Your decision card ${b.decision} is already closed; nothing to do.`;
+          return `Your decision card ${d.id} "${d.question}" has been open ${Math.round((e.ts - d.ts) / 3_600_000)} hours, and you have worked since. Check whether it is settled: if the user already gave the choice somewhere (in this thread, in the project chat, or in a memory file), close it with answer_decision citing their message; if the work overtook it or it no longer applies, withdraw_decision with a short reason. Leave it open only if it still needs the user, and then say so in one line in your next report.`;
+        }
         if (b.kind === 'stuck') return `Signal (stuck): ${b.text}${hits ? `\nSearch hits that may help:${hits}` : ''}\nUnblock it from the board, memory or search with message_thread if you can; otherwise leave it.`;
         return b.text || JSON.stringify(b);
       }
@@ -2185,6 +2234,24 @@ function setupBlock(settings, m, isCoord) {
   return `${head} Check whether it matters for your task, and tell the user in your result if it blocked anything. Last lines:\n${r.tail}`;
 }
 
+/** Stale-card signals due now: a card open STALE_CARD_MS whose asker has taken turns since, once per card. */
+export function staleDecisions(st, now, ms = STALE_CARD_MS) {
+  const out = [];
+  for (const d of Object.values(st.decisions)) {
+    if (d.answer || now - d.ts < ms || !d.turnsSince) continue;
+    const asker = d.thread || st.coordinator;
+    const key = `stale:${d.id}`;
+    if (!asker || st.signals?.[key] || st.threads[d.thread]?.resolved) continue;
+    out.push({ thread: d.thread || undefined, body: { key, kind: 'stale_decision', decision: d.id, asker, text: `Decision card ${d.id} "${clipText(d.question, 140)}" has been open over ${Math.round(ms / 3_600_000)} hours.` } });
+  }
+  return out;
+}
+
+/** A card's asked time for the board: absolute, so a board row doesn't change as the card ages. */
+function cardDate(ts) {
+  return new Date(ts).toISOString().replace('T', ' ').slice(5, 16) + ' UTC';
+}
+
 function coordinatorDecisions(st) {
   return Object.values(st.decisions).some((d) => !d.thread && !d.answer);
 }
@@ -2365,14 +2432,17 @@ export class ProjectEngine {
 
   // `other`: the user's own answer instead of one of the options (the card's "Other" choice).
   // `skip`: the user won't answer; the asker goes on with its recommendation or its own judgment.
-  answerDecision(p, id, { choice, note, other, skip }, { by = 'user', cites, relayed = false } = {}) {
+  // `saidIn`: where the user's cited words were ('chat' or 'thread') when Claude closes the card for them.
+  // The user may still answer a withdrawn card (their tap wins); Claude may not.
+  answerDecision(p, id, { choice, note, other, skip }, { by = 'user', byId, cites, relayed = false, saidIn } = {}) {
     const d = p.state.decisions[id];
     if (!d) throw new Error('No such decision');
-    if (d.answer) throw new Error(d.answer.withdrawn ? 'That decision was withdrawn' : 'That decision was already answered');
-    if (by !== 'user' && d.irreversible) throw new Error('This decision is about a step that cannot be undone, so only the user can answer it in the web UI.');
+    if (d.answer && !(d.answer.withdrawn && by === 'user')) throw new Error(d.answer.withdrawn ? 'That decision was withdrawn' : 'That decision was already answered');
+    // A thread may close its own irreversible card with words the user typed to it: that is the user's direct answer.
+    if (by !== 'user' && d.irreversible && !(by === 'thread' && byId === d.thread && saidIn === 'thread')) throw new Error('This decision is about a step that cannot be undone, so only the user can answer it in the web UI.');
     const own = typeof other === 'string' ? clipText(other.trim(), 2000) : '';
-    const base = { type: 'decision.answered', from: { kind: by }, trust: by === 'user' ? 'principal' : 'relay', thread: d.thread || undefined, ...(cites?.length ? { cites } : {}) };
-    const extra = { note: clipText(String(note || ''), 2000), ...(relayed ? { relayed: true } : {}) };
+    const base = { type: 'decision.answered', from: { kind: by, ...(byId ? { id: byId } : {}) }, trust: by === 'user' ? 'principal' : 'relay', thread: d.thread || undefined, ...(cites?.length ? { cites } : {}) };
+    const extra = { note: clipText(String(note || ''), 2000), ...(relayed ? { relayed: true } : {}), ...(saidIn ? { saidIn } : {}) };
     if (skip === true || choice === 'skip') return p.append({ ...base, body: { id, choice: -2, label: 'Skipped', skipped: true, ...extra } });
     // The user's own words win over an option index sent alongside them.
     if (own) return p.append({ ...base, body: { id, choice: -1, label: `Other: ${clipText(own, 200)}`, other: own, ...extra } });
@@ -2381,6 +2451,28 @@ export class ProjectEngine {
     const i = Number(choice);
     if (!Number.isInteger(i) || i < 0 || i >= d.options.length) throw new Error(`choice must be 0 to ${d.options.length - 1}, or give other`);
     return p.append({ ...base, body: { id, choice: i, label: d.options[i].label, ...extra } });
+  }
+
+  /**
+   * Close a card without an answer: it no longer applies (settled some other way, overtaken by the work).
+   * The user's Dismiss, a thread's own card, or the coordinator for any card. It stops counting as waiting on
+   * the user. The asker is woken only when it still waits on the card; otherwise a note tells it at its next wake.
+   */
+  withdrawDecision(p, id, { reason } = {}, { by = 'user', byId } = {}) {
+    const d = p.state.decisions[id];
+    if (!d) throw new Error('No such decision');
+    if (d.answer) throw new Error(d.answer.withdrawn ? 'That decision was already withdrawn' : 'That decision was already answered');
+    const asker = d.thread || p.state.coordinator;
+    const self = by === 'thread' ? byId === d.thread : by === 'coordinator' && !d.thread;
+    // Waiting on it: the asker ended its turn on this card and has not worked since.
+    const wake = !self && !!asker && !p.state.threads[d.thread]?.resolved && !d.turnsSince && !p.liveOf(asker).busy;
+    return p.append({
+      type: 'decision.withdrawn',
+      from: { kind: by, ...(byId ? { id: byId } : {}) },
+      trust: by === 'user' ? 'principal' : 'relay',
+      thread: d.thread || undefined,
+      body: { id, reason: clipText(String(reason || '').trim(), 300), ...(wake ? { wake: true } : {}) },
+    });
   }
 
   resolveThread(p, sid, { by = 'user', resolved = true, inThread = false } = {}) {
@@ -2878,6 +2970,8 @@ export class ProjectEngine {
         if (lastMove && now - lastMove.ts < STUCK_MS) continue;
         p.stuckSignal(sid, `stuck:${sid}:${started}`, `its turn has run ${Math.round((now - started) / 60_000)} minutes without a checklist step or a post.`);
       }
+      // Stale cards: open a day and the asker has worked since. Ask the asker, once, to confirm or close it.
+      for (const sig of staleDecisions(p.state, now)) p.append({ type: 'signal', thread: sig.thread, body: sig.body });
       // Usage limit over: wake snoozed work one session at a time.
       if (p.state.limit && now >= p.state.limit.until) this.limitReset(p);
       // Auto-resolve threads idle for a week with nothing open.
@@ -2976,7 +3070,7 @@ export class ProjectEngine {
     const sid = s.id;
     if (p.state.inflight[sid]) return '';
     // A slash command waits for the turn to end: it only runs as a message of its own.
-    const items = (p.state.queue[sid] || []).filter((q) => !q.batch && ['session.message', 'user.message', 'decision.answered'].includes(p.byId.get(q.e)?.type) && !p.isThreadCommand(sid, p.byId.get(q.e), s) && !p.byId.get(q.e)?.body?.command);
+    const items = (p.state.queue[sid] || []).filter((q) => !q.batch && ['session.message', 'user.message', 'decision.answered', 'decision.withdrawn'].includes(p.byId.get(q.e)?.type) && !p.isThreadCommand(sid, p.byId.get(q.e), s) && !p.byId.get(q.e)?.body?.command);
     if (!items.length) return '';
     const evs = items.map((q) => p.byId.get(q.e));
     if (p.state.threads[sid]?.resolved) p.append({ type: 'thread.reopened', thread: sid, body: {} }); // as a wake after the turn would
@@ -3093,17 +3187,32 @@ export class ProjectEngine {
         return { ok: true, decision_id: id, note: "The card is shown to the user. Their answer arrives as a new event that wakes you; keep working on the recommended option meanwhile unless the step can't be undone." };
       }
       case 'answer_decision': {
-        // The user stated their choice in the project chat: close the card with it, so the card doesn't sit open.
+        // The user stated their choice in words (the project chat, or the card's own thread): close the card with it,
+        // so it doesn't sit open. A thread may close only its own cards, with words the user typed to it.
         const d = p.state.decisions[String(a.decision_id || a.id || '')];
         if (!d) throw new Error('No such decision_id. Open cards are listed in your board and wakes.');
-        const cites = (Array.isArray(a.cite_ids) ? a.cite_ids : [a.cite_ids]).map(String).filter((cid) => {
+        if (!isCoord && d.thread !== s.id) throw new Error("That card isn't yours: a thread can close only its own decision cards.");
+        const said = (cid) => {
           const c = p.byId.get(cid);
-          return c?.type === 'user.message' && c.trust === 'principal' && c.body?.where === 'chat' && c.ts >= d.ts;
-        });
-        if (!cites.length) throw new Error("cite_ids is required: the event id of the user's own message in the project chat, sent after the card was asked, that states the choice. Only the user decides; without their words, leave the card open.");
+          if (c?.type !== 'user.message' || c.trust !== 'principal' || c.ts < d.ts) return null;
+          if (c.body?.where === 'chat') return isCoord ? 'chat' : null;
+          // Words typed in a thread, or steered to it from the project page, answer that thread's card.
+          if ((c.body?.where === 'thread' || c.body?.where === 'steer') && c.thread && c.thread === d.thread) return 'thread';
+          return null;
+        };
+        const cited = (Array.isArray(a.cite_ids) ? a.cite_ids : [a.cite_ids]).map(String).filter((cid) => said(cid));
+        if (!cited.length) {
+          const where = isCoord ? "in the project chat, or typed in the card's own thread," : 'typed in this thread (or sent to it from the project page),';
+          throw new Error(`cite_ids is required: the event id of the user's own message ${where} sent after the card was asked, that states the choice. Only the user decides; without their words, leave the card open, or withdraw_decision if it no longer applies.`);
+        }
+        const saidIn = cited.some((cid) => said(cid) === 'chat') ? 'chat' : 'thread';
+        // A thread's irreversible card closes only with the user's own words to that thread; the coordinator can't close one.
+        if (d.irreversible && isCoord) throw new Error('This decision is about a step that cannot be undone, so only the user can answer it (in the web UI, or in words to the thread that asked).');
         // Skip the thread's wake only when this turn's message_thread to it already carried these same words.
-        const relayed = !!d.thread && cites.some((cid) => info.handedCites?.get(d.thread)?.has(cid));
-        const ev = this.answerDecision(p, d.id, { choice: a.choice, note: a.note, other: a.other, skip: a.skip === true }, { by: 'coordinator', cites, relayed });
+        const relayed = isCoord && !!d.thread && cited.some((cid) => info.handedCites?.get(d.thread)?.has(cid));
+        const by = isCoord ? 'coordinator' : 'thread';
+        const ev = this.answerDecision(p, d.id, { choice: a.choice, note: a.note, other: a.other, skip: a.skip === true }, { by, byId: isCoord ? undefined : s.id, cites: cited, relayed, saidIn });
+        if (!isCoord) return { ok: true, event_id: ev.id, note: 'Card closed: the board and the project chat show it answered.' };
         (info.answered ||= new Set()).add(d.thread);
         const note = !d.thread
           ? 'Card closed with the user\'s answer.'
@@ -3111,6 +3220,16 @@ export class ProjectEngine {
             ? 'Card closed. Your message_thread this turn already carries the user\'s words, so the thread gets no second wake; a note tells it the card is closed.'
             : "Card closed. The thread gets the answer with the user's cited words: don't also message_thread the same thing. Extra instructions belong in note.";
         return { ok: true, event_id: ev.id, note };
+      }
+      case 'withdraw_decision': {
+        const d = p.state.decisions[String(a.decision_id || a.id || '')];
+        if (!d) throw new Error('No such decision_id. Open cards are listed in your board and wakes.');
+        if (!isCoord && d.thread !== s.id) throw new Error("That card isn't yours: a thread can withdraw only its own decision cards. Tell the coordinator if another thread's card is settled.");
+        const reason = String(a.reason || '').trim();
+        if (!reason) throw new Error('reason is required: one short line the user sees on the card, e.g. "Settled in chat: harness stays in tests/".');
+        const ev = this.withdrawDecision(p, d.id, { reason }, { by: isCoord ? 'coordinator' : 'thread', byId: isCoord ? undefined : s.id });
+        const told = !d.thread && isCoord ? '' : ev.body.wake ? ' The thread that asked is woken with the reason.' : d.thread && d.thread !== s.id ? ' The thread that asked hears it at its next wake.' : '';
+        return { ok: true, event_id: ev.id, note: `Card withdrawn; it shows "Withdrawn: ${ev.body.reason}" and no longer counts as waiting on the user.${told}` };
       }
       case 'react': {
         const target = String(a.event_id || a.message_id || '');
@@ -3300,9 +3419,9 @@ function handedCommand(cmd) {
   return clipText(c, 2000);
 }
 
-const MUTATING = new Set(['suggest_thread', 'start_thread', 'message_thread', 'message_coordinator', 'post_message', 'request_decision', 'answer_decision', 'follow_up', 'share']);
-export const COORDINATOR_TOOLS = ['post_message', 'start_thread', 'suggest_thread', 'message_thread', 'list_threads', 'read_thread', 'board', 'project_search', 'stop_thread', 'resolve_thread', 'request_decision', 'answer_decision', 'react', 'follow_up', 'set_policy', 'set_reminder', 'memory_list', 'memory_read', 'memory_write', 'memory_delete'];
-export const THREAD_TOOLS = ['post_message', 'update_checklist', 'request_decision', 'message_coordinator', 'message_thread', 'react', 'set_reminder', 'share', 'project_search', 'board', 'read_thread', 'pin_view', 'resolve', 'list_threads', 'memory_list', 'memory_read', 'memory_write', 'memory_delete'];
+const MUTATING = new Set(['suggest_thread', 'start_thread', 'message_thread', 'message_coordinator', 'post_message', 'request_decision', 'answer_decision', 'withdraw_decision', 'follow_up', 'share']);
+export const COORDINATOR_TOOLS = ['post_message', 'start_thread', 'suggest_thread', 'message_thread', 'list_threads', 'read_thread', 'board', 'project_search', 'stop_thread', 'resolve_thread', 'request_decision', 'answer_decision', 'withdraw_decision', 'react', 'follow_up', 'set_policy', 'set_reminder', 'memory_list', 'memory_read', 'memory_write', 'memory_delete'];
+export const THREAD_TOOLS = ['post_message', 'update_checklist', 'request_decision', 'answer_decision', 'withdraw_decision', 'message_coordinator', 'message_thread', 'react', 'set_reminder', 'share', 'project_search', 'board', 'read_thread', 'pin_view', 'resolve', 'list_threads', 'memory_list', 'memory_read', 'memory_write', 'memory_delete'];
 
 function parseSteps(a) {
   if (Array.isArray(a.steps)) {

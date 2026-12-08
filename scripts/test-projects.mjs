@@ -367,6 +367,7 @@ async function main() {
   await aboutLabel();
   await noDoubleAsk();
   await decisionsFromChat();
+  await staleCards();
   await backgroundWork();
 
   await stop();
@@ -491,6 +492,120 @@ async function decisionsFromChat() {
   await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: [call('message_thread', { thread_id: T.id, text: 'Also rebase on main.' }), call('answer_decision', { decision_id: dec3.id, choice: 1, cite_ids: [said3.id] }), call('post_message', { text: 'Big it is' })].join('\n') } });
   await until(() => fakeLog().find((l) => l.prompt?.includes('Your decision card "Which size for the logo?" was answered')), 10_000, 'thread hears the size answer');
   check(true, 'after an unrelated message_thread, the answer still wakes the thread');
+}
+
+// Cards settled some other way: a thread closes its own card from words typed to it, threads and the
+// coordinator withdraw cards that no longer apply, the user dismisses one (and can still answer it),
+// the asker is told, and stale cards get a signal.
+async function staleCards() {
+  console.log('Closing settled decision cards: in-thread answers, withdraw, Dismiss, stale signal');
+  const opts = [{ label: 'main', consequence: 'x' }, { label: 'develop', consequence: 'y' }];
+  const { project: r } = await api('/api/cprojects', { method: 'POST', body: { name: 'Stale cards', folders: [repo] } });
+  const T = (await api(`/api/cprojects/${r.id}/threads`, { method: 'POST', body: { title: 'Open the E1 PR', brief: call('request_decision', { question: 'Which base for the E1 PR?', options: opts, recommended: 0 }) } })).thread;
+  const decA = await until(async () => (await detail(r.id)).decisions.find((c) => c.question === 'Which base for the E1 PR?'), 12_000, 'card A');
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === T.id)?.status === 'waiting', 12_000, 'thread waits on card A');
+  const before = (await api('/api/cprojects')).projects.find((x) => x.id === r.id).attention;
+  check(before >= 1, 'an open card counts toward the project attention number', before);
+
+  // The user answers in the thread; the wake lists the open card, and the thread closes it citing those words.
+  const { event: said } = await api(`/api/cprojects/${r.id}/threads/${T.id}/message`, { method: 'POST', body: { text: 'option 1, main' } });
+  const hinted = await until(() => fakeLog().find((l) => l.prompt?.includes('option 1, main') && l.prompt.includes('your open decision cards')), 10_000, 'wake lists open cards');
+  check(hinted.prompt.includes(decA.id) && hinted.prompt.includes('answer_decision'), "the user's words in the thread come with the thread's open cards and how to close them", hinted.prompt.slice(-900));
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === T.id)?.status === 'waiting', 10_000, 'turn over');
+  // A chat message can't be cited by a thread, and another thread's card can't be closed.
+  const { event: chatSaid } = await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: 'main please' } });
+  await api(`/api/cprojects/${r.id}/threads/${T.id}/message`, { method: 'POST', body: { text: call('answer_decision', { decision_id: decA.id, choice: 0, cite_ids: [chatSaid.id] }) } });
+  const refusedChat = await until(() => fakeLog().find((l) => l.call === 'project__answer_decision' && l.input?.cite_ids?.[0] === chatSaid.id), 10_000, 'thread citing chat');
+  check(/cite_ids is required/.test(refusedChat.result || ''), 'a thread cannot close its card with a project chat message', refusedChat.result);
+  await api(`/api/cprojects/${r.id}/threads/${T.id}/message`, { method: 'POST', body: { text: call('answer_decision', { decision_id: decA.id, choice: 0, cite_ids: [said.id] }) } });
+  let d = await until(async () => {
+    const x = await detail(r.id);
+    return x.decisions.find((c) => c.id === decA.id)?.answer && x;
+  }, 10_000, 'card A closed by the thread');
+  const ansA = d.decisions.find((c) => c.id === decA.id).answer;
+  check(ansA.label === 'main' && ansA.by?.kind === 'thread' && ansA.saidIn === 'thread', 'saying "option 1" in the thread closes its card, shown answered from the thread', ansA);
+  await sleep(1000);
+  check(!fakeLog().some((l) => l.prompt?.includes('Your decision card "Which base for the E1 PR?" was answered')), 'the thread is not woken for its own close');
+  const udA = await until(async () => {
+    const m = await api(`/api/cprojects/${r.id}/memory/user-decisions`, { allowError: true });
+    return m.content?.includes('Which base for the E1 PR?') && m;
+  }, 8000, 'decision in memory');
+  check(udA.content.includes('said in the thread'), 'the decision is saved to memory as said in the thread', udA.content);
+
+  // A thread withdraws its own card with a reason.
+  await api(`/api/cprojects/${r.id}/threads/${T.id}/message`, { method: 'POST', body: { text: call('request_decision', { question: 'Push E1 and open a PR?', options: opts, recommended: 0 }) } });
+  const decB = await until(async () => (await detail(r.id)).decisions.find((c) => c.question === 'Push E1 and open a PR?' && !c.answer), 10_000, 'card B');
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === T.id)?.status === 'waiting', 10_000, 'turn over B');
+  await api(`/api/cprojects/${r.id}/threads/${T.id}/message`, { method: 'POST', body: { text: call('withdraw_decision', { decision_id: decB.id, reason: 'The PR is already open' }) } });
+  d = await until(async () => {
+    const x = await detail(r.id);
+    return x.decisions.find((c) => c.id === decB.id)?.answer && x;
+  }, 10_000, 'card B withdrawn');
+  const ansB = d.decisions.find((c) => c.id === decB.id).answer;
+  check(ansB.withdrawn && ansB.reason === 'The PR is already open' && ansB.by?.kind === 'thread', 'a thread withdraws its own card, with the reason on the card', ansB);
+
+  // The user dismisses a card the thread waits on: it stops counting, and the thread is woken and told.
+  await api(`/api/cprojects/${r.id}/threads/${T.id}/message`, { method: 'POST', body: { text: call('request_decision', { question: 'Where does the harness live?', options: opts, recommended: 0 }) } });
+  const decC = await until(async () => (await detail(r.id)).decisions.find((c) => c.question === 'Where does the harness live?' && !c.answer), 10_000, 'card C');
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === T.id)?.status === 'waiting', 10_000, 'waits on C');
+  await api(`/api/cprojects/${r.id}/decisions/${decC.id}`, { method: 'POST', body: { withdraw: true, reason: 'Settled in chat' } });
+  d = await detail(r.id);
+  const ansC = d.decisions.find((c) => c.id === decC.id).answer;
+  check(ansC?.withdrawn && ansC.by?.kind === 'user' && ansC.reason === 'Settled in chat', 'Dismiss in the UI withdraws the card from the user', ansC);
+  const tC = d.threads.find((t) => t.id === T.id);
+  check(!tC.needsYou, 'a dismissed card no longer makes the thread need you', { status: tC.status, needsYou: tC.needsYou });
+  const after = (await api('/api/cprojects')).projects.find((x) => x.id === r.id).attention;
+  check(after < before || after === 0, 'the project attention number drops', { before, after });
+  const told = await until(() => fakeLog().find((l) => l.prompt?.includes('The user dismissed your decision card "Where does the harness live?"')), 10_000, 'thread told of the dismissal');
+  check(told.prompt.includes('Settled in chat') && told.prompt.includes('not an answer'), 'the asking thread is woken and told why', told.prompt.slice(0, 800));
+  // The user can still answer a dismissed card; Claude can't.
+  const late = await api(`/api/cprojects/${r.id}/decisions/${decC.id}`, { method: 'POST', body: { choice: 1 } });
+  check(late.event?.type === 'decision.answered', 'the user can still answer a withdrawn card', late);
+  const again = await api(`/api/cprojects/${r.id}/decisions/${decC.id}`, { method: 'POST', body: { withdraw: true }, allowError: true });
+  check(/already answered/.test(again.error || ''), 'an answered card cannot be withdrawn', again);
+
+  // The coordinator withdraws a card the thread has worked past: no wake, a note at its next wake.
+  await api(`/api/cprojects/${r.id}/threads/${T.id}/message`, { method: 'POST', body: { text: call('request_decision', { question: 'Which name for D2?', options: opts, recommended: 0 }) } });
+  const decD = await until(async () => (await detail(r.id)).decisions.find((c) => c.question === 'Which name for D2?' && !c.answer), 10_000, 'card D');
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === T.id)?.status === 'waiting', 10_000, 'waits on D');
+  await api(`/api/cprojects/${r.id}/threads/${T.id}/message`, { method: 'POST', body: { text: 'keep going on other work' } });
+  await until(async () => (await detail(r.id)).decisions.find((c) => c.id === decD.id)?.turnsSince >= 1, 10_000, 'turn since card D');
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === T.id)?.status === 'waiting', 10_000, 'turn over D');
+  const board = await until(async () => {
+    await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: call('board', {}) } });
+    return fakeLog().find((l) => l.call === 'project__board' && (l.result || '').includes(decD.id));
+  }, 12_000, 'board lists the card');
+  check(board.result.includes('open card') && board.result.includes('Which name for D2?'), "the coordinator's board lists the thread's open cards with ids", board.result.slice(0, 600));
+  // A thread may not withdraw another session's card.
+  await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: `${call('request_decision', { question: 'Coordinator card?', options: opts, recommended: 0, distinct: true })}\n${call('post_message', { text: 'asked' })}` } });
+  const decE = await until(async () => (await detail(r.id)).decisions.find((c) => c.question === 'Coordinator card?' && !c.answer), 10_000, 'card E');
+  await api(`/api/cprojects/${r.id}/threads/${T.id}/message`, { method: 'POST', body: { text: call('withdraw_decision', { decision_id: decE.id, reason: 'not mine' }) } });
+  const notMine = await until(() => fakeLog().find((l) => l.call === 'project__withdraw_decision' && l.input?.decision_id === decE.id), 10_000, 'thread withdraws coordinator card');
+  check(/isn't yours/.test(notMine.result || ''), "a thread cannot withdraw another session's card", notMine.result);
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === T.id)?.status === 'waiting', 10_000, 'turn over E');
+  await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: `${call('withdraw_decision', { decision_id: decD.id, reason: 'e2-messaging-design memory records it' })}\n${call('post_message', { text: 'cleaned up' })}` } });
+  d = await until(async () => {
+    const x = await detail(r.id);
+    return x.decisions.find((c) => c.id === decD.id)?.answer && x;
+  }, 10_000, 'card D withdrawn');
+  const evD = d.feed.find((e) => e.type === 'decision.withdrawn' && e.body.id === decD.id);
+  check(evD && !evD.body.wake && evD.from?.kind === 'coordinator', 'the coordinator withdraws a card the thread worked past without waking it', evD);
+  check(d.notes.some((n) => n.kind === 'decision' && n.text.includes('The coordinator withdrew your decision card "Which name for D2?"')), 'a note tells the thread at its next wake', d.notes.map((n) => n.text));
+  await sleep(800);
+  check(!fakeLog().some((l) => l.prompt?.includes('The coordinator withdrew your decision card')), 'no wake for that withdrawal');
+
+  // Stale cards: open past the limit with turns since, once per card; a fresh or worked-on-never card is left alone.
+  const { staleDecisions } = await import('../server/cprojects.js');
+  const st = { coordinator: 'c1', threads: { t1: { id: 't1' }, t2: { id: 't2', resolved: true } }, signals: { 'stale:d4': 1 }, decisions: {
+    d1: { id: 'd1', thread: 't1', question: 'Old?', ts: 0, turnsSince: 2, answer: null },
+    d2: { id: 'd2', thread: 't1', question: 'New?', ts: 90 * 3_600_000, turnsSince: 2, answer: null },
+    d3: { id: 'd3', thread: 't1', question: 'No turns?', ts: 0, answer: null },
+    d4: { id: 'd4', thread: 't1', question: 'Signalled?', ts: 0, turnsSince: 1, answer: null },
+    d5: { id: 'd5', thread: null, question: 'Coordinator?', ts: 0, turnsSince: 1, answer: null },
+    d6: { id: 'd6', thread: 't1', question: 'Answered?', ts: 0, turnsSince: 1, answer: { choice: 0 } },
+  } };
+  const due = staleDecisions(st, 100 * 3_600_000, 24 * 3_600_000);
+  check(JSON.stringify(due.map((x) => [x.body.decision, x.body.asker])) === JSON.stringify([['d1', 't1'], ['d5', 'c1']]), 'stale signals go to the asker of cards open a day with turns since, once each', due.map((x) => x.body));
 }
 
 const fakeLog = () =>
