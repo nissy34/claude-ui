@@ -562,32 +562,36 @@ async function feedAnswers() {
   console.log('Thread answers reach the feed');
   const { default: WebSocket } = await import('ws');
   const script = ['@@say reading the background result', '@@sleep 2500', call('board', {}), '@@say BG-ANSWER the families are split'].join(' ;; ');
-  const brief = [`@@bgtask 1500 ${script}`, call('post_message', { text: 'first done' })].join('\n');
+  const brief = [`@@bgtask 1500 ${script}`, call('post_message', { text: 'first done' }), '@@say PREV-TURN agent started'].join('\n');
   const { project: r } = await api('/api/cprojects', { method: 'POST', body: { name: 'Feed answers', folders: [repo] } });
   const T = (await api(`/api/cprojects/${r.id}/threads`, { method: 'POST', body: { title: 'Answer in the feed', brief } })).thread;
   const tfeed = async () => (await api(`/api/cprojects/${r.id}/threads/${T.id}/feed`)).feed;
   await until(async () => (await detail(r.id)).threads.find((t) => t.id === T.id)?.lastPost?.text === 'first done', 10_000, 'first turn');
   // The CLI starts a turn by itself when the background task ends: the project logs its start.
-  await until(() => fs.readFileSync(path.join(tmp, 'data', 'cprojects', r.id, 'events.jsonl'), 'utf8').includes('"self":true'), 10_000, 'self-started turn logged');
-  check(true, 'a turn the CLI starts by itself is logged as turn.started');
+  const events = () => fs.readFileSync(path.join(tmp, 'data', 'cprojects', r.id, 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const self = await until(() => events().find((e) => e.type === 'turn.started' && e.body.session === T.id && e.body.self), 10_000, 'self-started turn logged');
+  check(!!self, 'a turn the CLI starts by itself is logged as turn.started');
   await api(`/api/cprojects/${r.id}/threads/${T.id}/message`, { method: 'POST', body: { text: 'FEED-Q1 separate the families' } });
   await until(() => fakeLog().some((l) => l.hookContext?.includes('FEED-Q1')), 10_000, 'mid-turn hand-over');
   const bg = await until(async () => (await tfeed()).find((e) => e.type === 'thread.post' && e.body.auto && e.body.text.includes('BG-ANSWER')), 10_000, 'self-turn answer in the feed');
+  check(bg.body.text.startsWith('reading the background result'), "that reply is the self-started turn's own text, not the turn before's", bg.body.text);
   check(bg.body.inThread && !(bg.to || []).length, 'its final reply to a message handed over mid-turn shows in the feed, without waking the coordinator', bg);
 
   // Typed in the thread's own chat: the question shows in the feed, so the answer does too.
   await new Promise((resolve, reject) => {
     const ws = new WebSocket(`${base.replace('http', 'ws')}/ws?id=${T.id}`, { headers: { cookie } });
-    ws.once('message', () => (ws.send(JSON.stringify({ t: 'send', text: 'FEED-Q2 what is behaviours then\n@@say TYPED-ANSWER behaviours are the second family' })), setTimeout(() => (ws.close(), resolve()), 300)));
-    ws.once('error', reject);
+    const timer = setTimeout(() => (ws.terminate(), reject(new Error('thread chat socket sent nothing'))), 10_000);
+    ws.once('message', () => (clearTimeout(timer), ws.send(JSON.stringify({ t: 'send', text: 'FEED-Q2 what is behaviours then\n@@say TYPED-ANSWER behaviours are the second family' })), setTimeout(() => (ws.close(), resolve()), 300)));
+    ws.once('error', (e) => (clearTimeout(timer), reject(e)));
   });
   const typed = await until(async () => (await tfeed()).find((e) => e.type === 'thread.post' && e.body.auto && e.body.text.includes('TYPED-ANSWER')), 10_000, 'typed answer in the feed');
   const q = (await tfeed()).find((e) => e.type === 'user.message' && e.body.where === 'thread' && e.body.text.includes('FEED-Q2'));
   check(q && typed.ts > q.ts, 'a message typed in the thread chat gets its answer in the feed under it', { q: !!q });
   check(typed.body.inThread && !(typed.to || []).length, 'that answer does not wake the coordinator', typed);
   await sleep(800);
-  // (The thread's own prompts carry the scripts with @@say; a wake that relays a post carries only its text.)
-  check(!fakeLog().some((l) => l.prompt?.includes('<project-wake') && !l.prompt.includes('@@say') && (l.prompt.includes('TYPED-ANSWER') || l.prompt.includes('BG-ANSWER'))), 'the coordinator is not handed either answer');
+  const coord = (await detail(r.id)).coordinator?.id;
+  const handed = events().filter((e) => e.type === 'wake.sent' && e.body.session === coord).flatMap((e) => e.body.events);
+  check(coord && !handed.some((id) => id === bg.id || id === typed.id), 'the coordinator is not handed either answer', { coord });
 }
 
 // A card the user answers in words in the project chat: the coordinator closes it (answer_decision), and a

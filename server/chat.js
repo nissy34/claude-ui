@@ -1544,9 +1544,17 @@ export class ChatSession {
 
   lastReply() {
     let out = [];
+    let ended = false; // passed this turn's own result
     for (let i = this.events.length - 1; i >= 0; i--) {
       const e = this.events[i];
       if (e.k === 'user' && !e.steered) break;
+      // A turn Claude Code started by itself (a background task finished) has no user message: stop at
+      // the previous turn's end instead of running into its text.
+      if (e.k === 'result') {
+        if (ended || out.length) break;
+        ended = true;
+        continue;
+      }
       if (e.k === 'block' && e.block.type === 'text' && !e.parent) out.unshift(e.block.text);
     }
     return out.join('\n\n');

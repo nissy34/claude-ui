@@ -2125,7 +2125,8 @@ export class Project {
       const sid = s.id;
       if ((sid !== this.state.coordinator && !this.state.threads[sid]) || this.state.working[sid] || this.state.inflight[sid]) return;
       this.append({ type: 'turn.started', body: { session: sid, self: true } });
-      if (!this.turnInfo.has(sid)) this.turnInfo.set(sid, { posted: false, types: [], self: true });
+      // Fresh: a record left between turns (a background agent's tool call) belongs to no turn.
+      this.turnInfo.set(sid, { posted: false, types: [], self: true });
       return;
     }
     if (kind === 'tasks') {
@@ -3338,14 +3339,25 @@ export class ProjectEngine {
     // A turn claude-ui did not hand a task (the CLI started it to read a background result, or it only
     // used a tool so far): these messages are now what it answers, so its final reply goes to the feed
     // like a reply to a wake. When they are the user's own words to this thread, it answers them there.
+    const fromUser = p.inThreadWake(sid, evs);
     if (!info.engine) {
       info.engine = true;
       info.wake ||= wake;
-      if (p.inThreadWake(sid, evs)) info.inThread = true;
+      info.types = [...new Set([...(info.types || []), ...evs.map((e) => e.type)])];
+      if (fromUser) info.inThread = true;
+    } else if (evs.some((e) => e.type === 'user.message' && e.trust === 'principal')) {
+      // A task turn (a PR or reminder wake) that the user wrote to: its answer is news for them. Other
+      // mid-turn events (a coordinator FYI) don't turn a "CI is green" turn into a result post.
+      info.types = [...new Set([...(info.types || []), 'user.message'])];
     }
-    info.types = [...new Set([...(info.types || []), ...evs.map((e) => e.type)])];
+    // Words that are not the user's own to this thread (the coordinator forwarding something): the answer is
+    // for the coordinator too, so it no longer stays only in the thread.
+    if (info.inThread && !fromUser) {
+      info.inThread = false;
+      info.userSaw = true;
+    }
     // The user typed to this thread while it worked on something else: they will read its answer here.
-    if (!info.inThread && p.inThreadWake(sid, evs)) info.userSaw = true;
+    if (!info.inThread && fromUser) info.userSaw = true;
     return `New messages arrived while you were working. Take them into account in this turn (finish or adjust what you are doing; don't resolve before handling them):\n${envelope}`;
   }
 
