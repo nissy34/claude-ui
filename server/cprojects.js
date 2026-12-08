@@ -484,7 +484,7 @@ export function reduce(st, ev) {
     }
     case 'note.shared': {
       const b = ev.body;
-      (st.notes ||= {})[b.id] = { id: b.id, kind: b.kind, text: b.text, files: b.files || [], by: ev.from?.kind === 'thread' ? ev.from.id : null, ts: ev.ts, durable: !!b.durable, forCoordinator: !!b.forCoordinator, scope: b.scope || null, replaces: b.replaces || null, memory: b.memory || null };
+      (st.notes ||= {})[b.id] = { id: b.id, kind: b.kind, text: b.text, files: b.files || [], by: ev.from?.kind === 'thread' ? ev.from.id : null, ts: ev.ts, durable: !!b.durable, forCoordinator: !!b.forCoordinator, scope: b.scope || null, replaces: b.replaces || null, memory: b.memory || null, ...(b.said ? { said: b.said } : {}) };
       if (b.replaces && st.notes[b.replaces]) st.notes[b.replaces].replacedBy = b.id;
       st.inbox ||= {};
       for (const sid of b.pushTo || []) {
@@ -1548,7 +1548,7 @@ export class Project {
 
   /** The user's message typed to thread sid from the project page that runs one of its slash commands ("/ship"). */
   isThreadCommand(sid, e, s) {
-    return !!(e && e.type === 'user.message' && e.thread === sid && e.trust === 'principal' && e.body?.where === 'steer' && this.state.threads[sid] && s?.slashCommand?.(e.body.text));
+    return !!(e && e.type === 'user.message' && e.thread === sid && e.trust === 'principal' && e.body?.where === 'steer' && this.state.threads[sid] && s?.slashCommand?.(this.userText(e)));
   }
 
   /**
@@ -1574,7 +1574,8 @@ export class Project {
     // Commands the coordinator handed over run one per turn too: the second one waits for the next wake.
     const hc = items.map((q) => this.byId.get(q.e)).findIndex((e, i, all) => i > 0 && e.body?.command && all.slice(0, i).some((x) => x.body?.command));
     if (hc > 0) items = items.slice(0, hc);
-    const evs = items.map((q) => this.byId.get(q.e));
+    const all = items.map((q) => this.byId.get(q.e));
+    const evs = this.dropSpentCorrections(all);
     const wake = newId('wk');
     this.lastInput.set(sid, wake);
     this.wakeEvents.set(sid, evs.map((e) => e.id));
@@ -1591,8 +1592,8 @@ export class Project {
     // The coordinator has no file tools: the text of small files the user attached goes in with the wake.
     if (isCoord) envelope += this.attachedTexts(evs);
     const display = this.displayText(evs);
-    this.append({ type: 'wake.sent', body: { session: sid, wake, events: evs.map((e) => e.id) } });
-    const info = { wake, types: evs.map((e) => e.type), threads: [...new Set(evs.map((e) => e.thread).filter(Boolean))], user: evs.some((e) => (e.trust === 'principal' && (e.type === 'user.message' || e.type === 'decision.answered')) || (e.type === 'session.message' && e.from?.kind === 'thread' && e.cites?.length > 0)), posted: false, engine: true, userEvents: evs.filter((e) => e.type === 'user.message').map((e) => e.id), ...(this.inThreadWake(sid, evs) ? { inThread: true } : {}) };
+    this.append({ type: 'wake.sent', body: { session: sid, wake, events: all.map((e) => e.id) } });
+    const info = { wake, types: evs.map((e) => e.type), threads: [...new Set(evs.map((e) => e.thread).filter(Boolean))], user: evs.some((e) => (e.trust === 'principal' && (e.type === 'user.message' || e.type === 'decision.answered' || (e.type === 'message.edited' && e.from?.kind === 'user'))) || (e.type === 'session.message' && e.from?.kind === 'thread' && e.cites?.length > 0)), posted: false, engine: true, userEvents: evs.filter((e) => e.type === 'user.message' || (e.type === 'message.edited' && e.from?.kind === 'user')).map((e) => e.id), ...(this.inThreadWake(sid, evs) ? { inThread: true } : {}) };
     this.turnInfo.set(sid, info);
     const ok = s.send({ text: display, envelope, wake, from: this.wakeFrom(evs), images: this.pastedImages(evs) });
     if (!ok) {
@@ -1756,6 +1757,12 @@ export class Project {
   /** A user message's text as the user last left it (they can edit it). */
   userText(e) {
     return this.state.edits?.[e.id]?.text ?? e.body?.text ?? '';
+  }
+
+  /** A user's correction is moot when the message it corrects goes out in the same wake (a requeued wake): that already carries the new text. */
+  dropSpentCorrections(evs) {
+    const ids = new Set(evs.map((e) => e.id));
+    return evs.filter((e) => !(e.type === 'message.edited' && e.from?.kind === 'user' && ids.has(e.body.target)));
   }
 
   /** The session whose queue still holds this event (not handed to it yet), or null. */
@@ -2684,9 +2691,18 @@ export class ProjectEngine {
     const [, tail] = splitAttachmentTail(before);
     const body = String(text ?? '').trim();
     if (!body && !tail) throw new Error('Message is empty');
-    const next = clipText(tail ? (body ? `${body}\n\n${tail}` : tail) : body, 20_000);
+    const kept = clipText(body, 20_000 - tail.length - 2);
+    const next = tail ? (kept ? `${kept}\n\n${tail}` : tail) : kept;
     if (next === before) return null;
     const pending = !!p.queuedFor(ev.id);
+    // Read by a thread since resolved: the correction reopens it, like a new message would.
+    if (!pending && ev.thread && p.state.threads[ev.thread]?.resolved) p.append({ type: 'thread.reopened', thread: ev.thread, body: {} });
+    // What the user told a thread was saved as a decision note for the coordinator: it now says the new thing.
+    const note = ['thread', 'steer'].includes(ev.body?.where) && Object.values(p.state.notes || {}).find((n) => n.said === ev.id && !n.replacedBy);
+    if (note) {
+      const c = p.state.coordinator;
+      p.append({ type: 'note.shared', from: { kind: 'user' }, trust: 'principal', thread: ev.thread, body: { id: newId('note'), kind: 'decision', scope: 'thread', text: clipText(kept, 600), files: [], durable: false, pushTo: c ? [c] : [], said: ev.id, replaces: note.id } });
+    }
     return p.append({ type: 'message.edited', from: { kind: 'user' }, trust: 'principal', ...(ev.thread ? { thread: ev.thread } : {}), body: { target: ev.id, text: next, before: clipText(before, 8000), ...(pending ? { pending: true } : {}) } });
   }
 
@@ -3363,12 +3379,13 @@ export class ProjectEngine {
     // A slash command waits for the turn to end: it only runs as a message of its own.
     const items = (p.state.queue[sid] || []).filter((q) => !q.batch && ['session.message', 'user.message', 'decision.answered', 'message.edited'].includes(p.byId.get(q.e)?.type) && !p.isThreadCommand(sid, p.byId.get(q.e), s) && !p.byId.get(q.e)?.body?.command);
     if (!items.length) return '';
-    const evs = items.map((q) => p.byId.get(q.e));
+    const all = items.map((q) => p.byId.get(q.e));
+    const evs = p.dropSpentCorrections(all);
     if (p.state.threads[sid]?.resolved) p.append({ type: 'thread.reopened', thread: sid, body: {} }); // as a wake after the turn would
     const wake = newId('wk');
     p.lastInput.set(sid, wake);
     const envelope = p.renderWake(sid, wake, evs, s);
-    p.append({ type: 'wake.sent', body: { session: sid, wake, events: evs.map((e) => e.id), midTurn: true } });
+    p.append({ type: 'wake.sent', body: { session: sid, wake, events: all.map((e) => e.id), midTurn: true } });
     p.append({ type: 'wake.delivered', body: { session: sid, wake } });
     const info = p.turnInfo.get(sid);
     if (info && evs.some((e) => e.trust === 'principal')) info.user = true;

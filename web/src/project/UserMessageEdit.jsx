@@ -30,11 +30,15 @@ export function EditableUserMessage({ projectId, e, className, who = 'Claude', o
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
   const mine = e.from?.kind === 'user';
+  const hasFiles = editableText(b.text) !== (b.text || '').trim();
+  const canSave = !saving && (draft.trim() || hasFiles) && draft.trim() !== editableText(b.text);
   const save = async () => {
     setSaving(true);
     try {
-      await api(`/api/cprojects/${projectId}/messages/${e.id}`, { method: 'PATCH', body: { text: draft } });
+      const r = await api(`/api/cprojects/${projectId}/messages/${e.id}`, { method: 'PATCH', body: { text: draft } });
       setEditing(false);
+      // It was read between opening the editor and saving: say that it went as a correction.
+      if (r?.correction && b.queued) onError?.(new Error(`${who[0].toUpperCase()}${who.slice(1)} had read it by the time you saved, so your edit went to it as a correction.`));
       onSaved?.();
     } catch (err) {
       onError?.(err);
@@ -53,14 +57,14 @@ export function EditableUserMessage({ projectId, e, className, who = 'Claude', o
           onChange={(ev) => setDraft(ev.target.value)}
           onKeyDown={(ev) => {
             if (ev.key === 'Escape') setEditing(false);
-            if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey) && draft.trim()) save();
+            if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey) && canSave) save();
           }}
         />
         <div className="pj-edit-actions">
           <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
             Cancel
           </Button>
-          <Button variant="dark" size="sm" disabled={saving || !draft.trim() || draft.trim() === editableText(b.text)} onClick={save}>
+          <Button variant="dark" size="sm" disabled={!canSave} onClick={save}>
             {saving ? 'Saving…' : 'Save'}
           </Button>
         </div>

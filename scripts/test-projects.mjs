@@ -524,8 +524,6 @@ async function gaps() {
   ws.close();
 }
 
-// A thread whose turn ended but whose background subagent still runs: "Working (background)", not idle
-// or "Ready for review", with the task count on its summary; back to normal once the task ends.
 // Editing your own message: still queued, the new text is what gets delivered; already read, the
 // session gets the edit as a correction. Attachment lists stay; only your own messages can be edited.
 async function userEdits() {
@@ -552,7 +550,14 @@ async function userEdits() {
   check(corr.prompt.includes('It used to read:') && corr.prompt.includes('EDIT-NEW-ONE') && corr.prompt.includes('answer them in your reply'), 'the thread gets old and new text as a correction, answered in the thread', corr.prompt.slice(0, 1600));
   feed = (await api(`/api/cprojects/${r.id}/threads/${T.id}/feed`)).feed;
   check(feed.find((e) => e.id === m1.id)?.body.correction, 'the feed marks it as sent as a correction');
-  const same = await api(`/api/cprojects/${r.id}/messages/${m1.id}`, { method: 'PATCH', body: { text: 'EDIT-NEW-TWO actually use tabs' } });
+  const notes = (await detail(r.id)).notes.filter((x) => x.kind === 'decision' && /EDIT-/.test(x.text));
+  check(notes.some((x) => x.text.startsWith('EDIT-NEW-TWO')) && !notes.some((x) => x.text.startsWith('EDIT-OLD-ONE')), "the coordinator's decision note follows the edit", notes.map((x) => x.text));
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === T.id)?.status !== 'working', 10_000, 'thread idle');
+  await api(`/api/cprojects/${r.id}/threads/${T.id}/resolve`, { method: 'POST' });
+  await api(`/api/cprojects/${r.id}/messages/${m1.id}`, { method: 'PATCH', body: { text: 'EDIT-NEW-THREE tabs, final answer' } });
+  await until(() => fakeLog().find((l) => l.prompt?.includes('message.edited') && l.prompt.includes('EDIT-NEW-THREE')), 10_000, 'correction to a resolved thread');
+  check((await detail(r.id)).threads.find((t) => t.id === T.id)?.status !== 'resolved', 'a correction reopens a resolved thread');
+  const same = await api(`/api/cprojects/${r.id}/messages/${m1.id}`, { method: 'PATCH', body: { text: 'EDIT-NEW-THREE tabs, final answer' } });
   check(same.event === null, 'saving the same text again changes nothing', same);
   const started = (await detail(r.id)).feed.find((e) => e.type === 'thread.started');
   const bad = await api(`/api/cprojects/${r.id}/messages/${started.id}`, { method: 'PATCH', body: { text: 'x' }, allowError: true });
@@ -570,6 +575,8 @@ async function userEdits() {
   check(cf.body.text === 'CHAT-NEW what changed' && cf.body.edited, 'the project chat shows the edited message', cf.body);
 }
 
+// A thread whose turn ended but whose background subagent still runs: "Working (background)", not idle
+// or "Ready for review", with the task count on its summary; back to normal once the task ends.
 async function backgroundWork() {
   console.log('Background tasks keep a thread Working');
   const brief = ['@@bgtask 6000 background job done', call('post_message', { kind: 'progress', text: 'handed off to a subagent' })].join('\n');
