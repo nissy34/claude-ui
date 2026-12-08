@@ -35,14 +35,15 @@ export function cachedModels() {
 /**
  * Start the CLI just long enough to answer the initialize control request (no prompt, no turn), in
  * `cwd`, and return its answer ({commands, models, ...}) or null. MCP servers are left out
- * (--strict-mcp-config): they're slow to start, and can open sign-ins.
+ * (--strict-mcp-config): they're slow to start, and can open sign-ins. Hooks are off too: nobody
+ * started a chat, so a folder's hooks shouldn't run.
  */
-export function probeCli(cwd = config.projectsRoot, timeoutMs = 20_000) {
+export function probeCli(cwd = config.projectsRoot, { addDirs = [], timeoutMs = 20_000 } = {}) {
   return new Promise((resolve) => {
     // In gateway mode (CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY) the CLI adds the gateway's
     // Claude models to this list, marked "From gateway".
     const env = claudeEnv();
-    const cmd = resolveCommand(config.claudeBin, withGatewayArgs([...config.claudeArgs, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--strict-mcp-config']));
+    const cmd = resolveCommand(config.claudeBin, withGatewayArgs([...config.claudeArgs, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--strict-mcp-config', '--settings', JSON.stringify({ disableAllHooks: true }), ...addDirs.flatMap((d) => ['--add-dir', d])]));
     let p;
     try {
       p = spawn(cmd.file, cmd.args, { env, cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });

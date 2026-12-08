@@ -240,7 +240,8 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
   }, [cmdQuery]);
   const slash = useSlashMenu({ commands, text, setText, taRef: ta });
   const openCommands = () => {
-    const next = text.startsWith('/') ? text : '/' + text;
+    // "/ " before a draft, so picking a command keeps every word of it.
+    const next = text.startsWith('/') ? text : text ? '/ ' + text : '/';
     setText(next);
     ta.current?.focus();
     requestAnimationFrame(() => {

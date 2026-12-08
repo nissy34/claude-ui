@@ -1681,13 +1681,21 @@ app.get(
   '/api/commands',
   wrap(async (req, res) => {
     let dir;
+    let addDirs = [];
     if (req.query.envId) {
+      // Like POST /api/sessions: an environment's folders aren't held to the projects root, and its
+      // other folders are --add-dir (their skills count too). A folder that isn't there yet: no list.
       const env = getEnvironment(String(req.query.envId));
       if (!env) throw new Error('That environment no longer exists');
-      const first = env.folders[0]?.path;
-      dir = first && fs.existsSync(first) ? fs.realpathSync(first) : fs.realpathSync(config.scratchDir);
+      const real = (p) => (p && fs.existsSync(p) ? fs.realpathSync(p) : null);
+      if (!env.folders.length) dir = fs.realpathSync(config.scratchDir);
+      else {
+        dir = real(env.folders[0].path);
+        if (!dir) return res.json({ cwd: null, commands: [] });
+        addDirs = env.folders.slice(1).map((f) => real(f.path)).filter(Boolean);
+      }
     } else dir = req.query.cwd ? resolveDir(String(req.query.cwd)) : fs.realpathSync(config.scratchDir);
-    res.json({ cwd: dir, commands: await folderCommands(dir) });
+    res.json({ cwd: dir, commands: await folderCommands(dir, addDirs) });
   })
 );
 app.get('/api/claude/mcp-servers', wrap(async (req, res) => res.json(await admin.mcpServers(optCwd(req.query.cwd)))));

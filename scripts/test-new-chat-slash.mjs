@@ -80,7 +80,7 @@ async function main() {
   await until(() => fetch(base + '/api/me').then(() => true), 15_000, 'server');
   const login = await fetch(base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'pw' }) });
   const cookie = (login.headers.get('set-cookie') || '').split(';')[0];
-  const api = (p) => fetch(base + p, { headers: { cookie } }).then((r) => r.json());
+  const api = (p, body) => fetch(base + p, { method: body ? 'POST' : 'GET', headers: { cookie, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).then((r) => r.json());
 
   console.log('GET /api/commands');
   const inRepo = await api(`/api/commands?cwd=${encodeURIComponent(repo)}`);
@@ -94,6 +94,10 @@ async function main() {
   const probes = logLines().filter((l) => l.argv?.includes('--strict-mcp-config')).length;
   await api(`/api/commands?cwd=${encodeURIComponent(repo)}`);
   check(logLines().filter((l) => l.argv?.includes('--strict-mcp-config')).length === probes, 'asking again within a minute uses the cached list');
+  check(probe.argv.includes('--settings') && JSON.parse(probe.argv[probe.argv.indexOf('--settings') + 1]).disableAllHooks === true, "the probe runs none of the folder's hooks", JSON.stringify(probe.argv));
+  const envr = await api('/api/environments', { name: 'two', folders: [{ path: path.join(tmp, 'projects', 'other') }, { path: repo }] });
+  const inEnv = await api(`/api/commands?envId=${envr.environment?.id || envr.id}`);
+  check(names(inEnv).includes('deploy-app'), "an environment lists its other folders' skills too", JSON.stringify(inEnv).slice(0, 300) + JSON.stringify(envr).slice(0, 200));
   const bad = await api(`/api/commands?cwd=${encodeURIComponent('/etc')}`);
   check(!!bad.error, 'a folder outside the projects root is refused', JSON.stringify(bad));
 
@@ -123,6 +127,12 @@ async function main() {
     const items = () => menu.locator('.cm-label').allTextContents();
 
     if (vp.hasTouch) {
+      await box.fill('fix the bug');
+      await page.getByRole('button', { name: 'Commands and skills' }).tap();
+      await menu.waitFor({ timeout: 3_000 }).catch(() => {});
+      await menu.locator('button', { hasText: 'ship' }).first().tap();
+      check((await box.inputValue()) === '/ship fix the bug', 'the / button keeps a draft that was already typed', await box.inputValue());
+      await box.fill('');
       await page.getByRole('button', { name: 'Commands and skills' }).tap();
     } else {
       await box.click();
