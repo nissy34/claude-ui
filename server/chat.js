@@ -41,11 +41,55 @@ const commandCache = new Map(); // cwd -> commands with descriptions
 export function cachedCommands(cwd) {
   return (cwd && commandCache.get(cwd)) || [];
 }
+const commandInfo = (list) => list.map((c) => ({ name: c.name, description: (c.description || '').slice(0, 300), argumentHint: c.argumentHint || '', builtin: !!c.builtin, aliases: c.aliases || [] }));
+const commandProbes = new Map(); // folder (+ extra folders) -> { at, pending, promise } for folderCommands
+let probesRunning = 0;
+const probeQueue = [];
+// At most two probe CLIs at once (clicking through folders on the New chat page asks for each).
+async function probeLimited(cwd, addDirs) {
+  if (probesRunning >= 2) await new Promise((r) => probeQueue.push(r));
+  probesRunning++;
+  try {
+    return await probeCli(cwd, { addDirs });
+  } finally {
+    probesRunning--;
+    probeQueue.shift()?.();
+  }
+}
+/**
+ * The / menu for a chat that hasn't started yet (the New chat page): the commands and skills a CLI
+ * started in `cwd` (with an environment's other folders as `addDirs`) lists, the way Claude Code
+ * shows them before the first message. Asks a short-lived CLI (initialize only, no turn, no hooks,
+ * no MCP servers) at most once a minute per folder. A new chat there starts with this list until
+ * its own CLI answers; it never replaces a list a running chat reported.
+ */
+export async function folderCommands(cwd, addDirs = []) {
+  const key = [cwd, ...addDirs].join('\0');
+  const prev = commandProbes.get(key);
+  if (prev && (Date.now() - prev.at < 60_000 || prev.pending)) return prev.promise;
+  const gen = modelsGeneration();
+  const entry = { at: Date.now(), pending: true };
+  entry.promise = probeLimited(cwd, addDirs).then((r) => {
+    entry.pending = false;
+    if (!Array.isArray(r?.commands)) {
+      entry.at = 0; // try again next time
+      return cachedCommands(cwd);
+    }
+    // MCP prompts only show up once a chat's MCP servers are running; keep the ones a chat saw.
+    const mcp = cachedCommands(cwd).filter((c) => c.name.startsWith('mcp__') && !r.commands.some((x) => x.name === c.name));
+    const list = [...commandInfo(r.commands), ...mcp];
+    if (!commandCache.has(cwd)) commandCache.set(cwd, list);
+    if (Array.isArray(r.models)) setModels(r.models, gen);
+    return list;
+  });
+  commandProbes.set(key, entry);
+  return entry.promise;
+}
 /** The command name a message starts with ("/ship fix it" -> "ship"), or null. */
 export function slashName(text) {
   return /^\/([^\s/]+)(?:\s|$)/.exec(String(text || '').trimStart())?.[1] || null;
 }
-import { setModels, cachedModels, modelsGeneration } from './models.js';
+import { setModels, cachedModels, modelsGeneration, probeCli } from './models.js';
 import { coauthorAttribution } from './git-identity.js';
 import { globalNotesPrompt } from './notes.js';
 import { firstExchange, generateTitle, queueTitle, transcriptTitle } from './chat-title.js';
@@ -500,7 +544,7 @@ export class ChatSession {
     this.control({ subtype: 'initialize' })
       .then((r) => {
         if (!Array.isArray(r?.commands)) return;
-        m.commandInfo = r.commands.map((c) => ({ name: c.name, description: (c.description || '').slice(0, 300), argumentHint: c.argumentHint || '', builtin: !!c.builtin, aliases: c.aliases || [] }));
+        m.commandInfo = commandInfo(r.commands);
         commandCache.set(m.cwd, m.commandInfo);
         if (Array.isArray(r.models)) setModels(r.models, gen);
         this.broadcastState();
