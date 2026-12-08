@@ -754,6 +754,7 @@ export class ChatSession {
     if ((msg.type === 'assistant' || msg.type === 'stream_event') && this.turns === 0 && !msg.parent_tool_use_id) {
       this.turns = 1;
       this.broadcastState();
+      if (m.cproject) this.store.onSignal?.(this, 'turn_started');
     }
     switch (msg.type) {
       case 'system':

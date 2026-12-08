@@ -2076,7 +2076,9 @@ export class Project {
     // (its brief, a message, the user, a card's answer). After a PR, reminder, dependency or note wake
     // it is usually "nothing to do" or "CI is green again", which is not news for the user.
     const TASK_WAKES = ['thread.started', 'session.message', 'user.message', 'decision.answered', 'turn.interrupted'];
-    if (info.engine && !info.posted && !info.silent && !info.resolved && (info.types || []).some((x) => TASK_WAKES.includes(x))) {
+    // The user typing in the thread's own chat (direct) gets the same: their message shows in the feed,
+    // so the answer does too (inThread: it stays out of the coordinator's chat).
+    if ((info.engine || info.direct) && !info.posted && !info.silent && !info.resolved && (info.types || []).some((x) => TASK_WAKES.includes(x))) {
       const text = s.lastReply().trim();
       if (text) this.append({ type: 'thread.post', from: { kind: 'thread', id: sid }, trust: 'relay', thread: sid, body: { kind: 'result', text: clipText(text, 8000), auto: true, ...seenBody(info) } });
     }
@@ -2117,6 +2119,15 @@ export class Project {
 
   onSignal(s, kind, info) {
     // A background task started or ended: its thread's status may have changed, and a follow-up may be due.
+    // Claude Code started a turn by itself (a background task finished): log its start and give it a turn
+    // record, so messages handed over mid-turn (takeMessages) mark what it answers.
+    if (kind === 'turn_started') {
+      const sid = s.id;
+      if ((sid !== this.state.coordinator && !this.state.threads[sid]) || this.state.working[sid] || this.state.inflight[sid]) return;
+      this.append({ type: 'turn.started', body: { session: sid, self: true } });
+      if (!this.turnInfo.has(sid)) this.turnInfo.set(sid, { posted: false, types: [], self: true });
+      return;
+    }
     if (kind === 'tasks') {
       this.checkFollowUps();
       return this.engine.changed(this);
@@ -3321,10 +3332,20 @@ export class ProjectEngine {
     const envelope = p.renderWake(sid, wake, evs, s);
     p.append({ type: 'wake.sent', body: { session: sid, wake, events: evs.map((e) => e.id), midTurn: true } });
     p.append({ type: 'wake.delivered', body: { session: sid, wake } });
-    const info = p.turnInfo.get(sid);
-    if (info && evs.some((e) => e.trust === 'principal')) info.user = true;
+    let info = p.turnInfo.get(sid);
+    if (!info) p.turnInfo.set(sid, (info = { posted: false, types: [] }));
+    if (evs.some((e) => e.trust === 'principal')) info.user = true;
+    // A turn claude-ui did not hand a task (the CLI started it to read a background result, or it only
+    // used a tool so far): these messages are now what it answers, so its final reply goes to the feed
+    // like a reply to a wake. When they are the user's own words to this thread, it answers them there.
+    if (!info.engine) {
+      info.engine = true;
+      info.wake ||= wake;
+      if (p.inThreadWake(sid, evs)) info.inThread = true;
+    }
+    info.types = [...new Set([...(info.types || []), ...evs.map((e) => e.type)])];
     // The user typed to this thread while it worked on something else: they will read its answer here.
-    if (info && !info.inThread && p.inThreadWake(sid, evs)) info.userSaw = true;
+    if (!info.inThread && p.inThreadWake(sid, evs)) info.userSaw = true;
     return `New messages arrived while you were working. Take them into account in this turn (finish or adjust what you are doing; don't resolve before handling them):\n${envelope}`;
   }
 

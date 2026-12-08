@@ -15,6 +15,7 @@
 //                                    and fail the turn (ignored on a gateway: ANTHROPIC_AUTH_TOKEN set)
 //   @@ask <tool> <json>              ask permission to use a tool (can_use_tool) and wait; then say the answer
 //   @@bgtask <ms> [text]             start a background agent that ends <ms> later and wakes a follow-up turn
+//                                    (text starting with @@ is that turn's script, lines split by ' ;; ')
 //   @@bash <command>                 a Bash call that succeeds (tool_use + tool_result "ok")
 //   @@approve <tool> <json>          like @@ask, without saying the answer afterwards
 //   @@elicit <server> <url> [words]  an MCP server asks the user to open a link (URL-mode elicitation); then say the answer (or words if accepted)
@@ -207,7 +208,8 @@ async function runTurn(text) {
       bgTimers.set(taskId, setTimeout(() => {
         bgTimers.delete(taskId);
         out({ type: 'system', subtype: 'task_updated', task_id: taskId, patch: { status: 'completed' }, session_id: sessionId });
-        queue.push(words ? `@@say ${words}` : '@@quiet');
+        // Words that start with @@ are a script for the follow-up turn, lines split by ' ;; '.
+        queue.push(words.startsWith('@@') ? words.split(' ;; ').join('\n') : words ? `@@say ${words}` : '@@quiet');
         drain();
       }, Number(ms)));
     } else if (cmd === 'sleep') {
