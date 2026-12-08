@@ -8,6 +8,7 @@ import { DecisionCard, Edited, Md, MemoryUpdate, PublishedCard, publishedDoc } f
 import { ProjectMemory } from './ProjectFiles.jsx';
 import { projectAction } from './useProject.js';
 import { AttachImageButton, ImageThumbs, PostAttachments, TextWithImages, usePastedImages } from './pastedImages.jsx';
+import { EditableUserMessage } from './UserMessageEdit.jsx';
 import { ProjectUsageRing } from './ProjectUsage.jsx';
 import PrBar, { repoLabels } from '../chat/PrBar.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
@@ -676,12 +677,12 @@ function ThreadPane({ project, threadId, backLabel = 'Threads', onBack, onSelect
               );
             case 'user.message':
               return (
-                <div key={e.id} className="pjp-msg user">
+                <EditableUserMessage key={e.id} projectId={project.id} e={e} className="pjp-msg user" who="the thread" onError={onError}>
                   <div className="pjp-bubble">
                     <TextWithImages projectId={project.id} project={project} text={b.text} onOpen={docs?.isOpen ? docs.open : undefined} />
                   </div>
                   <SeenLine seen={e.seen} />
-                </div>
+                </EditableUserMessage>
               );
             case 'session.message':
               return e.from?.id === threadId ? (
