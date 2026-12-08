@@ -143,6 +143,13 @@ async function postToolUse(toolName, input, response) {
 // FAKE_CLAUDE_COMMANDS=<json list of {name, description, builtin, local}>: the slash commands it lists
 // (local: the CLI answers it itself, without echoing the prompt).
 const fakeCommands = process.env.FAKE_CLAUDE_COMMANDS ? JSON.parse(process.env.FAKE_CLAUDE_COMMANDS) : [];
+// Like the real CLI, the folder's own skills (.claude/skills/<name>/SKILL.md) are listed too.
+try {
+  for (const name of fs.readdirSync(path.join(process.cwd(), '.claude', 'skills'))) {
+    const md = fs.readFileSync(path.join(process.cwd(), '.claude', 'skills', name, 'SKILL.md'), 'utf8');
+    fakeCommands.push({ name, description: /^description:\s*(.*)$/m.exec(md)?.[1] || '', builtin: false });
+  }
+} catch {}
 out({ type: 'system', subtype: 'init', session_id: sessionId, model: arg('--model') || 'fake-model', permissionMode: arg('--permission-mode') || 'default', tools: [], mcp_servers: Object.keys(servers).map((n) => ({ name: n, status: 'connected' })), slash_commands: fakeCommands.map((c) => c.name), claude_code_version: 'fake' });
 
 let msgN = 0;

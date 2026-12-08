@@ -41,11 +41,39 @@ const commandCache = new Map(); // cwd -> commands with descriptions
 export function cachedCommands(cwd) {
   return (cwd && commandCache.get(cwd)) || [];
 }
+const commandInfo = (list) => list.map((c) => ({ name: c.name, description: (c.description || '').slice(0, 300), argumentHint: c.argumentHint || '', builtin: !!c.builtin, aliases: c.aliases || [] }));
+const commandProbes = new Map(); // cwd -> { at, promise } for folderCommands
+/**
+ * The / menu for a chat that hasn't started yet (the New chat page): the commands and skills a CLI
+ * started in `cwd` lists, the way Claude Code shows them before the first message. Asks a short-lived
+ * CLI (initialize only, no turn) at most once a minute per folder; the list is cached for chats too.
+ */
+export async function folderCommands(cwd) {
+  const prev = commandProbes.get(cwd);
+  if (prev && (Date.now() - prev.at < 60_000 || prev.pending)) return prev.promise;
+  const gen = modelsGeneration();
+  const entry = { at: Date.now(), pending: true };
+  entry.promise = probeCli(cwd).then((r) => {
+    entry.pending = false;
+    if (!Array.isArray(r?.commands)) {
+      entry.at = 0; // try again next time
+      return cachedCommands(cwd);
+    }
+    // MCP prompts only show up once a chat's MCP servers are running; keep the ones a chat saw.
+    const mcp = cachedCommands(cwd).filter((c) => c.name.startsWith('mcp__') && !r.commands.some((x) => x.name === c.name));
+    const list = [...commandInfo(r.commands), ...mcp];
+    commandCache.set(cwd, list);
+    if (Array.isArray(r.models)) setModels(r.models, gen);
+    return list;
+  });
+  commandProbes.set(cwd, entry);
+  return entry.promise;
+}
 /** The command name a message starts with ("/ship fix it" -> "ship"), or null. */
 export function slashName(text) {
   return /^\/([^\s/]+)(?:\s|$)/.exec(String(text || '').trimStart())?.[1] || null;
 }
-import { setModels, cachedModels, modelsGeneration } from './models.js';
+import { setModels, cachedModels, modelsGeneration, probeCli } from './models.js';
 import { coauthorAttribution } from './git-identity.js';
 import { globalNotesPrompt } from './notes.js';
 import { firstExchange, generateTitle, queueTitle, transcriptTitle } from './chat-title.js';
@@ -500,7 +528,7 @@ export class ChatSession {
     this.control({ subtype: 'initialize' })
       .then((r) => {
         if (!Array.isArray(r?.commands)) return;
-        m.commandInfo = r.commands.map((c) => ({ name: c.name, description: (c.description || '').slice(0, 300), argumentHint: c.argumentHint || '', builtin: !!c.builtin, aliases: c.aliases || [] }));
+        m.commandInfo = commandInfo(r.commands);
         commandCache.set(m.cwd, m.commandInfo);
         if (Array.isArray(r.models)) setModels(r.models, gen);
         this.broadcastState();

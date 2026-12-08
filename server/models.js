@@ -32,15 +32,20 @@ export function cachedModels() {
   return cache;
 }
 
-function fetchFromCli() {
+/**
+ * Start the CLI just long enough to answer the initialize control request (no prompt, no turn), in
+ * `cwd`, and return its answer ({commands, models, ...}) or null. MCP servers are left out
+ * (--strict-mcp-config): they're slow to start, and can open sign-ins.
+ */
+export function probeCli(cwd = config.projectsRoot, timeoutMs = 20_000) {
   return new Promise((resolve) => {
     // In gateway mode (CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY) the CLI adds the gateway's
     // Claude models to this list, marked "From gateway".
     const env = claudeEnv();
-    const cmd = resolveCommand(config.claudeBin, withGatewayArgs([...config.claudeArgs, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose']));
+    const cmd = resolveCommand(config.claudeBin, withGatewayArgs([...config.claudeArgs, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--strict-mcp-config']));
     let p;
     try {
-      p = spawn(cmd.file, cmd.args, { env, cwd: config.projectsRoot, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+      p = spawn(cmd.file, cmd.args, { env, cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
     } catch {
       return resolve(null);
     }
@@ -52,8 +57,10 @@ function fetchFromCli() {
       } catch {}
       resolve(v);
     };
-    const t = setTimeout(() => done(null), 20_000);
+    const t = setTimeout(() => done(null), timeoutMs);
     p.on('error', () => done(null));
+    p.on('close', () => done(null));
+    p.stdin.on('error', () => {});
     p.stdout.on('data', (d) => {
       buf += d;
       let i;
@@ -62,12 +69,16 @@ function fetchFromCli() {
         buf = buf.slice(i + 1);
         try {
           const msg = JSON.parse(line);
-          if (msg.type === 'control_response' && msg.response?.request_id === 'models') return done(msg.response.response?.models || null);
+          if (msg.type === 'control_response' && msg.response?.request_id === 'probe') return done(msg.response.subtype === 'error' ? null : msg.response.response || null);
         } catch {}
       }
     });
-    p.stdin.write(JSON.stringify({ type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } }) + '\n');
+    p.stdin.write(JSON.stringify({ type: 'control_request', request_id: 'probe', request: { subtype: 'initialize' } }) + '\n');
   });
+}
+
+async function fetchFromCli() {
+  return (await probeCli())?.models || null;
 }
 
 // Switching the gateway on or off changes what the account can use.
