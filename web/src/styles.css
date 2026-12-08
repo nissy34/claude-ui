@@ -1205,3 +1205,28 @@ body.pane-dragging iframe { pointer-events: none; }
 .file-conflict { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; padding: var(--sp-2) var(--sp-3); background: color-mix(in srgb, var(--yellow, #e9c46a) 18%, transparent); font-size: var(--fs-sm); }
 .file-conflict span { flex: 1; min-width: 160px; }
 .panel-body:has(> .file-edit), .pane-a:has(> .file-edit), .pane-b > .panel-body:has(> .file-edit) { display: flex; flex-direction: column; overflow: hidden; }
+
+/* Code review card (ui MCP report_review) */
+.review { margin: var(--sp-3) 0; padding: var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-2); }
+.review-head { display: flex; align-items: baseline; gap: var(--sp-2); }
+.review-title { font-weight: 600; }
+.review-head .muted { font-size: var(--fs-sm); }
+.review-summary { font-size: var(--fs-sm); }
+.review-actions { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
+.review-walk { display: flex; align-items: center; gap: var(--sp-2); padding: 4px 8px; border-radius: var(--r-md); background: var(--hover); font-size: var(--fs-sm); }
+.review-walk-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.review-file { border-top: 1px solid var(--line); padding-top: var(--sp-2); }
+.review-file-name { font-size: var(--fs-sm); color: var(--muted); margin-bottom: 4px; overflow-wrap: anywhere; }
+.review-item { padding: 6px 8px; border-radius: var(--r-md); }
+.review-item.cur { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.review-item.settled { opacity: .6; }
+.review-line { display: flex; align-items: baseline; gap: var(--sp-2); flex-wrap: wrap; }
+.review-item-title { font-weight: 500; }
+.review-loc { font-size: var(--fs-xs, 11px); }
+.review-sev { font-size: var(--fs-xs, 11px); }
+.review-sev.high { color: var(--red); }
+.review-sev.medium { color: var(--orange, var(--yellow)); }
+.review-detail { font-size: var(--fs-sm); margin: 2px 0 4px; white-space: pre-wrap; }
+.review-item-actions { display: flex; gap: var(--sp-2); }
+.review-settled { font-size: var(--fs-xs, 11px); }
+.dl.focus-line { outline: 2px solid var(--accent); outline-offset: -2px; }

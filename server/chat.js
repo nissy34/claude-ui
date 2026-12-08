@@ -77,6 +77,10 @@ const ARTIFACTS_PROMPT =
   'use mcp__ui__publish_artifact: path for an existing file, or content for new HTML or Markdown. It opens in a side panel next to this chat when the user has the chat open (otherwise when they next open it) and is listed on the Artifacts page; its result says which. ' +
   'This is the Artifact tool here: use it instead of any claude.ai Artifact tool, unless the user asks for a claude.ai link. ' +
   'HTML and SVG files you create with the Write tool open there automatically too.';
+// Code review findings as a card (Desktop's Code review card), and follow-up work as suggestion cards.
+const CARDS_PROMPT =
+  'When you finish a code review (for example /code-review, or the user asks you to review changes), also call mcp__ui__report_review once with every finding (file, line, severity, title, detail): the UI shows them as a card the user can walk through in the diff and fix one by one. ' +
+  'When you notice worthwhile work outside the current task, offer it with mcp__ui__suggest_tasks instead of doing it unasked or listing it at the end of your reply.';
 const MCP_PROJECT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-project.js');
 const MCP_NOTES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-notes.js');
 const MCP_SCHEDULE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-schedule.js');
@@ -432,7 +436,7 @@ export class ChatSession {
       if (config.desktopMcp) builtin.notes = { type: 'stdio', command: process.execPath, args: [MCP_NOTES] };
       if (browserAvailable()) builtin.browser = { type: 'stdio', command: process.execPath, args: [MCP_BROWSER] };
       if (Object.keys(builtin).length) args.push('--mcp-config', JSON.stringify({ mcpServers: builtin }));
-      const extra = [proj?.prompt, envSetupPrompt(m), ARTIFACTS_PROMPT, builtin.sessions ? this.sessionsPrompt() : '', builtin.notes ? globalNotesPrompt() : ''].filter(Boolean).join('\n\n');
+      const extra = [proj?.prompt, envSetupPrompt(m), ARTIFACTS_PROMPT, proj ? '' : CARDS_PROMPT, builtin.sessions ? this.sessionsPrompt() : '', builtin.notes ? globalNotesPrompt() : ''].filter(Boolean).join('\n\n');
       if (extra) args.push('--append-system-prompt', extra);
       // Talking to other chats and looking at the browser page never need a prompt; starting
       // sessions, changing their options, and navigating, clicking and typing still ask.
@@ -440,7 +444,7 @@ export class ChatSession {
       if (builtin.sessions) allowed.push(...['send_to_session', 'read_session', 'list_sessions', 'rename_session'].map((t) => `mcp__sessions__${t}`));
       if (builtin.browser) allowed.push(...['snapshot', 'screenshot', 'console', 'scroll', 'wait_for', 'back', 'reload', 'resize'].map((t) => `mcp__browser__${t}`));
       if (builtin.schedule) allowed.push('mcp__schedule__list_scheduled_tasks');
-      allowed.push('mcp__ui__update_plan', 'mcp__ui__publish_artifact', 'mcp__ui__suggest_tasks');
+      allowed.push('mcp__ui__update_plan', 'mcp__ui__publish_artifact', 'mcp__ui__suggest_tasks', 'mcp__ui__report_review');
       if (builtin.server) allowed.push('mcp__server__check_for_update');
       if (builtin.notes) allowed.push(...['list_notes', 'read_note', 'write_note'].map((t) => `mcp__notes__${t}`));
       if (proj?.allowed) allowed.push(...proj.allowed);

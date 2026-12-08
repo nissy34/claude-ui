@@ -102,6 +102,33 @@ const TOOLS = [
       required: ['tasks'],
     },
   },
+  {
+    name: 'report_review',
+    description:
+      'Show the findings of a code review you just did as a card: grouped by file, each with Fix this one, a walk-through that jumps to its line in the diff, and Apply fixes for the open ones. ' +
+      'Call it once at the end of a review, with every finding (none: an empty list and a summary). Still write your usual short summary in the reply.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        summary: { type: 'string', description: 'One or two sentences: what you reviewed and the verdict.' },
+        findings: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              file: { type: 'string', description: 'Path relative to the working folder.' },
+              line: { type: 'number', description: 'Line in the new version of the file, when there is one.' },
+              severity: { type: 'string', enum: ['high', 'medium', 'low'] },
+              title: { type: 'string', description: 'The problem in one line.' },
+              detail: { type: 'string', description: 'Why it matters and how to fix it, briefly.' },
+            },
+            required: ['file', 'title'],
+          },
+        },
+      },
+      required: ['findings'],
+    },
+  },
 ];
 
 serve('ui', TOOLS, (name, a = {}) => {
@@ -109,6 +136,10 @@ serve('ui', TOOLS, (name, a = {}) => {
   if (name === 'notify_user') return call('POST', '/internal/notify', a);
   if (name === 'follow_in_teams') return call('POST', '/internal/teams-follow', a);
   if (name === 'teams_updates') return call('POST', '/internal/teams-updates', a);
+  if (name === 'report_review') {
+    const n = (Array.isArray(a.findings) ? a.findings : []).filter((f) => f?.file && f?.title).length;
+    return { content: [{ type: 'text', text: `Shown to the user as a Code review card with ${n} finding${n === 1 ? '' : 's'}. Don't fix them unless the user asks (Fix this one and Apply fixes arrive as their messages).` }] };
+  }
   if (name === 'suggest_tasks') {
     const tasks = (Array.isArray(a.tasks) ? a.tasks : []).filter((t) => t?.title && t?.prompt).slice(0, 5);
     if (!tasks.length) throw new Error('tasks is required: a list of {title, prompt}.');

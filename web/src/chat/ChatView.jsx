@@ -7,6 +7,7 @@ import { renderMarkdown } from './markdown.js';
 import SuggestedTasks from './SuggestedTasks.jsx';
 import InstructionsDialog from './InstructionsDialog.jsx';
 import FindBar from './FindBar.jsx';
+import ReviewCard from './ReviewCard.jsx';
 import ToolCard, { Todos, ToolGroup, ImageLightbox } from './ToolCard.jsx';
 import Permission from './Permission.jsx';
 import { Elicitation, McpSignInBar, startSignIn, needsSignIn, deliverCallback, LOCAL_CALLBACK } from './McpAuth.jsx';
@@ -617,7 +618,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
   // Fold runs of tool calls into one summary row ("Edited app.js, ran 2 commands"), like Desktop.
   // Calls that ask for something or show their own card stay on their own.
   const rows = useMemo(() => {
-    const ALONE = new Set(['TodoWrite', 'Task', 'Agent', 'ExitPlanMode', 'AskUserQuestion', 'EnterPlanMode', 'mcp__ui__suggest_tasks']);
+    const ALONE = new Set(['TodoWrite', 'Task', 'Agent', 'ExitPlanMode', 'AskUserQuestion', 'EnterPlanMode', 'mcp__ui__suggest_tasks', 'mcp__ui__report_review']);
     const groupable = (it) =>
       it.type === 'tool' &&
       !ALONE.has(it.name) &&
@@ -1115,6 +1116,8 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
                   case 'thinking':
                     return <Thinking key={it.key || n} text={it.text} streaming={it.streaming} />;
                   case 'tool':
+                    if (it.name === 'mcp__ui__report_review' && !it.result?.isError)
+                      return <ReviewCard key={it.id} item={it} busy={busy} onSend={(t) => submit(t, [])} onOpenChanges={() => openPanel('changes')} />;
                     if (it.name === 'mcp__ui__suggest_tasks' && !it.result?.isError)
                       return <SuggestedTasks key={it.id} item={it} meta={meta} busy={busy} onCreate={onCreate} onSend={(t) => submit(t, [])} onOpen={(id) => onSelect?.(id)} />;
                     return (

@@ -253,6 +253,31 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
       } catch {}
       return next;
     });
+  // A review finding (ReviewCard): open its file's diff and jump to the line.
+  const [focus, setFocus] = useState(null);
+  useEffect(() => {
+    const on = (e) => {
+      const { path: p, line } = e.detail || {};
+      if (!p) return;
+      setQ('');
+      setOpen((o) => ({ ...o, [p]: true }));
+      setFocus({ path: p, line, at: Date.now() });
+    };
+    window.addEventListener('cw-diff-focus', on);
+    return () => window.removeEventListener('cw-diff-focus', on);
+  }, []);
+  useEffect(() => {
+    if (!focus || !data) return;
+    const t = setTimeout(() => {
+      const box = [...(listRef.current?.querySelectorAll('.change-file') || [])].find((el) => el.dataset.path === focus.path);
+      if (!box) return;
+      listRef.current.querySelectorAll('.focus-line').forEach((el) => el.classList.remove('focus-line'));
+      const line = focus.line && box.querySelector(`[data-n="${focus.line}"]`);
+      if (line) line.classList.add('focus-line');
+      (line || box).scrollIntoView({ block: 'center' });
+    }, 60);
+    return () => clearTimeout(t);
+  }, [focus, data, open]);
   const onComment = (c) => setComments((list) => (c.remove ? list.filter((x) => x.id !== c.remove) : [...list, { ...c, id: Math.random().toString(36).slice(2) }]));
   const sendReview = () => {
     onPrompt(reviewPrompt(comments, repoNote));
