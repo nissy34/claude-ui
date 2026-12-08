@@ -1186,3 +1186,13 @@ body.pane-dragging iframe { pointer-events: none; }
 }
 .rail-pair { gap: var(--sp-4); padding-left: 26px; }
 .menu .menu-head, .pop .menu-head { padding: 6px 10px 2px; font-size: var(--fs-xs, 11px); color: var(--muted); text-transform: uppercase; letter-spacing: .04em; display: flex; justify-content: space-between; gap: 8px; }
+.tr-row { display: contents; }
+
+/* Find in this chat */
+.find-bar { position: absolute; top: var(--sp-2); right: var(--sp-4); z-index: 6; display: flex; align-items: center; gap: 2px; padding: 4px 4px 4px 8px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--shadow-md, 0 4px 16px rgba(0,0,0,.12)); }
+.find-bar input { width: 200px; border: 0; background: none; color: var(--text); font-size: var(--fs-sm); outline: none; }
+.find-count { font-size: var(--fs-xs, 11px); min-width: 64px; text-align: right; margin-right: 4px; }
+::highlight(cw-find) { background: color-mix(in srgb, var(--yellow, #e9c46a) 45%, transparent); }
+::highlight(cw-find-cur) { background: var(--yellow, #e9c46a); color: #000; }
+@media (max-width: 640px) { .find-bar { left: var(--sp-2); right: var(--sp-2); } .find-bar input { flex: 1; width: auto; } }
+.find-anchor { position: relative; height: 0; z-index: 6; }

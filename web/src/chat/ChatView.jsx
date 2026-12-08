@@ -6,6 +6,7 @@ import { buildItems, lastTodos, isPublishTool, isPinViewTool, isPlanTool, publis
 import { renderMarkdown } from './markdown.js';
 import SuggestedTasks from './SuggestedTasks.jsx';
 import InstructionsDialog from './InstructionsDialog.jsx';
+import FindBar from './FindBar.jsx';
 import ToolCard, { Todos, ToolGroup, ImageLightbox } from './ToolCard.jsx';
 import Permission from './Permission.jsx';
 import { Elicitation, McpSignInBar, startSignIn, needsSignIn, deliverCallback, LOCAL_CALLBACK } from './McpAuth.jsx';
@@ -448,6 +449,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
   const [oauth, setOauth] = useState(session.oauth || []);
   const [insert, setInsert] = useState(null); // {text, key}: put a queued message back in the box
   const [side, setSide] = useState(null); // { q } while the side chat is open
+  const [find, setFind] = useState(0); // Find bar: 0 closed, else a counter (Ctrl+F again refocuses)
   const [instr, setInstr] = useState(null); // Instructions and memory dialog: 'instructions' | 'memory'
   // View modes (Ctrl+O cycles, like Desktop): normal, thinking (thinking open, tools folded), verbose.
   const [viewMode, setViewMode] = useState(() => {
@@ -908,6 +910,8 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
       else if (e.ctrlKey && e.key === '`') (e.preventDefault(), k.toggleTerminal());
       else if (mod && e.shiftKey && e.key.toLowerCase() === 'd') (e.preventDefault(), k.panel && k.panel !== 'browser' ? setPanel(null) : openPanel('changes'));
       else if (mod && e.shiftKey && e.key.toLowerCase() === 'b') (e.preventDefault(), k.panel === 'browser' ? setPanel(null) : openPanel('browser'));
+      // Find in this chat; a terminal keeps its own Ctrl+F.
+      else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f' && !e.target?.closest?.('.xterm, .side-panel')) (e.preventDefault(), setFind((f) => f + 1));
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -1042,6 +1046,9 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
                       </button>
                     ))}
                     <div className="sep" />
+                    <button onClick={() => (setMenu(false), setFind((f) => f + 1))}>
+                      Find in chat <kbd>Ctrl F</kbd>
+                    </button>
                     {!meta.noFolder && <button onClick={() => (setMenu(false), setInstr('instructions'))}>Instructions and memory…</button>}
                     {meta.claudeSessionId && <button onClick={() => (setMenu(false), copyText(meta.claudeSessionId))}>Copy session ID</button>}
                     <button onClick={archive}>{meta.archived ? 'Unarchive' : 'Archive'}</button>
@@ -1059,6 +1066,11 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
 
           {typeof projectBar === 'function' ? projectBar({ view: projectView, setView: setProjectView }) : projectBar}
           {projectView === 'conversation' && projectConversation}
+          {find > 0 && !(projectView === 'conversation' && projectConversation) && (
+            <div className="find-anchor">
+              <FindBar key={find} rows={rows} listRef={listRef} start={start} reveal={(row) => setHidden(Math.max(0, row - 2))} onClose={() => setFind(0)} />
+            </div>
+          )}
           <div className={`messages ${projectView === 'conversation' && projectConversation ? 'is-hidden' : ''}`} ref={listRef} onScroll={onScroll}>
             <div className="messages-inner">
               {!loaded && conn !== 'gone' && <LoadingTranscript />}
@@ -1076,7 +1088,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
               )}
               {visibleRows.map((it, i) => {
                 const n = start + i;
-                switch (it.type) {
+                const el = (() => { switch (it.type) {
                   case 'group':
                     return <ToolGroup key={it.key} tools={it.tools} cwd={meta.cwd} />;
                   case 'user':
@@ -1163,7 +1175,13 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
                     );
                   default:
                     return null;
-                }
+                } })();
+                // A box-less wrapper so Find can locate and scroll to row n.
+                return el ? (
+                  <div key={el.key ?? n} data-row={n} className="tr-row">
+                    {el}
+                  </div>
+                ) : null;
               })}
               {authProblem && !busy && (
                 <div className="perm">
