@@ -32,6 +32,7 @@ import readline from 'node:readline';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 
 const bgTimers = new Map(); // @@bgtask timers, by task id (stop_task clears one)
 const argv = process.argv.slice(2);
@@ -61,6 +62,13 @@ let mcpCfg = {};
 try {
   mcpCfg = JSON.parse(arg('--mcp-config') || '{}').mcpServers || {};
 } catch {}
+// FAKE_CLAUDE_USER_MCP=1: also start the user's MCP servers from $CLAUDE_CONFIG_DIR/.claude.json, as the real CLI does.
+if (process.env.FAKE_CLAUDE_USER_MCP === '1') {
+  try {
+    const user = JSON.parse(fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), '.claude.json'), 'utf8')).mcpServers || {};
+    mcpCfg = { ...user, ...mcpCfg };
+  } catch {}
+}
 for (const [name, cfg] of Object.entries(mcpCfg)) {
   if (cfg.type && cfg.type !== 'stdio') continue;
   const p = spawn(cfg.command, cfg.args || [], { env: { ...process.env, ...(cfg.env || {}) }, stdio: ['pipe', 'pipe', 'inherit'] });

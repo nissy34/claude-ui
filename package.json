@@ -21,6 +21,7 @@
     "test:thread-artifacts": "node scripts/test-thread-artifacts.mjs",
     "test:thread-images": "node scripts/test-thread-images.mjs",
     "test:project-files": "node scripts/test-project-files.mjs",
+    "test:attach-remove": "node scripts/test-attach-remove.mjs",
     "test:thread-quote": "node scripts/test-thread-quote.mjs",
     "test:thread-perms": "node scripts/test-thread-perms.mjs",
     "test:project-slash": "node scripts/test-project-slash.mjs",
@@ -45,7 +46,8 @@
     "test:mcp-reload": "node scripts/test-mcp-reload.mjs",
     "test:folder-picker": "node scripts/test-folder-picker.mjs",
     "test:mermaid": "node scripts/test-mermaid.mjs",
-    "test:new-chat-slash": "node scripts/test-new-chat-slash.mjs"
+    "test:new-chat-slash": "node scripts/test-new-chat-slash.mjs",
+    "test:saved-logins": "node scripts/test-saved-logins.mjs"
   },
   "engines": {
     "node": ">=20.6"

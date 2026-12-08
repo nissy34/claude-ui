@@ -100,7 +100,9 @@ export default function App() {
           setSigninInfos((m) => ({ ...m, [msg.id]: msg }));
           setSignin({ open: true, active: msg.id });
           notifyUser('Sign-in page opened', `${msg.server || msg.host}${msg.from ? ` · ${msg.from.name}` : ''}`);
-        } else if (msg.t === 'signin-pages') setSigninPages(msg.pages || []); else if (msg.t === 'error') showError(new Error(msg.error));
+        } else if (msg.t === 'signin-pages') setSigninPages(msg.pages || []);
+        else if (msg.t === 'saved-logins') window.dispatchEvent(new Event('cw-saved-logins'));
+        else if (msg.t === 'error') showError(new Error(msg.error));
         retry = 500;
       };
       ws.onclose = () => {
