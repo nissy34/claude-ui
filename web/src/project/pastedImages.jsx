@@ -222,3 +222,27 @@ export function TextWithImages({ projectId, project, text, onOpen }) {
     </>
   );
 }
+
+/** Files and links a post delivered (post_message attachments): library files open in the reader, links in a new tab. */
+export function PostAttachments({ project, attachments, onOpen }) {
+  if (!attachments?.length) return null;
+  return (
+    <div className="attach-row in-bubble">
+      {attachments.map((x, i) => {
+        if (x.url)
+          return (
+            <a key={i} className="attach" href={x.url} target="_blank" rel="noopener noreferrer" title={x.url}>
+              🔗 {x.title || x.url.replace(/^https?:\/\//, '').slice(0, 60)}
+            </a>
+          );
+        const doc = libraryDoc(project, x.path);
+        const name = x.title || doc.title;
+        return (
+          <a key={i} className="attach" title={x.path} href={`/api/cprojects/${project.id}/library/file?path=${encodeURIComponent(x.path)}`} download={doc.title} onClick={(e) => onOpen && (e.preventDefault(), onOpen({ ...doc, title: name }))}>
+            📄 {name}
+          </a>
+        );
+      })}
+    </div>
+  );
+}
