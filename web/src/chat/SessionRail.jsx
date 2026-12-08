@@ -73,6 +73,7 @@ export default function SessionRail({
   onPrompt,
   onSignIn,
   onInfo,
+  onInstructions,
   onClose,
   onError,
 }) {
@@ -154,6 +155,16 @@ export default function SessionRail({
                 <span className="ri">⎇</span>
                 <span className="rv mono">{branch}</span>
                 {meta.worktree && <span className="pill rail-tag">worktree</span>}
+              </div>
+            )}
+            {!meta.noFolder && onInstructions && (
+              <div className="rail-row rail-pair">
+                <button className="rail-link" onClick={() => onInstructions('instructions')} title="View and edit this folder's CLAUDE.md">
+                  Instructions
+                </button>
+                <button className="rail-link" onClick={() => onInstructions('memory')} title="What Claude remembered about this folder (auto memory)">
+                  Memory
+                </button>
               </div>
             )}
             {parent && (

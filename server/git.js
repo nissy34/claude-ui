@@ -188,7 +188,33 @@ export function readFileSafe(root, rel) {
   if (st.size > 1_000_000) return { path: rel, tooLarge: true, size: st.size };
   const buf = fs.readFileSync(real);
   if (buf.includes(0)) return { path: rel, binary: true, size: st.size };
-  return { path: rel, content: buf.toString('utf8'), size: st.size };
+  return { path: rel, content: buf.toString('utf8'), size: st.size, mtimeMs: Math.floor(st.mtimeMs) };
+}
+
+// Files the Files pane shows but won't save (Desktop keeps the same ones view-only): they change
+// what tools and servers Claude may use.
+const VIEW_ONLY = /(^|[\\/])(\.mcp\.json|\.claude[\\/]settings(\.local)?\.json)$/;
+
+/**
+ * Saves a text file the user edited in the Files pane. `mtimeMs` is the version they loaded: if the
+ * file changed on disk since, it refuses with { conflict: true, mtimeMs } unless `force`.
+ */
+export function writeFileSafe(root, rel, content, { mtimeMs, force } = {}) {
+  if (typeof content !== 'string') throw new Error('content is required');
+  if (content.length > 1_000_000) throw new Error('That is too big to save here');
+  const full = path.resolve(root, rel);
+  const rootReal = fs.realpathSync(root);
+  const dirReal = fs.realpathSync(path.dirname(full));
+  const real = path.join(dirReal, path.basename(full));
+  if (real !== rootReal && !real.startsWith(rootReal + path.sep)) throw new Error('Path is outside the session folder');
+  if (VIEW_ONLY.test(path.relative(rootReal, real))) throw new Error('This file is view-only here. Ask Claude to change it, or edit it in another editor.');
+  if (fs.existsSync(real)) {
+    const st = fs.lstatSync(real);
+    if (st.isSymbolicLink() || st.isDirectory()) throw new Error("This file can't be saved here");
+    if (!force && mtimeMs && Math.floor(st.mtimeMs) !== Math.floor(mtimeMs)) return { conflict: true, mtimeMs: Math.floor(st.mtimeMs), content: fs.readFileSync(real, 'utf8') };
+  }
+  fs.writeFileSync(real, content);
+  return { ok: true, path: rel, mtimeMs: Math.floor(fs.statSync(real).mtimeMs), size: Buffer.byteLength(content) };
 }
 
 async function revParse(cwd, ref) {

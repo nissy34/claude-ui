@@ -45,6 +45,7 @@ import { prStatus, mergeWhenReady } from './pr-status.js';
 import { rememberPr, startPrSweep, prOpts } from './pr-cache.js';
 import { setAutofix, startAutofixSweep } from './pr-autofix.js';
 import { chatPrefs, setChatPrefs } from './chat-prefs.js';
+import { mountChatFiles } from './chat-files.js';
 import * as schedules from './schedules.js';
 import * as notes from './notes.js';
 import { controlSession } from './session-control.js';
@@ -78,7 +79,7 @@ app.disable('x-powered-by');
 const jsonSmall = express.json({ limit: '1mb' });
 const jsonBig = express.json({ limit: '40mb' });
 // The project hook (after every tool call of a thread) needs no body, which can be a large tool result.
-app.use((req, res, next) => (req.path === '/internal/cproject/hook' || req.path === '/internal/chat/hook' ? next() : req.method === 'POST' && (/^\/api\/cprojects\/[^/]+\/library$/.test(req.path) || req.path === '/internal/cproject/edit') ? jsonBig(req, res, next) : jsonSmall(req, res, next)));
+app.use((req, res, next) => (req.path === '/internal/cproject/hook' || req.path === '/internal/chat/hook' ? next() : (req.method === 'POST' && (/^\/api\/cprojects\/[^/]+\/library$/.test(req.path) || req.path === '/internal/cproject/edit')) || (req.method === 'PUT' && req.path === '/api/file') ? jsonBig(req, res, next) : jsonSmall(req, res, next)));
 app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -1557,6 +1558,8 @@ app.get(
     res.json(readFileSafe(root.path, String(req.query.path || '')));
   })
 );
+
+mountChatFiles(app, { wrap, getSessionById, workRoots, pickRoot });
 
 // ---------- built-in browser (the user's view of Claude's tab) ----------
 const browserTabOf = (req) => (browser.isSigninId(req.params.id) ? req.params.id : getSession(req).id);

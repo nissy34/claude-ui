@@ -1162,3 +1162,27 @@ body.pane-dragging iframe { pointer-events: none; }
 .suggested-actions { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
 .suggested-opts { display: flex; gap: var(--sp-4); align-items: center; margin-top: var(--sp-2); font-size: var(--fs-sm); flex-wrap: wrap; }
 .suggested-done { font-size: var(--fs-sm); }
+
+/* Instructions and memory (CLAUDE.md, auto memory) */
+.instr-modal { width: min(920px, 96vw); }
+.instr-body { display: flex; gap: var(--sp-3); min-height: 420px; padding: var(--sp-3); }
+.instr-list { display: flex; flex-direction: column; gap: 2px; width: 190px; flex: none; overflow-y: auto; max-height: 70vh; }
+.instr-list button { text-align: left; padding: 6px 8px; border-radius: var(--r-md); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.instr-list button:hover { background: var(--hover); }
+.instr-list button.on { background: var(--active, var(--hover)); font-weight: 600; }
+.instr-group { font-size: var(--fs-xs, 11px); text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: var(--sp-2) 0 2px; }
+.instr-none { font-size: var(--fs-sm); padding: 4px 8px; }
+.instr-edit { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
+.instr-where { font-size: var(--fs-sm); }
+.instr-draft { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-2) var(--sp-3); border: 1px dashed var(--line); border-radius: var(--r-md); font-size: var(--fs-sm); }
+.instr-text { flex: 1; min-height: 320px; font: var(--fs-sm)/1.5 var(--mono); padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--panel); color: var(--text); resize: vertical; }
+.instr-actions { display: flex; gap: var(--sp-2); justify-content: flex-end; align-items: center; }
+.instr-actions .muted { margin-right: auto; font-size: var(--fs-sm); }
+.instr-empty { padding: var(--sp-5); }
+@media (max-width: 640px) {
+  .instr-body { flex-direction: column; }
+  .instr-list { width: auto; flex-direction: row; flex-wrap: wrap; max-height: none; }
+  .instr-group { width: 100%; }
+}
+.rail-pair { gap: var(--sp-4); padding-left: 26px; }
+.menu .menu-head, .pop .menu-head { padding: 6px 10px 2px; font-size: var(--fs-xs, 11px); color: var(--muted); text-transform: uppercase; letter-spacing: .04em; display: flex; justify-content: space-between; gap: 8px; }

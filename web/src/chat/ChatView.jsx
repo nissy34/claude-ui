@@ -5,6 +5,7 @@ import ArtifactsGallery from '../ArtifactsGallery.jsx';
 import { buildItems, lastTodos, isPublishTool, isPinViewTool, isPlanTool, publishedPath, publishedTitle, localPageFromUrl } from './model.js';
 import { renderMarkdown } from './markdown.js';
 import SuggestedTasks from './SuggestedTasks.jsx';
+import InstructionsDialog from './InstructionsDialog.jsx';
 import ToolCard, { Todos, ToolGroup, ImageLightbox } from './ToolCard.jsx';
 import Permission from './Permission.jsx';
 import { Elicitation, McpSignInBar, startSignIn, needsSignIn, deliverCallback, LOCAL_CALLBACK } from './McpAuth.jsx';
@@ -55,9 +56,9 @@ function Markdown({ text, streaming }) {
 }
 
 function Thinking({ text, streaming }) {
-  const { verbose } = React.useContext(ChatCtx);
-  const [open, setOpen] = useState(verbose);
-  useEffect(() => setOpen(verbose), [verbose]);
+  const { showThinking } = React.useContext(ChatCtx);
+  const [open, setOpen] = useState(!!showThinking);
+  useEffect(() => setOpen(!!showThinking), [showThinking]);
   return (
     <div className="thinking">
       <button className="thinking-head" onClick={() => setOpen((o) => !o)}>
@@ -447,7 +448,13 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
   const [oauth, setOauth] = useState(session.oauth || []);
   const [insert, setInsert] = useState(null); // {text, key}: put a queued message back in the box
   const [side, setSide] = useState(null); // { q } while the side chat is open
-  const [verbose, setVerbose] = useState(() => localStorage.getItem('cw.verbose') === '1');
+  const [instr, setInstr] = useState(null); // Instructions and memory dialog: 'instructions' | 'memory'
+  // View modes (Ctrl+O cycles, like Desktop): normal, thinking (thinking open, tools folded), verbose.
+  const [viewMode, setViewMode] = useState(() => {
+    const v = localStorage.getItem('cw.verbose');
+    return v === '1' ? 'verbose' : v === 'thinking' ? 'thinking' : 'normal';
+  });
+  const verbose = viewMode === 'verbose';
   const [quote, setQuote] = useState([]); // passages quoted into the main message box, one card each
   const [tasks, setTasks] = useState([]); // background shells, Monitor watches and agents
   const [taskFocus, setTaskFocus] = useState(null);
@@ -804,8 +811,9 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
       allowDenied: (toolUseId) => send({ t: 'allow_denied', toolUseId }),
       parentId: meta.parentId || null,
       verbose,
+      showThinking: viewMode !== 'normal',
     }),
-    [meta.cwd, meta.parentId, onSelect, verbose, bgTasks, send]
+    [meta.cwd, meta.parentId, onSelect, verbose, viewMode, bgTasks, send]
   );
   useEffect(() => {
     const onKey = (e) => {
@@ -867,13 +875,13 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
       onError(e);
     }
   };
-  const toggleVerbose = () =>
-    setVerbose((v) => {
-      try {
-        localStorage.setItem('cw.verbose', v ? '0' : '1');
-      } catch {}
-      return !v;
-    });
+  const pickView = (m) => {
+    try {
+      localStorage.setItem('cw.verbose', m === 'verbose' ? '1' : m === 'thinking' ? 'thinking' : '0');
+    } catch {}
+    setViewMode(m);
+  };
+  const toggleVerbose = () => pickView({ normal: 'thinking', thinking: 'verbose', verbose: 'normal' }[viewMode] || 'normal');
   const exportChat = () => {
     const out = [`# ${meta.name}`, '', `Folder: ${meta.cwd}`, ''];
     for (const it of items) {
@@ -937,6 +945,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
       <div className="chat-shell">
         <div className="chat-view">
           {side && <SideChat key={side.key} sessionId={session.id} initial={side.q} onClose={() => setSide(null)} />}
+          {instr && <InstructionsDialog sessionId={session.id} initial={instr} busy={busy} onPrompt={(t) => submit(t, [])} onClose={() => setInstr(null)} onError={onError} />}
           <div className="topbar">
             <IconButton className="menu-btn" onClick={onMenu} aria-label="Menu">
               ☰
@@ -1019,9 +1028,22 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
                       <button onClick={() => (setMenu(false), window.open(meta.teamsUrl, '_blank', 'noopener'))}>Open its Teams thread ↗</button>
                     )}
                     <button onClick={() => (setMenu(false), exportChat())}>Export as Markdown</button>
-                    <button onClick={() => (setMenu(false), toggleVerbose())}>
-                      {verbose ? 'Normal view' : 'Verbose view'} <kbd>Ctrl O</kbd>
-                    </button>
+                    <div className="menu-head">
+                      Transcript view <kbd>Ctrl O</kbd>
+                    </div>
+                    {[
+                      ['normal', 'Normal', 'Tool calls folded, replies in full'],
+                      ['thinking', 'Thinking', "Also opens Claude's thinking"],
+                      ['verbose', 'Verbose', 'Every tool call and step'],
+                    ].map(([id, label, desc]) => (
+                      <button key={id} role="menuitemradio" aria-checked={viewMode === id} className={viewMode === id ? 'on' : ''} title={desc} onClick={() => (setMenu(false), pickView(id))}>
+                        {viewMode === id ? '✓ ' : ''}
+                        {label}
+                      </button>
+                    ))}
+                    <div className="sep" />
+                    {!meta.noFolder && <button onClick={() => (setMenu(false), setInstr('instructions'))}>Instructions and memory…</button>}
+                    {meta.claudeSessionId && <button onClick={() => (setMenu(false), copyText(meta.claudeSessionId))}>Copy session ID</button>}
                     <button onClick={archive}>{meta.archived ? 'Unarchive' : 'Archive'}</button>
                     {meta.live && <button onClick={() => (setMenu(false), send({ t: 'stop' }))}>Stop Claude process</button>}
                     {!gateway && !oauthToken && <button onClick={() => (setMenu(false), relogin())}>Log in to Claude again</button>}
@@ -1330,6 +1352,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
             onPrompt={(t) => submit(t, [])}
             onSignIn={signIn}
             onInfo={() => setInfo(true)}
+            onInstructions={(k) => setInstr(k)}
             onClose={() => toggleRail(false)}
             onError={onError}
           />
