@@ -111,7 +111,7 @@ function Chats({ prefs, set }) {
           {prefs.newModel && !list.some((m) => m.id === prefs.newModel) && <option value={prefs.newModel}>{prefs.newModel}</option>}
         </select>
       </Row>
-      <Row label="Permission mode">
+      <Row label="Permission mode" desc="For a folder you haven't used yet. A new chat in a folder starts in the mode you last picked there.">
         <select value={prefs.newMode} onChange={(e) => set('newMode', e.target.value)}>
           {MODES.map((m) => (
             <option key={m.id} value={m.id}>

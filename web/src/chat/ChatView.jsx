@@ -16,7 +16,7 @@ import QuoteReply, { BubbleQuotes } from './QuoteReply.jsx';
 import { splitQuote } from './quote.js';
 import Linkify from './Linkify.jsx';
 import { MentionText, chatToken } from './mentions.jsx';
-import { getPrefs } from '../prefs.js';
+import { getPrefs, rememberFolderMode } from '../prefs.js';
 import SidePanel from './SidePanel.jsx';
 import SessionRail from './SessionRail.jsx';
 import { isLive as taskLive, BackgroundPill } from './BackgroundTasks.jsx';
@@ -738,7 +738,10 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
   };
 
   const answer = (a) => send({ t: 'perm', ...a });
-  const setMode = (mode) => send({ t: 'mode', mode });
+  const setMode = (mode) => {
+    send({ t: 'mode', mode });
+    if (session.kind !== 'terminal' && !meta.cproject) rememberFolderMode(meta.project || meta.cwd, mode);
+  };
   const submit = (text, images, refs) => {
     const btw = /^\/btw(?:\s+([\s\S]*))?$/.exec((text || '').trim());
     if (btw && !images?.length) {
