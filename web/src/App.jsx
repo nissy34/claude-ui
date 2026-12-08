@@ -122,7 +122,7 @@ export default function App() {
     let lastInput = Date.now();
     const onInput = () => (lastInput = Date.now());
     const presence = () => {
-      if (document.visibilityState === 'visible' && Date.now() - lastInput < 120_000 && eventsRef.current?.readyState === WebSocket.OPEN) eventsRef.current.send(JSON.stringify({ t: 'presence' }));
+      if (document.visibilityState === 'visible' && Date.now() - lastInput < 120_000 && eventsRef.current?.readyState === WebSocket.OPEN) eventsRef.current.send(JSON.stringify({ t: 'presence', tz: Intl.DateTimeFormat().resolvedOptions().timeZone, hash: location.hash }));
     };
     const presenceTimer = setInterval(presence, 30_000);
     for (const e of ['pointerdown', 'keydown', 'wheel', 'touchstart']) window.addEventListener(e, onInput, { passive: true });
@@ -137,6 +137,8 @@ export default function App() {
       }
     };
     document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('hashchange', presence);
+    window.addEventListener('cw-hash', presence);
     api('/api/config')
       .then((c) => setBrowserAvailable(!!c.browser))
       .catch(() => {});
@@ -147,6 +149,8 @@ export default function App() {
       for (const e of ['pointerdown', 'keydown', 'wheel', 'touchstart']) window.removeEventListener(e, onInput);
       eventsRef.current?.close();
       document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('hashchange', presence);
+      window.removeEventListener('cw-hash', presence);
     };
   }, [authed, loadProjects]);
 

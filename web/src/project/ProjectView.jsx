@@ -3,7 +3,7 @@ import { ChatCtx } from '../chat/ctx.js';
 import { api, timeAgo } from '../api.js';
 import { askWhy } from '../chat/askWhy.js';
 import { Button, IconButton, Input, Menu, Modal, ModalBody, ModalFoot, ModalHead, Pill, Segmented, Spinner, Textarea, useDismiss } from '../ui/index.jsx';
-import { DecisionCard, Md, MemoryUpdate, PublishedCard, publishedDoc, StatusPill, SuggestionCard, ThreadCard } from './ProjectCards.jsx';
+import { DecisionCard, Edited, Md, MemoryUpdate, PublishedCard, publishedDoc, StatusPill, SuggestionCard, ThreadCard } from './ProjectCards.jsx';
 import { confirmDialog, promptDialog } from '../ui/dialogs.jsx';
 import { useResizable } from '../ui/resizable.jsx';
 import { ProjectSettingsModal } from './ProjectSettings.jsx';
@@ -14,7 +14,7 @@ import ThreadSide, { useThreadSide } from './ThreadSide.jsx';
 import ProjectDocs, { useProjectDocs } from './ProjectDocs.jsx';
 import { STATUS_LABEL, STATUS_ORDER, useProject } from './useProject.js';
 import { useGatewayMode, useOAuthTokenMode } from '../Gateway.jsx';
-import { ImageThumbs, AttachImageButton, TextWithImages, usePastedImages } from './pastedImages.jsx';
+import { ImageThumbs, AttachImageButton, PostAttachments, TextWithImages, usePastedImages } from './pastedImages.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
 import QuoteReply, { QuoteCards } from '../chat/QuoteReply.jsx';
 import { withQuote, quotesHaveNote } from '../chat/quote.js';
@@ -67,7 +67,10 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
     if (initialThread) setMobileView('panel');
     if (initialTab === 'settings') setSettings('general');
   }, [projectId, initialThread, initialTab]);
-  const writeHash = (p, t) => history.replaceState(null, '', `#p=${projectId}${p === 'context' || p === 'view' ? `&tab=${p}` : ''}${t ? `&t=${t}` : ''}`);
+  const writeHash = (p, t) => {
+    history.replaceState(null, '', `#p=${projectId}${p === 'context' || p === 'view' ? `&tab=${p}` : ''}${t ? `&t=${t}` : ''}`);
+    window.dispatchEvent(new Event('cw-hash')); // replaceState fires no hashchange: tell the presence ping
+  };
   const setPanel = (p) => {
     setPanelState(p);
     writeHash(p, threadId);
@@ -557,7 +560,9 @@ function FeedItem({ e, project, threads, decisions, onSelect, onError, openDoc, 
     case 'chat.post':
       return (
         <div className="msg assistant pj-post">
-          <Md text={b.text} />
+          <Md text={b.text} onThread={(id) => threads[id] && onSelect(id)} />
+          <Edited at={b.edited} />
+          <PostAttachments project={project} attachments={b.attachments} onOpen={openDoc} />
           <AboutLabel ids={aboutIds(b)} threads={threads} onSelect={onSelect} />
         </div>
       );
@@ -588,8 +593,9 @@ function FeedItem({ e, project, threads, decisions, onSelect, onError, openDoc, 
         <div className={`pj-activity kind-${b.kind}`}>
           <AboutLabel ids={e.thread ? [e.thread] : []} threads={threads} onSelect={onSelect} />
           <div>
-            {b.kind !== 'result' && <span className={`pk pk-${b.kind}`}>{b.kind}</span>} <ActivityText text={b.text} />
+            {b.kind !== 'result' && <span className={`pk pk-${b.kind}`}>{b.kind}</span>} <ActivityText text={b.text} /> <Edited at={b.edited} />
           </div>
+          <PostAttachments project={project} attachments={b.attachments} onOpen={openDoc} />
         </div>
       );
     case 'thread.resolved':

@@ -387,6 +387,16 @@ export function ProjectSettingsModal({ project, section, setSection, onClose, on
               <Row label="New threads" hint="The default for threads started from now on. Switch a running thread from its own box">
                 <ModelPicker label="" value={s.models.thread} onChange={(v) => set({ ...s, models: { ...s.models, thread: v } })} />
               </Row>
+              <h4>Schedules</h4>
+              {(project.schedules || []).length ? (
+                project.schedules.map((x) => (
+                  <Row key={x.id} label={x.title || x.prompt.split('\n')[0].slice(0, 60)} hint={`${x.when}${x.nextAt ? ` · next ${new Date(x.nextAt).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : ''}`}>
+                    <Button onClick={() => api(`/api/cprojects/${project.id}/schedules/${x.id}`, { method: 'DELETE' }).then(reload).catch(onError)}>Remove</Button>
+                  </Row>
+                ))
+              ) : (
+                <div className="muted small">None. Ask in the project chat, e.g. "every weekday at 9, summarize open PRs".</div>
+              )}
               <hr />
               <Row label="Continue threads automatically when usage limits reset">
                 <Toggle value={p.continueOnReset !== false} onChange={(v) => setP({ continueOnReset: v })} label="Continue on reset" />
