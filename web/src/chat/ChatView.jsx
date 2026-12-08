@@ -722,7 +722,32 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
   // A wide panel (or one split side by side) needs the room: the rail steps aside.
   const showRail = rail && !projectConversation && (!panel || (roomy && !wide));
   const children = sessions.filter((s) => s.parentId === session.id && s.kind === 'chat');
-  const drawerSession = sessions.find((s) => s.parentId === session.id && s.kind === 'shell');
+  // The chat's terminals (several, as tabs); termId picks the one on screen.
+  const shells = sessions.filter((s) => s.parentId === session.id && s.kind === 'shell');
+  const [termId, setTermId] = useState(null);
+  const [termMin, setTermMin] = useState(false); // drawer folded to its header
+  const drawerSession = shells.find((s) => s.id === termId) || shells[shells.length - 1];
+  const newTerminal = async () => {
+    const s = await onCreate({ cwd: meta.cwd, kind: 'shell', parentId: session.id, name: `${meta.name} terminal ${shells.length + 1}` }, { navigate: false });
+    if (s?.id) setTermId(s.id);
+    setTerminal(true);
+  };
+  const closeTerminal = (id) => api(`/api/sessions/${id}`, { method: 'DELETE' }).catch(onError);
+  const termTabs = shells.length > 0 && (
+    <div className="term-tabs" role="tablist">
+      {shells.map((t, i) => (
+        <span key={t.id} role="tab" aria-selected={t.id === drawerSession?.id} className={`term-tab${t.id === drawerSession?.id ? ' on' : ''}`} onClick={() => setTermId(t.id)}>
+          {i + 1}
+          <button title="Close this terminal" aria-label={`Close terminal ${i + 1}`} onClick={(e) => (e.stopPropagation(), closeTerminal(t.id))}>
+            ✕
+          </button>
+        </span>
+      ))}
+      <IconButton size="sm" title="New terminal" aria-label="New terminal" onClick={newTerminal}>
+        +
+      </IconButton>
+    </div>
+  );
 
   useLayoutEffect(() => {
     const el = listRef.current;
@@ -941,6 +966,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
       const s = await onCreate({ cwd: meta.cwd, kind: 'shell', parentId: session.id, name: `${meta.name} terminal` }, { navigate: false });
       if (!s) return;
     }
+    setTermMin(false);
     setTerminal((t) => !t);
   };
   // The terminal as a side-panel pane: make the chat's shell session if it doesn't exist yet.
@@ -1374,15 +1400,19 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
           />
 
           {terminal && drawerSession && !(panel && (panel === 'terminal' || split === 'terminal')) && (
-            <div className="term-drawer">
+            <div className={`term-drawer${termMin ? ' min' : ''}`}>
               <div className="term-drawer-head">
                 ›_ Terminal · {meta.cwd}
+                {termTabs}
                 <span className="spacer" />
+                <IconButton title={termMin ? 'Restore' : 'Minimize'} aria-label={termMin ? 'Restore terminal' : 'Minimize terminal'} onClick={() => setTermMin((v) => !v)}>
+                  {termMin ? '▴' : '▾'}
+                </IconButton>
                 <IconButton title="Close" onClick={() => setTerminal(false)}>
                   ✕
                 </IconButton>
               </div>
-              <TerminalView key={drawerSession.id} session={drawerSession} onMenu={() => {}} onError={onError} onDeleted={() => setTerminal(false)} />
+              <TerminalView key={drawerSession.id} session={drawerSession} onMenu={() => {}} onError={onError} onDeleted={() => shells.length <= 1 && setTerminal(false)} />
             </div>
           )}
         </div>
@@ -1440,7 +1470,14 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
             taskFocus={taskFocus}
             split={split}
             onSplit={setSplit}
-            terminal={drawerSession && (panel === 'terminal' || split === 'terminal') ? <TerminalView key={drawerSession.id} session={drawerSession} onMenu={() => {}} onError={onError} onDeleted={() => (setSplit((x) => (x === 'terminal' ? null : x)), panel === 'terminal' && setPanel('changes'))} /> : null}
+            terminal={
+              drawerSession && (panel === 'terminal' || split === 'terminal') ? (
+                <div className="term-pane">
+                  {shells.length > 0 && <div className="term-pane-head">{termTabs}</div>}
+                  <TerminalView key={drawerSession.id} session={drawerSession} onMenu={() => {}} onError={onError} onDeleted={() => shells.length <= 1 && (setSplit((x) => (x === 'terminal' ? null : x)), panel === 'terminal' && setPanel('changes'))} />
+                </div>
+              ) : null
+            }
             onStartTerminal={meta.noFolder ? undefined : startTerminal}
           />
         )}

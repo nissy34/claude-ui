@@ -701,6 +701,11 @@ export default function SidePanel({ sessionId, tab, files, titles = {}, onTab, o
             {wide ? '◫' : '⊟'}
           </IconButton>
         )}
+        {tab !== 'terminal' && (
+          <IconButton className="hide-mobile" title="Pop out into its own window" aria-label="Pop out" onClick={() => popOut(sessionId, tab) && onClose()}>
+            ⧉
+          </IconButton>
+        )}
         <IconButton className="hide-mobile" title={wide ? 'Narrower' : 'Wider'} onClick={onWide}>
           {wide ? '⇥' : '⇤'}
         </IconButton>
@@ -728,5 +733,52 @@ export default function SidePanel({ sessionId, tab, files, titles = {}, onTab, o
         <div className="panel-body">{body(tab)}</div>
       )}
     </aside>
+  );
+}
+
+/** Open a pane (Changes, Browser, Tasks, a file or an artifact) in a window of its own. */
+export function popOut(sessionId, tab) {
+  const w = window.open(`${location.pathname}#popout=${sessionId}&pane=${encodeURIComponent(tab)}`, `cw-pane-${sessionId}-${tab}`, 'popup,width=1100,height=780');
+  return !!w;
+}
+
+/** The page a popped-out pane shows: just that pane, full window (main.jsx renders it for #popout=). */
+export function PopoutPane() {
+  const m = /popout=([0-9a-f-]{36})&pane=([^&]+)/i.exec(location.hash) || [];
+  const sessionId = m[1];
+  const [tab, setTab] = useState(() => decodeURIComponent(m[2] || 'changes'));
+  const [err, setErr] = useState('');
+  const [tasks, setTasks] = useState([]);
+  useEffect(() => {
+    if (tab !== 'tasks' || !sessionId) return;
+    const load = () => api(`/api/sessions/${sessionId}/tasks`).then((r) => setTasks(r.tasks || [])).catch(() => {});
+    load();
+    const t = setInterval(load, 3000);
+    return () => clearInterval(t);
+  }, [tab, sessionId]);
+  if (!sessionId) return <div className="panel-empty">Nothing to show.</div>;
+  const onError = (e) => setErr(e?.message || String(e));
+  const title = tab === 'changes' ? 'Changes' : tab === 'browser' ? 'Browser' : tab === 'tasks' ? 'Background tasks' : tab.replace(/^art:/, '').split(/[\\/]/).pop();
+  return (
+    <div className="popout">
+      <div className="panel-head">
+        <span className="popout-title">{title}</span>
+        <span style={{ flex: 1 }} />
+        {err && <span className="set-err" onClick={() => setErr('')}>{err}</span>}
+      </div>
+      <div className="panel-body">
+        {tab === 'changes' ? (
+          <Changes sessionId={sessionId} refreshKey={0} onOpenFile={(p) => setTab(p)} wide />
+        ) : tab === 'tasks' ? (
+          <BackgroundTasks sessionId={sessionId} tasks={tasks} onError={onError} />
+        ) : tab === 'browser' ? (
+          <BrowserView sessionId={sessionId} onError={onError} />
+        ) : tab.startsWith('art:') ? (
+          <ArtifactView sessionId={sessionId} path={tab.slice(4)} refreshKey={0} />
+        ) : (
+          <FileView sessionId={sessionId} path={tab} refreshKey={0} />
+        )}
+      </div>
+    </div>
   );
 }
