@@ -281,6 +281,7 @@
 .pjp-bubble { background: var(--accent-soft); border-radius: var(--r-xl); padding: var(--sp-2h) var(--sp-3h); white-space: pre-wrap; word-break: break-word; }
 .pjp-fwd { font-size: var(--fs-xs); color: var(--muted); margin-bottom: var(--sp-1); }
 .pjp-fwd.left { text-align: left; }
+.pjp-seen { font-size: var(--fs-xs); color: var(--muted); margin-top: var(--sp-1); }
 .pjp-more { margin-left: var(--sp-1); }
 .pjp-time { font-size: var(--fs-xs); color: var(--muted); margin-top: var(--sp-1); }
 .pjp-note { text-align: center; font-size: var(--fs-xs); color: var(--muted); }
