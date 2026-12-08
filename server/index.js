@@ -1896,7 +1896,12 @@ function handleEvents(ws) {
   ws.send(JSON.stringify({ t: 'cprojects', projects: engine.list(), changed: [] }));
   ws.on('message', (raw) => {
     try {
-      if (JSON.parse(raw)?.t === 'presence') attention.seen();
+      const msg = JSON.parse(raw);
+      if (msg?.t === 'presence') {
+        attention.seen();
+        // Projects: the presence line of wakes (here or away, which project or thread is open, local time).
+        engine.seen({ tz: msg.tz, hash: msg.hash });
+      }
     } catch {}
   });
   const ping = setInterval(() => ws.readyState === 1 && ws.ping(), 25_000);

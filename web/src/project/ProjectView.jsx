@@ -14,7 +14,7 @@ import ThreadSide, { useThreadSide } from './ThreadSide.jsx';
 import ProjectDocs, { useProjectDocs } from './ProjectDocs.jsx';
 import { STATUS_LABEL, STATUS_ORDER, useProject } from './useProject.js';
 import { useGatewayMode, useOAuthTokenMode } from '../Gateway.jsx';
-import { ImageThumbs, AttachImageButton, TextWithImages, usePastedImages } from './pastedImages.jsx';
+import { ImageThumbs, AttachImageButton, PostAttachments, TextWithImages, usePastedImages } from './pastedImages.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
 import QuoteReply, { QuoteCards } from '../chat/QuoteReply.jsx';
 import { withQuote, quotesHaveNote } from '../chat/quote.js';
@@ -558,6 +558,7 @@ function FeedItem({ e, project, threads, decisions, onSelect, onError, openDoc, 
       return (
         <div className="msg assistant pj-post">
           <Md text={b.text} />
+          <PostAttachments project={project} attachments={b.attachments} onOpen={openDoc} />
           <AboutLabel ids={aboutIds(b)} threads={threads} onSelect={onSelect} />
         </div>
       );
@@ -590,6 +591,7 @@ function FeedItem({ e, project, threads, decisions, onSelect, onError, openDoc, 
           <div>
             {b.kind !== 'result' && <span className={`pk pk-${b.kind}`}>{b.kind}</span>} <ActivityText text={b.text} />
           </div>
+          <PostAttachments project={project} attachments={b.attachments} onOpen={openDoc} />
         </div>
       );
     case 'thread.resolved':

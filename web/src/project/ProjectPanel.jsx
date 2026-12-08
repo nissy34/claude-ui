@@ -7,7 +7,7 @@ import { confirmDialog, promptDialog } from '../ui/dialogs.jsx';
 import { DecisionCard, Md, MemoryUpdate, PublishedCard, publishedDoc } from './ProjectCards.jsx';
 import { ProjectMemory } from './ProjectFiles.jsx';
 import { projectAction } from './useProject.js';
-import { AttachImageButton, ImageThumbs, TextWithImages, usePastedImages } from './pastedImages.jsx';
+import { AttachImageButton, ImageThumbs, PostAttachments, TextWithImages, usePastedImages } from './pastedImages.jsx';
 import { ProjectUsageRing } from './ProjectUsage.jsx';
 import PrBar, { repoLabels } from '../chat/PrBar.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
@@ -581,6 +581,15 @@ function ThreadPane({ project, threadId, backLabel = 'Threads', onBack, onSelect
               <button disabled={!prevId} onClick={() => (setMenu(false), openThread(prevId))}>Previous thread</button>
               <button disabled={!nextId} onClick={() => (setMenu(false), openThread(nextId))}>Next thread</button>
               <MenuSeparator />
+              <button
+                onClick={async () => {
+                  setMenu(false);
+                  const title = await promptDialog('Rename thread', t.title, { ok: 'Rename' });
+                  if (title?.trim() && title.trim() !== t.title) act('rename', { title: title.trim() });
+                }}
+              >
+                Rename…
+              </button>
               <button onClick={sideQuestion}>Side question…</button>
               <button
                 onClick={async () => {
@@ -677,11 +686,25 @@ function ThreadPane({ project, threadId, backLabel = 'Threads', onBack, onSelect
                 <div key={e.id} className="pjp-msg">
                   {b.kind !== 'result' && <span className={`pk pk-${b.kind}`}>{b.kind}</span>}
                   <Md text={b.text} />
+                  <PostAttachments project={project} attachments={b.attachments} onOpen={docs?.open} />
                   <div className="pjp-time">{new Date(e.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</div>
                 </div>
               );
             case 'decision.requested':
               return <DecisionCard key={e.id} projectId={project.id} decision={decisions[b.id]} threadTitle={t.title} onError={onError} />;
+            case 'thread.renamed':
+              return (
+                <div key={e.id} className="pjp-note">
+                  Renamed to “{b.title}”{e.from?.kind === 'user' ? ' by you' : ''}
+                </div>
+              );
+            case 'pr.comments':
+              if (!b.items?.length) return null;
+              return (
+                <div key={e.id} className="pjp-note">
+                  {b.items.length === 1 ? `New on the PR from @${b.items[0].author || 'someone'}` : `${b.items.length} new comments and reviews on the PR`}
+                </div>
+              );
             case 'pr.updated':
               if (b.quiet) return null;
               return (

@@ -200,7 +200,7 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
     wrap(async (req, res) => {
       const p = project(req);
       const tid = thread(p, req);
-      const types = new Set(['thread.started', 'user.message', 'thread.post', 'checklist.updated', 'decision.requested', 'session.message', 'reminder.set', 'reminder.due', 'thread.resolved', 'thread.reopened', 'pr.updated', 'notice', 'artifact.published']);
+      const types = new Set(['thread.started', 'user.message', 'thread.post', 'checklist.updated', 'decision.requested', 'session.message', 'reminder.set', 'reminder.due', 'thread.resolved', 'thread.reopened', 'pr.updated', 'pr.comments', 'thread.renamed', 'notice', 'artifact.published']);
       const feed = [];
       // Published while nobody was looking: the page opens it when the thread is opened.
       const unseen = new Set((store.get(tid)?.meta.published || []).filter((x) => x.seen === false).map((x) => x.path));
@@ -317,6 +317,9 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
         }
         case 'model':
           await engine.setThreadModel(p, tid, req.body?.model);
+          break;
+        case 'rename':
+          engine.renameThread(p, tid, req.body?.title, { by: 'user' });
           break;
         case 'message': {
           // "/model sonnet", "/effort high", "/mode plan": set like the pickers, as in a chat.
