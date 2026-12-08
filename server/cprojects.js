@@ -2375,14 +2375,14 @@ export class Project {
       // shell or web), only the project tools. Work on the code goes to threads.
       cfg.tools = '';
       cfg.addDirs = [];
-      cfg.disallowed = ['mcp__sessions'];
+      cfg.disallowed = ['mcp__sessions', 'mcp__ui__suggest_tasks', 'mcp__ui__report_review'];
       cfg.allowed = ['mcp__project', 'mcp__ui__publish_artifact'];
     } else {
       cfg.allowed = ['mcp__project'];
       // update_checklist is a thread's one task list (pinned above the user's composer). The CLI's
       // own todo tools keep a second, invisible list and nudge the model toward it, so the pinned
       // one went stale: turn them off. (TaskStop/TaskOutput for background jobs stay.)
-      cfg.disallowed = ['mcp__sessions', ...CLI_TODO_TOOLS];
+      cfg.disallowed = ['mcp__sessions', 'mcp__ui__suggest_tasks', 'mcp__ui__report_review', ...CLI_TODO_TOOLS];
       const net = networkSettings(this.settings.network, config.internalUrl && process.env.CW_PROJECT_HOOKS !== '0' ? `${config.internalUrl}/internal/cproject/webfetch` : null);
       const settings = { ...(net.sandbox ? { sandbox: net.sandbox } : {}) };
       const perms = { ...net.permissions };
@@ -3043,7 +3043,7 @@ export class ProjectEngine {
     const run = (async () => {
       const t = p.state.threads[s.id];
       const branch = t?.branch || s.meta.worktree?.branch || null;
-      const wt = await createWorktree(top, t?.title || s.meta.name, { fresh: true, ...(branch ? { branch } : {}) });
+      const wt = await createWorktree(top, t?.title || s.meta.name, { project: true, fresh: true, ...(branch ? { branch } : {}) });
       s.meta.worktrees = [...(s.meta.worktrees || []).filter((w) => !same(w)), wt];
       this.store.save();
       p.append({ type: 'worktree.created', thread: s.id, body: { branch: wt.branch, path: wt.path, repo: path.basename(top), extra: true } });
@@ -3153,7 +3153,7 @@ export class ProjectEngine {
       if (folder && fs.existsSync(folder) && p.settings.policy.worktrees && (await isGitRepo(folder))) {
         // Same folder as before when possible, so the conversation (stored per folder by the CLI) resumes.
         // Same branch name as before too, so it still matches its worktrees in other repos.
-        const wt = await createWorktree(folder, p.state.threads[sid]?.title || s.meta.name, { at: s.meta.worktree?.path, ...(p.state.threads[sid]?.branch ? { branch: p.state.threads[sid].branch } : {}) });
+        const wt = await createWorktree(folder, p.state.threads[sid]?.title || s.meta.name, { project: true, at: s.meta.worktree?.path, ...(p.state.threads[sid]?.branch ? { branch: p.state.threads[sid].branch } : {}) });
         if (wt.path !== s.meta.worktree?.path) s.meta.claudeSessionId = null;
         s.meta.worktree = wt;
         s.meta.cwd = wt.path;

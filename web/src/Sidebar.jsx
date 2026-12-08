@@ -58,7 +58,7 @@ export function baseName(p) {
   return (p || '').split(/[\\/]/).filter(Boolean).pop() || p;
 }
 
-export default function Sidebar({ sessions, activeId, onSelect, onCreate, onNewChat, onHistory, onSettings, onArtifacts, onScheduled, onSearch, onCustomize, onLogout, onClose, onCollapse, onError, cprojects = [], activeProjectId, onOpenProject, onNewProject }) {
+export default function Sidebar({ sessions, activeId, splitId, onSplit, onSelect, onCreate, onNewChat, onHistory, onSettings, onArtifacts, onScheduled, onSearch, onCustomize, onLogout, onClose, onCollapse, onError, cprojects = [], activeProjectId, onOpenProject, onNewProject }) {
   const [q, setQ] = useState('');
   const [showArchived, setShowArchived] = useState(false);
   const [collapsed, setCollapsed] = useState(() => {
@@ -70,6 +70,23 @@ export default function Sidebar({ sessions, activeId, onSelect, onCreate, onNewC
   });
   const [menu, setMenu] = useState(null);
   const [theme, setTheme] = useState(getThemePref);
+  // Group and sort (like Desktop's menu on the session list): by folder, status or none; by recent
+  // activity, creation or name. Kept in this browser.
+  const [view, setViewState] = useState(() => {
+    try {
+      return { group: 'folder', sort: 'activity', ...JSON.parse(localStorage.getItem('cw.sideView') || '{}') };
+    } catch {
+      return { group: 'folder', sort: 'activity' };
+    }
+  });
+  const setView = (patch) =>
+    setViewState((v) => {
+      const next = { ...v, ...patch };
+      try {
+        localStorage.setItem('cw.sideView', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
 
   const toggleGroup = (p) => {
     const next = { ...collapsed, [p]: !collapsed[p] };
@@ -98,10 +115,18 @@ export default function Sidebar({ sessions, activeId, onSelect, onCreate, onNewC
       while (s.parentId && byId.has(s.parentId) && !seen.has(s.id)) (seen.add(s.id), (s = byId.get(s.parentId)));
       return s;
     };
+    const cmp =
+      view.sort === 'name' ? (a, b) => (a.name || '').localeCompare(b.name || '') : view.sort === 'created' ? (a, b) => (b.createdAt || 0) - (a.createdAt || 0) : (a, b) => b.lastActivity - a.lastActivity;
+    const STATUS = { waiting: 'Needs you', busy: 'Working' };
+    const keyOf = (s) => {
+      const r = rootOf(s);
+      if (view.group === 'none') return '\u0000all';
+      if (view.group === 'status') return '\u0000' + (STATUS[r.state] || (r.pr?.state === 'MERGED' ? 'Merged' : 'Idle'));
+      return r.project || r.cwd;
+    };
     const byProject = new Map();
     for (const s of visible) {
-      const r = rootOf(s);
-      const p = r.project || r.cwd;
+      const p = keyOf(s);
       if (!byProject.has(p)) byProject.set(p, []);
       byProject.get(p).push(s);
     }
@@ -120,11 +145,23 @@ export default function Sidebar({ sessions, activeId, onSelect, onCreate, onNewC
         rows.push({ s, depth });
         (children.get(s.id) || []).sort((a, b) => a.createdAt - b.createdAt).forEach((c) => add(c, depth + 1));
       };
-      roots.sort((a, b) => b.lastActivity - a.lastActivity).forEach((s) => add(s, 0));
-      out.push({ path: p, name: list[0] && rootOf(list[0]).noFolder ? 'No folder' : baseName(p), rows, latest: Math.max(...list.map((s) => s.lastActivity)) });
+      roots.sort(cmp).forEach((s) => add(s, 0));
+      const synthetic = p.startsWith('\u0000');
+      out.push({
+        path: p,
+        synthetic,
+        flat: view.group === 'none',
+        name: synthetic ? p.slice(1) : list[0] && rootOf(list[0]).noFolder ? 'No folder' : baseName(p),
+        rows,
+        latest: Math.max(...list.map((s) => s.lastActivity)),
+      });
     }
-    return out.sort((a, b) => b.latest - a.latest);
-  }, [sessions, q, showArchived]);
+    if (view.group === 'status') {
+      const order = ['Needs you', 'Working', 'Idle', 'Merged'];
+      return out.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
+    }
+    return view.sort === 'name' ? out.sort((a, b) => a.name.localeCompare(b.name)) : out.sort((a, b) => b.latest - a.latest);
+  }, [sessions, q, showArchived, view]);
 
   const archivedCount = sessions.filter((s) => s.archived).length;
   const pinned = useMemo(() => (showArchived || q ? [] : sessions.filter((s) => s.pinned && !s.archived && !(s.kind === 'shell' && s.parentId)).sort((a, b) => b.lastActivity - a.lastActivity)), [sessions, showArchived, q]);
@@ -150,9 +187,9 @@ export default function Sidebar({ sessions, activeId, onSelect, onCreate, onNewC
       key={keyPrefix + s.id}
       role="button"
       tabIndex={0}
-      className={`session-row ${s.id === activeId ? 'active' : ''} ${depth ? 'child' : ''} ${menu === 'row:' + keyPrefix + s.id ? 'menu-open' : ''}`}
+      className={`session-row ${s.id === activeId || s.id === splitId ? 'active' : ''} ${depth ? 'child' : ''} ${menu === 'row:' + keyPrefix + s.id ? 'menu-open' : ''}`}
       style={depth > 1 ? { paddingLeft: 26 + (depth - 1) * 14 } : undefined}
-      onClick={() => onSelect(s.id)}
+      onClick={(e) => (e.altKey && onSplit && s.kind === 'chat' ? onSplit(s.id) : onSelect(s.id))}
       onKeyDown={(e) => e.key === 'Enter' && onSelect(s.id)}
       onContextMenu={(e) => (e.preventDefault(), setMenu('row:' + keyPrefix + s.id))}
       title={s.cwd}
@@ -194,6 +231,11 @@ export default function Sidebar({ sessions, activeId, onSelect, onCreate, onNewC
             <button onClick={() => rowAction(s, 'rename')}>
               Rename <kbd>R</kbd>
             </button>
+            {onSplit && s.kind === 'chat' && s.id !== activeId && (
+              <button className="hide-mobile" onClick={() => (setMenu(null), onSplit(s.id))} title="Alt+click a chat does the same">
+                Open in split view
+              </button>
+            )}
             <div className="sep" />
             <button onClick={() => rowAction(s, 'archive')}>
               {s.archived ? 'Unarchive' : 'Archive'} <kbd>A</kbd>
@@ -270,10 +312,56 @@ export default function Sidebar({ sessions, activeId, onSelect, onCreate, onNewC
           </div>
         )}
         {!q && !showArchived && <ProjectList projects={cprojects} activeId={activeProjectId} onOpen={onOpenProject} onNew={onNewProject} onError={onError} onDeleted={() => onSelect(null)} />}
-        {groups.length > 0 && !q && <div className="section-head">Chats</div>}
+        {groups.length > 0 && !q && (
+          <div className="section-head side-chats-head">
+            <span>Chats</span>
+            <div className="menu-wrap">
+              <IconButton size="sm" className={menu === 'view' ? 'keep' : ''} title="Group and sort" aria-label="Group and sort" onClick={() => setMenu(menu === 'view' ? null : 'view')}>
+                ⇅
+              </IconButton>
+              {menu === 'view' && (
+                <Menu place="down">
+                  <div className="menu-head">Group by</div>
+                  {[
+                    ['folder', 'Folder'],
+                    ['status', 'Status'],
+                    ['none', 'None'],
+                  ].map(([id, label]) => (
+                    <button key={id} role="menuitemradio" aria-checked={view.group === id} onClick={() => setView({ group: id })}>
+                      <span className="check">{view.group === id ? '✓' : ''}</span>
+                      {label}
+                    </button>
+                  ))}
+                  <div className="sep" />
+                  <div className="menu-head">Sort by</div>
+                  {[
+                    ['activity', 'Recent activity'],
+                    ['created', 'Date created'],
+                    ['name', 'Name'],
+                  ].map(([id, label]) => (
+                    <button key={id} role="menuitemradio" aria-checked={view.sort === id} onClick={() => setView({ sort: id })}>
+                      <span className="check">{view.sort === id ? '✓' : ''}</span>
+                      {label}
+                    </button>
+                  ))}
+                </Menu>
+              )}
+            </div>
+          </div>
+        )}
         {groups.length === 0 && !(cprojects.length && !q && !showArchived) && <div className="side-empty">{q ? 'No matching chats' : showArchived ? 'No archived chats' : 'No chats yet. Start one with New chat.'}</div>}
         {groups.map((g) => (
           <div key={g.path} className="group">
+            {g.flat ? null : g.synthetic ? (
+              <div className="group-head">
+                <span className="chev" onClick={() => toggleGroup(g.path)}>
+                  {collapsed[g.path] ? '▸' : '▾'}
+                </span>
+                <span className="gname" onClick={() => toggleGroup(g.path)}>
+                  {g.name}
+                </span>
+              </div>
+            ) : (
             <div className="group-head">
               <span className="chev" onClick={() => toggleGroup(g.path)}>
                 {collapsed[g.path] ? '▸' : '▾'}
@@ -291,7 +379,8 @@ export default function Sidebar({ sessions, activeId, onSelect, onCreate, onNewC
                 {menu === g.path && <ProjectMenu path={g.path} onClose={() => setMenu(null)} onCreate={onCreate} onHistory={onHistory} />}
               </div>
             </div>
-            {!collapsed[g.path] &&
+            )}
+            {(g.flat || !collapsed[g.path]) &&
               g.rows.map(({ s, depth }) => (
                 <Row key={s.id} s={s} depth={depth} />
               ))}

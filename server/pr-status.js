@@ -12,7 +12,7 @@ const FIELDS = BASIC + ',mergeable,mergeStateStatus,autoMergeRequest';
 const FIELD_ERROR = /unknown json field|doesn't exist on type|cannot query field/i;
 
 /** `extra` is the chat environment's variables (e.g. GH_HOST, GH_ENTERPRISE_TOKEN), so gh signs in as it does in the chat. */
-function gh(cwd, args, extra = {}) {
+export function gh(cwd, args, extra = {}) {
   const env = { ...process.env, ...extra, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' };
   return new Promise((resolve, reject) => {
     execFile(GH, args, { cwd, env, timeout: 20_000, maxBuffer: 5 << 20, windowsHide: true }, (err, stdout, stderr) => {

@@ -4,6 +4,12 @@ import { api, wsUrl } from '../api.js';
 import ArtifactsGallery from '../ArtifactsGallery.jsx';
 import { buildItems, lastTodos, isPublishTool, isPinViewTool, isPlanTool, publishedPath, publishedTitle, localPageFromUrl } from './model.js';
 import { renderMarkdown } from './markdown.js';
+import SuggestedTasks from './SuggestedTasks.jsx';
+import InstructionsDialog from './InstructionsDialog.jsx';
+import FileMenu from './FileMenu.jsx';
+import { FolderBrowser } from '../project/FolderBrowser.jsx';
+import FindBar from './FindBar.jsx';
+import ReviewCard from './ReviewCard.jsx';
 import ToolCard, { Todos, ToolGroup, ImageLightbox } from './ToolCard.jsx';
 import Permission from './Permission.jsx';
 import { Elicitation, McpSignInBar, startSignIn, needsSignIn, deliverCallback, LOCAL_CALLBACK } from './McpAuth.jsx';
@@ -12,7 +18,7 @@ import QuoteReply, { BubbleQuotes } from './QuoteReply.jsx';
 import { splitQuote } from './quote.js';
 import Linkify from './Linkify.jsx';
 import { MentionText, chatToken } from './mentions.jsx';
-import { getPrefs } from '../prefs.js';
+import { getPrefs, rememberFolderMode } from '../prefs.js';
 import SidePanel from './SidePanel.jsx';
 import SessionRail from './SessionRail.jsx';
 import { isLive as taskLive, BackgroundPill } from './BackgroundTasks.jsx';
@@ -54,9 +60,9 @@ function Markdown({ text, streaming }) {
 }
 
 function Thinking({ text, streaming }) {
-  const { verbose } = React.useContext(ChatCtx);
-  const [open, setOpen] = useState(verbose);
-  useEffect(() => setOpen(verbose), [verbose]);
+  const { showThinking } = React.useContext(ChatCtx);
+  const [open, setOpen] = useState(!!showThinking);
+  useEffect(() => setOpen(!!showThinking), [showThinking]);
   return (
     <div className="thinking">
       <button className="thinking-head" onClick={() => setOpen((o) => !o)}>
@@ -177,7 +183,7 @@ function QueuedMessage({ item, busy, onNow, onEdit, onRemove, onOpen, chats }) {
         )}
       </div>
       <div className="queued-row">
-        <span className="queued-tag">{item.now ? 'Sending…' : busy ? 'Queued' : 'Waiting to send'}</span>
+        <span className="queued-tag">{item.now ? 'Sending…' : busy ? (item.steer ? 'Claude reads it after its current step' : 'Queued') : 'Waiting to send'}</span>
         {!item.now && (
           <>
             <Button size="sm" onClick={onNow} title={busy ? 'Stop what Claude is doing and send this now' : 'Send this now'}>
@@ -238,7 +244,8 @@ function UserMessage({ item, canEdit, onEdit, onOpen, onFork, chats }) {
         </div>
       )}
       {item.from?.role === 'project' && <div className="from-label">{item.from.name === 'You (project)' ? 'From you, via the project' : `From the project · ${item.from.name}`}</div>}
-      {item.from && item.from.role !== 'desktop' && item.from.role !== 'project' && (
+      {item.from?.role === 'github' && <div className="from-label">{item.from.name}</div>}
+      {item.from && item.from.role !== 'desktop' && item.from.role !== 'project' && item.from.role !== 'github' && (
         <div className="from-label">
           {KIND_NAME[item.from.kind] || 'From'} {ROLE_NAME[item.from.role] || 'chat'}{' '}
           <button className="linklike" onClick={() => onOpen?.(item.from.id)} title="Open that chat">
@@ -248,6 +255,7 @@ function UserMessage({ item, canEdit, onEdit, onOpen, onFork, chats }) {
           {item.from.kind === 'reply' && <span className="from-hint"> · answered the question Claude was waiting on</span>}
         </div>
       )}
+      {item.steered && <div className="from-label">Sent while Claude was working · read after its current step</div>}
       <div className="bubble">
         <BubbleQuotes quotes={quoted} split={split} />
         <SentImages images={item.images} />
@@ -380,7 +388,10 @@ function InfoDialog({ meta, onClose, onSignIn }) {
   );
 }
 
-export default function ChatView({ session, sessions, onSelect, onCreate, onMenu, onError, onDeleted, onSettings, projectBar, projectConversation, onMoveToProject }) {
+export default function ChatView({ session, sessions, onSelect, onCreate, onMenu, onError, onDeleted, onSettings, projectBar, projectConversation, onMoveToProject, focused = true }) {
+  // In split view only the focused chat takes the keyboard shortcuts.
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
   // A Project thread can show its Conversation (posts and cards) instead of the full Work log.
   const [projectView, setProjectView] = useState('log');
   const [events, setEvents] = useState([]);
@@ -444,7 +455,21 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
   const [oauth, setOauth] = useState(session.oauth || []);
   const [insert, setInsert] = useState(null); // {text, key}: put a queued message back in the box
   const [side, setSide] = useState(null); // { q } while the side chat is open
-  const [verbose, setVerbose] = useState(() => localStorage.getItem('cw.verbose') === '1');
+  // Other panes (browser element picker, file path menus) put text in this chat's message box.
+  useEffect(() => {
+    const on = (e) => e.detail?.sessionId === session.id && e.detail.text && setInsert({ text: e.detail.text, inline: !!e.detail.inline, key: `ext-${Date.now()}` });
+    window.addEventListener('cw-composer-insert', on);
+    return () => window.removeEventListener('cw-composer-insert', on);
+  }, [session.id]);
+  const [find, setFind] = useState(0); // Find bar: 0 closed, else a counter (Ctrl+F again refocuses)
+  const [addFolder, setAddFolder] = useState(false); // Add folder browser
+  const [instr, setInstr] = useState(null); // Instructions and memory dialog: 'instructions' | 'memory'
+  // View modes (Ctrl+O cycles, like Desktop): normal, thinking (thinking open, tools folded), verbose.
+  const [viewMode, setViewMode] = useState(() => {
+    const v = localStorage.getItem('cw.verbose');
+    return v === '1' ? 'verbose' : v === 'thinking' ? 'thinking' : 'normal';
+  });
+  const verbose = viewMode === 'verbose';
   const [quote, setQuote] = useState([]); // passages quoted into the main message box, one card each
   const [tasks, setTasks] = useState([]); // background shells, Monitor watches and agents
   const [taskFocus, setTaskFocus] = useState(null);
@@ -605,7 +630,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
   // Fold runs of tool calls into one summary row ("Edited app.js, ran 2 commands"), like Desktop.
   // Calls that ask for something or show their own card stay on their own.
   const rows = useMemo(() => {
-    const ALONE = new Set(['TodoWrite', 'Task', 'Agent', 'ExitPlanMode', 'AskUserQuestion', 'EnterPlanMode']);
+    const ALONE = new Set(['TodoWrite', 'Task', 'Agent', 'ExitPlanMode', 'AskUserQuestion', 'EnterPlanMode', 'mcp__ui__suggest_tasks', 'mcp__ui__report_review']);
     const groupable = (it) =>
       it.type === 'tool' &&
       !ALONE.has(it.name) &&
@@ -661,6 +686,10 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
   const barPr = prLive !== undefined ? prLive : meta.pr;
   // Resume shows on an exit error only while it is the latest thing in the chat.
   const lastResumable = busy ? -1 : rows.findLastIndex((r) => ['error', 'user', 'text', 'tool', 'group'].includes(r.type));
+  // Try again: only under the latest turn, when it ended in an error that wasn't a Stop.
+  const lastResult = busy ? -1 : rows.findLastIndex((r) => r.type === 'result' || r.type === 'user');
+  const retryable = (it) => it.isError && !/^interrupted$/i.test(it.text || '') && !['error_max_turns'].includes(it.subtype);
+  const modelGone = (t) => /model[^.]{0,80}(not (found|available|supported)|unavailable|does not exist|isn't available|no longer)|not_found_error.*model|invalid model/i.test(t || '');
   // Rows added after the chat opened always show; only the history above them is held back.
   useEffect(() => {
     if (hidden == null && loaded && rows.length) setHidden(Math.max(0, rows.length - PAGE_ROWS));
@@ -693,7 +722,32 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
   // A wide panel (or one split side by side) needs the room: the rail steps aside.
   const showRail = rail && !projectConversation && (!panel || (roomy && !wide));
   const children = sessions.filter((s) => s.parentId === session.id && s.kind === 'chat');
-  const drawerSession = sessions.find((s) => s.parentId === session.id && s.kind === 'shell');
+  // The chat's terminals (several, as tabs); termId picks the one on screen.
+  const shells = sessions.filter((s) => s.parentId === session.id && s.kind === 'shell');
+  const [termId, setTermId] = useState(null);
+  const [termMin, setTermMin] = useState(false); // drawer folded to its header
+  const drawerSession = shells.find((s) => s.id === termId) || shells[shells.length - 1];
+  const newTerminal = async () => {
+    const s = await onCreate({ cwd: meta.cwd, kind: 'shell', parentId: session.id, name: `${meta.name} terminal ${shells.length + 1}` }, { navigate: false });
+    if (s?.id) setTermId(s.id);
+    setTerminal(true);
+  };
+  const closeTerminal = (id) => api(`/api/sessions/${id}`, { method: 'DELETE' }).catch(onError);
+  const termTabs = shells.length > 0 && (
+    <div className="term-tabs" role="tablist">
+      {shells.map((t, i) => (
+        <span key={t.id} role="tab" aria-selected={t.id === drawerSession?.id} className={`term-tab${t.id === drawerSession?.id ? ' on' : ''}`} onClick={() => setTermId(t.id)}>
+          {i + 1}
+          <button title="Close this terminal" aria-label={`Close terminal ${i + 1}`} onClick={(e) => (e.stopPropagation(), closeTerminal(t.id))}>
+            ✕
+          </button>
+        </span>
+      ))}
+      <IconButton size="sm" title="New terminal" aria-label="New terminal" onClick={newTerminal}>
+        +
+      </IconButton>
+    </div>
+  );
 
   useLayoutEffect(() => {
     const el = listRef.current;
@@ -712,7 +766,10 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
   };
 
   const answer = (a) => send({ t: 'perm', ...a });
-  const setMode = (mode) => send({ t: 'mode', mode });
+  const setMode = (mode) => {
+    send({ t: 'mode', mode });
+    if (session.kind !== 'terminal' && !meta.cproject && mode !== 'bypassPermissions') rememberFolderMode(meta.project || meta.cwd, mode);
+  };
   const submit = (text, images, refs) => {
     const btw = /^\/btw(?:\s+([\s\S]*))?$/.exec((text || '').trim());
     if (btw && !images?.length) {
@@ -787,6 +844,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
         openPanel(key);
       },
       openBrowser: () => openPanel('browser'),
+      sessionId: session.id,
       openTask: (id) => {
         setTaskFocus(id);
         openPanel('tasks');
@@ -797,11 +855,13 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
       allowDenied: (toolUseId) => send({ t: 'allow_denied', toolUseId }),
       parentId: meta.parentId || null,
       verbose,
+      showThinking: viewMode !== 'normal',
     }),
-    [meta.cwd, meta.parentId, onSelect, verbose, bgTasks, send]
+    [meta.cwd, meta.parentId, onSelect, verbose, viewMode, bgTasks, send, session.id]
   );
   useEffect(() => {
     const onKey = (e) => {
+      if (!focusedRef.current) return;
       if ((e.ctrlKey || e.metaKey) && e.key === ';') {
         e.preventDefault();
         setSide((v) => (v ? null : { q: '', key: Date.now() }));
@@ -860,13 +920,13 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
       onError(e);
     }
   };
-  const toggleVerbose = () =>
-    setVerbose((v) => {
-      try {
-        localStorage.setItem('cw.verbose', v ? '0' : '1');
-      } catch {}
-      return !v;
-    });
+  const pickView = (m) => {
+    try {
+      localStorage.setItem('cw.verbose', m === 'verbose' ? '1' : m === 'thinking' ? 'thinking' : '0');
+    } catch {}
+    setViewMode(m);
+  };
+  const toggleVerbose = () => pickView({ normal: 'thinking', thinking: 'verbose', verbose: 'normal' }[viewMode] || 'normal');
   const exportChat = () => {
     const out = [`# ${meta.name}`, '', `Folder: ${meta.cwd}`, ''];
     for (const it of items) {
@@ -889,10 +949,13 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
     const onKey = (e) => {
       const mod = e.ctrlKey || e.metaKey;
       const k = keysRef.current;
+      if (!focusedRef.current) return;
       if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'o') (e.preventDefault(), k.toggleVerbose());
       else if (e.ctrlKey && e.key === '`') (e.preventDefault(), k.toggleTerminal());
       else if (mod && e.shiftKey && e.key.toLowerCase() === 'd') (e.preventDefault(), k.panel && k.panel !== 'browser' ? setPanel(null) : openPanel('changes'));
       else if (mod && e.shiftKey && e.key.toLowerCase() === 'b') (e.preventDefault(), k.panel === 'browser' ? setPanel(null) : openPanel('browser'));
+      // Find in this chat; a terminal keeps its own Ctrl+F.
+      else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f' && !e.target?.closest?.('.xterm, .side-panel')) (e.preventDefault(), setFind((f) => f + 1));
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -903,6 +966,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
       const s = await onCreate({ cwd: meta.cwd, kind: 'shell', parentId: session.id, name: `${meta.name} terminal` }, { navigate: false });
       if (!s) return;
     }
+    setTermMin(false);
     setTerminal((t) => !t);
   };
   // The terminal as a side-panel pane: make the chat's shell session if it doesn't exist yet.
@@ -930,6 +994,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
       <div className="chat-shell">
         <div className="chat-view">
           {side && <SideChat key={side.key} sessionId={session.id} initial={side.q} onClose={() => setSide(null)} />}
+          {instr && <InstructionsDialog sessionId={session.id} initial={instr} busy={busy} onPrompt={(t) => submit(t, [])} onClose={() => setInstr(null)} onError={onError} />}
           <div className="topbar">
             <IconButton className="menu-btn" onClick={onMenu} aria-label="Menu">
               ☰
@@ -1012,9 +1077,25 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
                       <button onClick={() => (setMenu(false), window.open(meta.teamsUrl, '_blank', 'noopener'))}>Open its Teams thread ↗</button>
                     )}
                     <button onClick={() => (setMenu(false), exportChat())}>Export as Markdown</button>
-                    <button onClick={() => (setMenu(false), toggleVerbose())}>
-                      {verbose ? 'Normal view' : 'Verbose view'} <kbd>Ctrl O</kbd>
+                    <div className="menu-head">
+                      Transcript view <kbd>Ctrl O</kbd>
+                    </div>
+                    {[
+                      ['normal', 'Normal', 'Tool calls folded, replies in full'],
+                      ['thinking', 'Thinking', "Also opens Claude's thinking"],
+                      ['verbose', 'Verbose', 'Every tool call and step'],
+                    ].map(([id, label, desc]) => (
+                      <button key={id} role="menuitemradio" aria-checked={viewMode === id} className={viewMode === id ? 'on' : ''} title={desc} onClick={() => (setMenu(false), pickView(id))}>
+                        {viewMode === id ? '✓ ' : ''}
+                        {label}
+                      </button>
+                    ))}
+                    <div className="sep" />
+                    <button onClick={() => (setMenu(false), setFind((f) => f + 1))}>
+                      Find in chat <kbd>Ctrl F</kbd>
                     </button>
+                    {!meta.noFolder && <button onClick={() => (setMenu(false), setInstr('instructions'))}>Instructions and memory…</button>}
+                    {meta.claudeSessionId && <button onClick={() => (setMenu(false), copyText(meta.claudeSessionId))}>Copy session ID</button>}
                     <button onClick={archive}>{meta.archived ? 'Unarchive' : 'Archive'}</button>
                     {meta.live && <button onClick={() => (setMenu(false), send({ t: 'stop' }))}>Stop Claude process</button>}
                     {!gateway && !oauthToken && <button onClick={() => (setMenu(false), relogin())}>Log in to Claude again</button>}
@@ -1030,6 +1111,23 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
 
           {typeof projectBar === 'function' ? projectBar({ view: projectView, setView: setProjectView }) : projectBar}
           {projectView === 'conversation' && projectConversation}
+          {addFolder && (
+            <FolderBrowser
+              start={meta.project || meta.cwd}
+              taken={[meta.cwd, ...(meta.addDirs || [])]}
+              onClose={() => setAddFolder(false)}
+              onPick={(add) => {
+                setAddFolder(false);
+                api(`/api/sessions/${session.id}/folders`, { method: 'POST', body: { add } }).catch(onError);
+              }}
+            />
+          )}
+          <FileMenu sessionId={session.id} cwd={meta.cwd} onOpen={(p) => ctx.openFile(p)} onAttach={(text) => setInsert({ text, inline: true, key: `at-${Date.now()}` })} />
+          {find > 0 && !(projectView === 'conversation' && projectConversation) && (
+            <div className="find-anchor">
+              <FindBar key={find} rows={rows} listRef={listRef} start={start} reveal={(row) => setHidden(Math.max(0, row - 2))} onClose={() => setFind(0)} />
+            </div>
+          )}
           <div className={`messages ${projectView === 'conversation' && projectConversation ? 'is-hidden' : ''}`} ref={listRef} onScroll={onScroll}>
             <div className="messages-inner">
               {!loaded && conn !== 'gone' && <LoadingTranscript />}
@@ -1047,11 +1145,17 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
               )}
               {visibleRows.map((it, i) => {
                 const n = start + i;
-                switch (it.type) {
+                const el = (() => { switch (it.type) {
                   case 'group':
                     return <ToolGroup key={it.key} tools={it.tools} cwd={meta.cwd} />;
                   case 'user':
-                    return <UserMessage key={`u${it.index}`} item={it} canEdit={!busy && conn === 'open' && !it.from} onEdit={(index, text) => send({ t: 'edit', index, text })} onFork={busy ? null : fork} onOpen={(id) => sessions?.some((x) => x.id === id) && onSelect?.(id)} chats={chatList} />;
+                    if (it.retry)
+                      return (
+                        <div key={`u${it.index}`} className="notice">
+                          ↻ Tried again
+                        </div>
+                      );
+                    return <UserMessage key={`u${it.index}`} item={it} canEdit={!busy && conn === 'open' && !it.from && !it.steered} onEdit={(index, text) => send({ t: 'edit', index, text })} onFork={busy ? null : fork} onOpen={(id) => sessions?.some((x) => x.id === id) && onSelect?.(id)} chats={chatList} />;
                   case 'text':
                     return (
                       <div key={it.key || n} className="msg assistant">
@@ -1068,6 +1172,10 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
                   case 'thinking':
                     return <Thinking key={it.key || n} text={it.text} streaming={it.streaming} />;
                   case 'tool':
+                    if (it.name === 'mcp__ui__report_review' && !it.result?.isError)
+                      return <ReviewCard key={it.id} item={it} busy={busy} onSend={(t) => submit(t, [])} onOpenChanges={() => openPanel('changes')} />;
+                    if (it.name === 'mcp__ui__suggest_tasks' && !it.result?.isError)
+                      return <SuggestedTasks key={it.id} item={it} meta={meta} busy={busy} onCreate={onCreate} onSend={(t) => submit(t, [])} onOpen={(id) => onSelect?.(id)} />;
                     return (
                       <ToolCard key={it.id} item={it} cwd={meta.cwd}>
                         {it.perm && !(it.perm.done === 'allow' && it.perm.tool !== 'AskUserQuestion' && !verbose) && <Permission perm={it.perm} cwd={meta.cwd} onAnswer={answer} onMode={setMode} showBody={false} />}
@@ -1082,6 +1190,18 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
                       <div key={n} className={`turn-end ${it.isError ? 'err' : ''}`}>
                         {it.isError ? it.text || `Stopped (${it.subtype})` : null}
                         {!it.isError && <span className="muted">{[fmtDuration(it.durationMs), it.cost ? `$${it.cost.toFixed(3)}` : ''].filter(Boolean).join(' · ')}</span>}
+                        {n === lastResult && retryable(it) && (
+                          <span className="retry-row">
+                            <Button size="sm" disabled={conn !== 'open'} onClick={() => send({ t: 'retry' })}>
+                              ↻ Try again
+                            </Button>
+                            {modelGone(it.text) && (
+                              <Button size="sm" disabled={conn !== 'open'} onClick={() => send({ t: 'retry', model: '' })} title="Switch this chat to the default model and try again">
+                                Switch to the default model
+                              </Button>
+                            )}
+                          </span>
+                        )}
                       </div>
                     );
                   case 'error':
@@ -1114,7 +1234,13 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
                     );
                   default:
                     return null;
-                }
+                } })();
+                // A box-less wrapper so Find can locate and scroll to row n.
+                return el ? (
+                  <div key={el.key ?? n} data-row={n} className="tr-row">
+                    {el}
+                  </div>
+                ) : null;
               })}
               {authProblem && !busy && (
                 <div className="perm">
@@ -1239,6 +1365,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
             </div>
           )}
           <Composer
+            focused={focused}
             sessionId={session.id}
             initialDraft={meta.draft}
             quote={quote}
@@ -1250,6 +1377,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
             onStop={() => send({ t: 'interrupt' })}
             mode={meta.permissionMode || 'default'}
             onMode={setMode}
+            onAddFolder={session.kind === 'chat' && !meta.cproject ? () => setAddFolder(true) : undefined}
             model={meta.model || ''}
             activeModel={meta.activeModel}
             onModel={(model) => send({ t: 'model', model })}
@@ -1272,21 +1400,26 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
           />
 
           {terminal && drawerSession && !(panel && (panel === 'terminal' || split === 'terminal')) && (
-            <div className="term-drawer">
+            <div className={`term-drawer${termMin ? ' min' : ''}`}>
               <div className="term-drawer-head">
                 ›_ Terminal · {meta.cwd}
+                {termTabs}
                 <span className="spacer" />
+                <IconButton title={termMin ? 'Restore' : 'Minimize'} aria-label={termMin ? 'Restore terminal' : 'Minimize terminal'} onClick={() => setTermMin((v) => !v)}>
+                  {termMin ? '▴' : '▾'}
+                </IconButton>
                 <IconButton title="Close" onClick={() => setTerminal(false)}>
                   ✕
                 </IconButton>
               </div>
-              <TerminalView key={drawerSession.id} session={drawerSession} onMenu={() => {}} onError={onError} onDeleted={() => setTerminal(false)} />
+              <TerminalView key={drawerSession.id} session={drawerSession} onMenu={() => {}} onError={onError} onDeleted={() => shells.length <= 1 && setTerminal(false)} />
             </div>
           )}
         </div>
         {showRail && (
           <SessionRail
             sessionId={session.id}
+            onRemoveFolder={session.kind === 'chat' && !meta.cproject ? (remove) => api(`/api/sessions/${session.id}/folders`, { method: 'POST', body: { remove } }).catch(onError) : undefined}
             meta={meta}
             state={state}
             conn={conn}
@@ -1303,6 +1436,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
             onPrompt={(t) => submit(t, [])}
             onSignIn={signIn}
             onInfo={() => setInfo(true)}
+            onInstructions={(k) => setInstr(k)}
             onClose={() => toggleRail(false)}
             onError={onError}
           />
@@ -1336,7 +1470,14 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
             taskFocus={taskFocus}
             split={split}
             onSplit={setSplit}
-            terminal={drawerSession && (panel === 'terminal' || split === 'terminal') ? <TerminalView key={drawerSession.id} session={drawerSession} onMenu={() => {}} onError={onError} onDeleted={() => (setSplit((x) => (x === 'terminal' ? null : x)), panel === 'terminal' && setPanel('changes'))} /> : null}
+            terminal={
+              drawerSession && (panel === 'terminal' || split === 'terminal') ? (
+                <div className="term-pane">
+                  {shells.length > 0 && <div className="term-pane-head">{termTabs}</div>}
+                  <TerminalView key={drawerSession.id} session={drawerSession} onMenu={() => {}} onError={onError} onDeleted={() => shells.length <= 1 && (setSplit((x) => (x === 'terminal' ? null : x)), panel === 'terminal' && setPanel('changes'))} />
+                </div>
+              ) : null
+            }
             onStartTerminal={meta.noFolder ? undefined : startTerminal}
           />
         )}

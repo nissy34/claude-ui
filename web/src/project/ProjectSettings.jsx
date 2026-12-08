@@ -23,7 +23,7 @@ const EFFORTS = [
 const MODES = [
   ['auto', 'Auto (fewest prompts)'],
   ['acceptEdits', 'Accept edits'],
-  ['default', 'Ask before edits'],
+  ['default', 'Manual (ask before edits)'],
   ['plan', 'Plan only'],
 ];
 

@@ -14,7 +14,7 @@ import { chatToken } from './mentions.jsx';
 const isTouch = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches;
 
 export const MODES = [
-  { id: 'default', label: 'Ask before edits', short: 'Ask', desc: 'Claude asks before changing files or running commands' },
+  { id: 'default', label: 'Manual', short: 'Manual', desc: 'Claude asks before it edits files or runs commands' },
   { id: 'auto', label: 'Auto mode', short: 'Auto', desc: 'A safety classifier approves or blocks each action, so Claude rarely needs to ask' },
   { id: 'acceptEdits', label: 'Accept edits', short: 'Edits', desc: 'File edits are applied automatically' },
   { id: 'plan', label: 'Plan mode', short: 'Plan', desc: 'Claude explores and proposes a plan before changing anything' },
@@ -231,7 +231,9 @@ function UsageButton({ usage }) {
   );
 }
 
-export default function Composer({ sessionId, disabled, busy, onSend, onStop, mode, onMode, model, activeModel, onModel, effort, onEffort, commands, footer, onError, placeholder, context, onCompact, insert, usage, mcpServers, onMcpSignIn, onMcpRefresh, onSettings, onBrowser, chats, initialDraft, quote, onClearQuote, onRemoveQuote, nextPrompt }) {
+export default function Composer({ sessionId, disabled, busy, onSend, onStop, mode, onMode, model, activeModel, onModel, effort, onEffort, commands, footer, onError, placeholder, context, onCompact, insert, usage, mcpServers, onMcpSignIn, onMcpRefresh, onSettings, onBrowser, chats, initialDraft, quote, onClearQuote, onRemoveQuote, nextPrompt, focused = true, onAddFolder }) {
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
   const draftKey = `cw.draft.${sessionId}`;
   const [text, setText] = useState(() => {
     try {
@@ -302,7 +304,7 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
   // Edit on a queued message: it comes back into the box (after anything already typed).
   useEffect(() => {
     if (!insert) return;
-    setText((t) => (t.trim() ? `${t}\n\n${insert.text}` : insert.text));
+    setText((t) => (t.trim() ? `${t}${insert.inline ? (/\s$/.test(t) ? '' : ' ') : '\n\n'}${insert.text}` : insert.text));
     // Its pictures come back too.
     if (insert.images?.length)
       Promise.all(insert.images.map((u) => fetch(u).then((r) => (r.ok ? r.blob() : null)).then((b) => b && readFile(new File([b], 'image', { type: b.type })))).map((p) => p.catch(() => null)))
@@ -494,9 +496,11 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
   const models = useModels();
   useEffect(() => {
     const onKey = (e) => {
-      if (!(e.ctrlKey || e.metaKey) || !e.shiftKey) return;
+      if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || !focusedRef.current) return;
       const k = e.key.toLowerCase();
       if (k === 'm') (e.preventDefault(), setMenu((m) => (m === 'mode' ? null : 'mode')));
+      // Ctrl+Shift+I is the browser's developer tools in Chrome; it works where the browser lets it through.
+      else if (k === 'i') (e.preventDefault(), setMenu((m) => (m === 'model' ? null : 'model')));
       else if (k === 'e') (e.preventDefault(), setMenu((m) => (m === 'effort' ? null : 'effort')));
     };
     window.addEventListener('keydown', onKey);
@@ -610,6 +614,11 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
                 <button onClick={() => (setMenu(null), onBrowser?.())}>
                   <span className="check"><BrowserIcon /></span> Open the browser
                 </button>
+                {onAddFolder && (
+                  <button onClick={() => (setMenu(null), onAddFolder())}>
+                    <span className="check">▢</span> Add folder
+                  </button>
+                )}
                 <div className="sep" />
                 <button className={sub === 'skills' ? 'on' : ''} onMouseEnter={() => setSub('skills')} onClick={() => setSub(sub === 'skills' ? null : 'skills')}>
                   <span className="check">✦</span> Skills and commands <span className="chev-r">›</span>

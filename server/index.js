@@ -10,7 +10,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
-import { listEnvironments, createEnvironment, updateEnvironment, deleteEnvironment, getEnvironment, listFavorites, setFavorite } from './environments.js';
+import { listEnvironments, createEnvironment, updateEnvironment, deleteEnvironment, getEnvironment, sessionExtras, listFavorites, setFavorite } from './environments.js';
 import { prepareWorkspace, worktreesOf, cleanupWorktrees } from './workspace.js';
 import { checkClone, cloneRepo } from './clone.js';
 import { config, rootCaseWarning } from './config.js';
@@ -44,6 +44,9 @@ import { sideChat } from './side-chat.js';
 import { openDiagnosis, diagnoseTool } from './diagnose.js';
 import { prStatus, mergeWhenReady } from './pr-status.js';
 import { rememberPr, startPrSweep, prOpts } from './pr-cache.js';
+import { setAutofix, startAutofixSweep } from './pr-autofix.js';
+import { chatPrefs, setChatPrefs } from './chat-prefs.js';
+import { mountChatFiles } from './chat-files.js';
 import * as schedules from './schedules.js';
 import * as notes from './notes.js';
 import { controlSession } from './session-control.js';
@@ -77,7 +80,7 @@ app.disable('x-powered-by');
 const jsonSmall = express.json({ limit: '1mb' });
 const jsonBig = express.json({ limit: '40mb' });
 // The project hook (after every tool call of a thread) needs no body, which can be a large tool result.
-app.use((req, res, next) => (req.path === '/internal/cproject/hook' ? next() : req.method === 'POST' && (/^\/api\/cprojects\/[^/]+\/library$/.test(req.path) || req.path === '/internal/cproject/edit') ? jsonBig(req, res, next) : jsonSmall(req, res, next)));
+app.use((req, res, next) => (req.path === '/internal/cproject/hook' || req.path === '/internal/chat/hook' ? next() : (req.method === 'POST' && (/^\/api\/cprojects\/[^/]+\/library$/.test(req.path) || req.path === '/internal/cproject/edit')) || (req.method === 'PUT' && req.path === '/api/file') ? jsonBig(req, res, next) : jsonSmall(req, res, next)));
 app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -622,6 +625,35 @@ mountUpdateRoutes(app, { store });
 
 // Projects API (behind the login check above; the internal tool route checks its own token).
 mountProjectRoutes(app, { engine, store, resolveDir: (d) => resolveDir(d), wrap });
+
+// PostToolUse hook of a regular chat: hands Claude the user's messages typed while it works (steering).
+// The body (the tool's input and result) can be large and only agent_id matters, so read a little of it.
+app.post('/internal/chat/hook', (req, res) => {
+  const parts = [];
+  let size = 0;
+  req.on('data', (d) => {
+    size += d.length;
+    if (size <= 32 * 1024 * 1024) parts.push(d);
+  });
+  req.on('end', () => {
+    let out = {};
+    try {
+      const s = store.get(req.headers['x-cw-session']);
+      // Inside a subagent the context would go to the subagent: wait for the main conversation.
+      // A body too big to read counts as a subagent's (the message waits, it is never lost).
+      let inSubagent = true;
+      if (size <= 32 * 1024 * 1024) {
+        try {
+          inSubagent = !!JSON.parse(Buffer.concat(parts).toString('utf8'))?.agent_id;
+        } catch {}
+      }
+      out = s && typeof s.takeSteer === 'function' && !inSubagent ? s.takeSteer() : {};
+    } catch (e) {
+      console.warn('chat hook:', e.message);
+    }
+    res.json(out);
+  });
+});
 
 // ---------- helpers ----------
 function resolveDir(input) {
@@ -1232,6 +1264,15 @@ app.post(
     res.json({ ok: true });
   })
 );
+// The context window by category (Desktop's Context card, the CLI's /context).
+app.get(
+  '/api/sessions/:id/context',
+  wrap(async (req, res) => {
+    const s = chatSession(req);
+    if (!s.proc) return res.json({ idle: true });
+    res.json(await s.control({ subtype: 'get_context_usage', detail: 'summary' }, 10_000));
+  })
+);
 app.get('/api/sessions/:id/tasks', wrap(async (req, res) => res.json({ tasks: chatSession(req).tasksSummary() })));
 app.get('/api/sessions/:id/tasks/:task/output', wrap(async (req, res) => res.json(await chatSession(req).taskOutput(req.params.task))));
 app.post('/api/sessions/:id/tasks/:task/stop', wrap(async (req, res) => (await chatSession(req).stopTask(req.params.task), res.json({ ok: true }))));
@@ -1460,7 +1501,8 @@ app.get(
     const s = getSession(req);
     const { folders, ...st } = await prStatus(s.meta.cwd, prOpts(s, { linked: true })); // folders: server paths, server-side only
     rememberPr(s, st, store);
-    res.json(st);
+    const a = s.meta.autofix;
+    res.json({ ...st, autofix: a?.on ? { url: a.url, on: true, error: a.error || null } : null });
   })
 );
 app.post(
@@ -1471,6 +1513,20 @@ app.post(
     rememberPr(s, st, store);
     res.json(st);
   })
+);
+
+app.post(
+  '/api/sessions/:id/pr/autofix',
+  wrap(async (req, res) => {
+    const s = getSession(req);
+    res.json(await setAutofix(s, store, { url: req.body?.url, number: req.body?.number, on: !!req.body?.on }));
+  })
+);
+
+app.get('/api/chat-prefs', (req, res) => res.json(chatPrefs()));
+app.put(
+  '/api/chat-prefs',
+  wrap(async (req, res) => res.json(setChatPrefs(req.body || {})))
 );
 
 // Side chat: streams the answer as NDJSON lines ({d: text} … then {done} or {error}).
@@ -1521,6 +1577,32 @@ app.get(
   })
 );
 
+mountChatFiles(app, { wrap, getSessionById, workRoots, pickRoot });
+
+// Add (or take away) a folder in a running chat, like Desktop's "Add folder": Claude gets it with
+// --add-dir. The CLI only reads that at launch, so the process restarts when its turn ends.
+app.post(
+  '/api/sessions/:id/folders',
+  wrap(async (req, res) => {
+    const s = getSession(req);
+    if (s.meta.kind !== 'chat' || s.meta.cproject) throw new Error('Folders can be added to chats only');
+    const cur = Array.isArray(s.meta.addDirs) ? s.meta.addDirs : sessionExtras({ ...s.meta, addDirs: undefined }).addDirs;
+    let dirs = [...cur];
+    if (req.body?.add) {
+      const d = resolveDir(String(req.body.add));
+      if (!fs.existsSync(d) || !fs.statSync(d).isDirectory()) throw new Error(`No folder at ${d}`);
+      if (d !== s.meta.cwd && !dirs.includes(d)) dirs.push(d);
+    }
+    if (req.body?.remove) dirs = dirs.filter((d) => d !== req.body.remove);
+    s.meta.addDirs = dirs;
+    store.save();
+    s.restartForEnv();
+    s.record({ k: 'notice', text: req.body?.add ? `Added folder ${dirs[dirs.length - 1]}. Claude can use it from the next message.` : `Removed folder ${req.body.remove}.` });
+    s.broadcastState();
+    res.json({ folders: dirs });
+  })
+);
+
 // ---------- built-in browser (the user's view of Claude's tab) ----------
 const browserTabOf = (req) => (browser.isSigninId(req.params.id) ? req.params.id : getSession(req).id);
 app.get('/api/signin-pages', (req, res) => res.json({ pages: browser.signinList() }));
@@ -1546,7 +1628,7 @@ app.post(
   wrap(async (req, res) => {
     browserTabOf(req);
     const out = await browser.run(req.params.id, req.params.op, { ...(req.body || {}), quiet: true });
-    res.json({ ...(out.url ? { url: out.url, title: out.title } : out), state: await browser.state(req.params.id) });
+    res.json({ ...(out.url && !out.element ? { url: out.url, title: out.title } : out), state: await browser.state(req.params.id) });
   })
 );
 
@@ -2002,6 +2084,7 @@ function handleChat(ws, s) {
       else if (msg.t === 'resume') await s.resume();
       else if (msg.t === 'effort') await s.setEffort(msg.effort);
       else if (msg.t === 'edit') await s.editMessage(msg);
+      else if (msg.t === 'retry') await s.retry(msg);
     } catch (e) {
       ws.send(JSON.stringify({ t: 'error', error: e.message }));
     }
@@ -2032,6 +2115,7 @@ if (config.schedules) schedules.startScheduler(async (t) => {
 await store.ready;
 server.listen(config.port, config.host, () => {
   startPrSweep(store);
+  startAutofixSweep(store);
   tokenKeeper.start();
   startCleanup();
   startFailoverTimer();

@@ -364,12 +364,32 @@ export async function closeSignin(id) {
 async function tab(sessionId, create = true) {
   let t = tabs.get(sessionId);
   if (t && !t.page.isClosed()) return t;
+  if (t && t.pages?.some((p) => !p.isClosed())) {
+    t.page = t.pages.find((p) => !p.isClosed());
+    return t;
+  }
   if (!create) return null;
   if (isSigninId(sessionId)) throw new Error('This sign-in page was closed');
   const browser = await getBrowser();
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, ignoreHTTPSErrors: true });
   const page = await context.newPage();
-  t = { context, page, console: [], listeners: new Set(), version: 0 };
+  t = { context, page, pages: [], console: [], listeners: new Set(), version: 0 };
+  watchPage(t, page);
+  // Popups (target=_blank links, OAuth windows) open as tabs of their own and take the view, like
+  // a browser; Claude and the panel both follow the active tab.
+  context.on('page', (p) => {
+    if (t.pages.includes(p)) return;
+    watchPage(t, p);
+    t.page = p;
+    bump(t);
+  });
+  tabs.set(sessionId, t);
+  return t;
+}
+
+/** Tabs of one chat's browser: console, navigation and close listeners for each page. */
+function watchPage(t, page) {
+  t.pages.push(page);
   page.on('console', (m) => {
     t.console.push({ type: m.type(), text: m.text().slice(0, 2000), ts: Date.now() });
     if (t.console.length > 300) t.console.shift();
@@ -380,15 +400,15 @@ async function tab(sessionId, create = true) {
   });
   page.on('framenavigated', (f) => f === page.mainFrame() && bump(t));
   page.on('load', () => bump(t));
-  // Popups open in the same tab so the panel keeps showing what Claude sees.
-  context.on('page', async (p) => {
-    if (p === page) return;
-    const url = p.url();
-    await p.close().catch(() => {});
-    if (url && url !== 'about:blank') page.goto(url).catch(() => {});
+  page.on('close', () => {
+    t.pages = t.pages.filter((p) => p !== page);
+    if (t.page === page && t.pages.length) t.page = t.pages[t.pages.length - 1];
+    bump(t);
   });
-  tabs.set(sessionId, t);
-  return t;
+}
+
+async function tabList(t) {
+  return Promise.all(t.pages.map(async (p, i) => ({ index: i, url: p.url(), title: await p.title().catch(() => ''), active: p === t.page })));
 }
 
 function normalizeUrl(u) {
@@ -452,6 +472,73 @@ export async function run(sessionId, op, a = {}) {
   const { page } = t;
   try {
     switch (op) {
+      case 'tabs':
+        return { tabs: await tabList(t) };
+      case 'new_tab': {
+        const p = await t.context.newPage(); // watchPage runs from the context's 'page' event
+        t.page = p;
+        if (a.url) {
+          await p.goto(normalizeUrl(a.url), { waitUntil: 'domcontentloaded', timeout: 30_000 });
+          await settle(p);
+        }
+        return a.quiet ? { ok: true } : { ...(await snapshot(p)), tabs: await tabList(t) };
+      }
+      case 'switch_tab': {
+        const p = t.pages[Number(a.index)];
+        if (!p) throw new Error(`No tab ${a.index}`);
+        t.page = p;
+        await p.bringToFront().catch(() => {});
+        return a.quiet ? { ok: true } : { ...(await snapshot(p)), tabs: await tabList(t) };
+      }
+      case 'close_tab': {
+        const p = t.pages[a.index == null ? t.pages.indexOf(page) : Number(a.index)];
+        if (!p) throw new Error(`No tab ${a.index}`);
+        if (t.pages.length === 1) {
+          await p.goto('about:blank').catch(() => {});
+          return { ok: true, tabs: await tabList(t) };
+        }
+        await p.close().catch(() => {});
+        return { ok: true, tabs: await tabList(t) };
+      }
+      case 'inspect': {
+        // The element under a point (the user picking one in the Browser panel), described for Claude.
+        const info = await page.evaluate(
+          ({ x, y }) => {
+            const el = document.elementFromPoint(x, y);
+            if (!el) return null;
+            const sel = (e) => {
+              if (e.id) return `#${CSS.escape(e.id)}`;
+              const parts = [];
+              for (let n = e; n && n.nodeType === 1 && parts.length < 5; n = n.parentElement) {
+                if (n.id) {
+                  parts.unshift(`#${CSS.escape(n.id)}`);
+                  break;
+                }
+                let p = n.tagName.toLowerCase();
+                const cls = [...n.classList].filter((c) => !/^(css|sc|jsx)-/.test(c)).slice(0, 2);
+                if (cls.length) p += '.' + cls.map((c) => CSS.escape(c)).join('.');
+                const sib = n.parentElement ? [...n.parentElement.children].filter((c) => c.tagName === n.tagName) : [];
+                if (sib.length > 1) p += `:nth-of-type(${sib.indexOf(n) + 1})`;
+                parts.unshift(p);
+              }
+              return parts.join(' > ');
+            };
+            const r = el.getBoundingClientRect();
+            const cs = getComputedStyle(el);
+            return {
+              selector: sel(el),
+              tag: el.tagName.toLowerCase(),
+              text: (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+              html: el.outerHTML.replace(/ data-cw-ref="[^"]*"/g, '').replace(/\s+/g, ' ').slice(0, 600),
+              box: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
+              style: { color: cs.color, background: cs.backgroundColor, font: `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily.split(',')[0]}`, display: cs.display },
+            };
+          },
+          { x: Number(a.x), y: Number(a.y) }
+        );
+        if (!info) throw new Error('Nothing there');
+        return { element: info, url: page.url(), title: await page.title().catch(() => '') };
+      }
       case 'navigate':
         await page.goto(normalizeUrl(a.url), { waitUntil: 'domcontentloaded', timeout: 30_000 });
         await settle(page);
@@ -549,7 +636,7 @@ export async function state(sessionId) {
   const t = await tab(sessionId, false);
   if (!t) return { open: false, available: browserAvailable() };
   const vp = t.page.viewportSize();
-  return { open: true, available: true, url: t.page.url(), title: await t.page.title().catch(() => ''), version: t.version, width: vp?.width, height: vp?.height };
+  return { open: true, available: true, url: t.page.url(), title: await t.page.title().catch(() => ''), version: t.version, width: vp?.width, height: vp?.height, tabs: t.pages ? await tabList(t) : undefined };
 }
 
 export function onChange(sessionId, fn) {
