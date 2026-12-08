@@ -25,6 +25,11 @@ fs.mkdirSync(CHAT_DIR, { recursive: true });
 
 const MAX_TEXT = 30_000; // cap stored tool output per result
 const MAX_EVENTS_SENT = 1500;
+/** The CLI refuses its skip-permissions flags as root, unless IS_SANDBOX=1: adding one there would stop every chat starting. */
+function bypassAllowed() {
+  return process.getuid?.() !== 0 || process.env.IS_SANDBOX === '1';
+}
+
 const MODE_ALIASES = { ask: 'default', manual: 'default', normal: 'default', edits: 'acceptEdits', 'accept-edits': 'acceptEdits', acceptedits: 'acceptEdits', bypass: 'bypassPermissions', bypasspermissions: 'bypassPermissions', yolo: 'bypassPermissions' };
 const IDLE_MS = config.chatIdleMinutes * 60_000;
 
@@ -458,6 +463,8 @@ export class ChatSession {
     }
     // 'default' is the CLI's normal ask-first mode; newer CLIs call it 'manual', so just omit the flag.
     if (m.permissionMode && m.permissionMode !== 'default') args.push('--permission-mode', m.permissionMode);
+    // Lets the user switch to bypass permissions mid-chat (set_permission_mode) without starting in it.
+    if (!m.assistant && !m.diagnose && bypassAllowed()) args.push('--allow-dangerously-skip-permissions');
     if (m.model) args.push('--model', m.model);
     if (m.effort) args.push('--effort', m.effort);
     const uploads = path.join(config.dataDir, 'uploads', m.id);
@@ -1306,7 +1313,18 @@ export class ChatSession {
     const ok = ['default', 'acceptEdits', 'plan', 'bypassPermissions', 'auto', 'dontAsk'];
     if (!ok.includes(mode)) throw new Error('bad mode');
     this.meta.permissionMode = mode;
-    if (this.proc) await this.control({ subtype: 'set_permission_mode', mode }).catch((e) => this.record({ k: 'error', text: `Could not change mode: ${e.message}` }));
+    if (this.proc) {
+      await this.control({ subtype: 'set_permission_mode', mode }).catch((e) => {
+        // A process launched without --allow-dangerously-skip-permissions (before this server had it)
+        // can't enter bypass: start a fresh one (same conversation) that launches in the new mode.
+        if (mode === 'bypassPermissions' && /skip-permissions/.test(e.message) && bypassAllowed()) {
+          this.restartForEnv();
+          this.record({ k: 'notice', text: 'Bypass permissions starts with your next message (the chat restarts its CLI; the conversation continues).' });
+        } else if (mode === 'bypassPermissions' && !bypassAllowed()) {
+          this.record({ k: 'error', text: 'Could not change mode: bypass permissions is refused when the server runs as root. Run it as a regular user, or set IS_SANDBOX=1 if it is a sandbox.' });
+        } else this.record({ k: 'error', text: `Could not change mode: ${e.message}` });
+      });
+    }
     this.store.save();
     this.broadcastState();
   }
