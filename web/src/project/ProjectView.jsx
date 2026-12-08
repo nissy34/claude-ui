@@ -3,7 +3,7 @@ import { ChatCtx } from '../chat/ctx.js';
 import { api, timeAgo } from '../api.js';
 import { askWhy } from '../chat/askWhy.js';
 import { Button, IconButton, Input, Menu, Modal, ModalBody, ModalFoot, ModalHead, Pill, Segmented, Spinner, Textarea, useDismiss } from '../ui/index.jsx';
-import { DecisionCard, Md, MemoryUpdate, PublishedCard, publishedDoc, StatusPill, SuggestionCard, ThreadCard } from './ProjectCards.jsx';
+import { DecisionCard, Edited, Md, MemoryUpdate, PublishedCard, publishedDoc, StatusPill, SuggestionCard, ThreadCard } from './ProjectCards.jsx';
 import { confirmDialog, promptDialog } from '../ui/dialogs.jsx';
 import { useResizable } from '../ui/resizable.jsx';
 import { ProjectSettingsModal } from './ProjectSettings.jsx';
@@ -14,7 +14,8 @@ import ThreadSide, { useThreadSide } from './ThreadSide.jsx';
 import ProjectDocs, { useProjectDocs } from './ProjectDocs.jsx';
 import { STATUS_LABEL, STATUS_ORDER, useProject } from './useProject.js';
 import { useGatewayMode, useOAuthTokenMode } from '../Gateway.jsx';
-import { ImageThumbs, AttachImageButton, TextWithImages, usePastedImages } from './pastedImages.jsx';
+import { ImageThumbs, AttachImageButton, PostAttachments, TextWithImages, usePastedImages } from './pastedImages.jsx';
+import { EditableUserMessage } from './UserMessageEdit.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
 import QuoteReply, { QuoteCards } from '../chat/QuoteReply.jsx';
 import { withQuote, quotesHaveNote } from '../chat/quote.js';
@@ -67,7 +68,10 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
     if (initialThread) setMobileView('panel');
     if (initialTab === 'settings') setSettings('general');
   }, [projectId, initialThread, initialTab]);
-  const writeHash = (p, t) => history.replaceState(null, '', `#p=${projectId}${p === 'context' || p === 'view' ? `&tab=${p}` : ''}${t ? `&t=${t}` : ''}`);
+  const writeHash = (p, t) => {
+    history.replaceState(null, '', `#p=${projectId}${p === 'context' || p === 'view' ? `&tab=${p}` : ''}${t ? `&t=${t}` : ''}`);
+    window.dispatchEvent(new Event('cw-hash')); // replaceState fires no hashchange: tell the presence ping
+  };
   const setPanel = (p) => {
     setPanelState(p);
     writeHash(p, threadId);
@@ -545,19 +549,21 @@ function FeedItem({ e, project, threads, decisions, onSelect, onError, openDoc, 
       );
     case 'user.message': {
       return (
-        <div className="msg user">
+        <EditableUserMessage projectId={project.id} e={e} className="msg user" who="Claude" onError={onError}>
           {e.from?.kind === 'desktop' && <div className="from-label">From Claude Desktop</div>}
           <div className="bubble">
             <TextWithImages projectId={project.id} project={project} text={b.text} onOpen={shownDoc ? openDoc : undefined} />
           </div>
           <Reactions list={project.reactions[e.id]} />
-        </div>
+        </EditableUserMessage>
       );
     }
     case 'chat.post':
       return (
         <div className="msg assistant pj-post">
-          <Md text={b.text} />
+          <Md text={b.text} onThread={(id) => threads[id] && onSelect(id)} />
+          <Edited at={b.edited} />
+          <PostAttachments project={project} attachments={b.attachments} onOpen={openDoc} />
           <AboutLabel ids={aboutIds(b)} threads={threads} onSelect={onSelect} />
         </div>
       );
@@ -588,8 +594,9 @@ function FeedItem({ e, project, threads, decisions, onSelect, onError, openDoc, 
         <div className={`pj-activity kind-${b.kind}`}>
           <AboutLabel ids={e.thread ? [e.thread] : []} threads={threads} onSelect={onSelect} />
           <div>
-            {b.kind !== 'result' && <span className={`pk pk-${b.kind}`}>{b.kind}</span>} <ActivityText text={b.text} />
+            {b.kind !== 'result' && <span className={`pk pk-${b.kind}`}>{b.kind}</span>} <ActivityText text={b.text} /> <Edited at={b.edited} />
           </div>
+          <PostAttachments project={project} attachments={b.attachments} onOpen={openDoc} />
         </div>
       );
     case 'thread.resolved':
@@ -714,9 +721,23 @@ function NewThreadDialog({ project, onClose, onError, onDone }) {
 }
 
 // ---------------------------------------------------------------- thread bar (above a thread's chat)
+// Set by the bar's "decisions waiting" chip: the Conversation scrolls to the first open card
+// instead of the bottom once its feed is on screen.
+let focusDecisionNext = false;
+function focusOpenDecision(root = document) {
+  focusDecisionNext = false; // one try: a stale flag must not hijack a later scroll to the bottom
+  const card = root.querySelector('.pj-conversation .pj-decision:not(.answered)');
+  if (!card) return false;
+  card.scrollIntoView({ block: 'start' });
+  card.classList.add('flash');
+  setTimeout(() => card.classList.remove('flash'), 1200);
+  return true;
+}
 export function ThreadBar({ session, onSelect, onError, view = 'log', setView }) {
   const [project] = useProject(session.cproject, onError);
   const [open, setOpen] = useState(false);
+  // Open decisions sit behind a compact chip: as full cards they filled the view above the log.
+  const [decOpen, setDecOpen] = useState(!setView); // no Conversation to jump to: show the cards, collapsible
   if (!project) return null;
   const isCoord = project.coordinatorId === session.id;
   const t = project.threads.find((x) => x.id === session.id);
@@ -742,6 +763,22 @@ export function ThreadBar({ session, onSelect, onError, view = 'log', setView })
         {t.progress && (
           <button className="linklike small" onClick={() => setOpen((o) => !o)}>
             {t.checklist?.title || 'Checklist'} {t.progress.done}/{t.progress.total} {open ? '▾' : '▸'}
+          </button>
+        )}
+        {decisions.length > 0 && (
+          <button
+            className="pj-dec-chip"
+            aria-expanded={setView ? undefined : decOpen}
+            title={setView ? 'Go to the open decisions in the Conversation' : decOpen ? 'Hide the open decisions' : 'Show the open decisions'}
+            onClick={() => {
+              if (!setView) return setDecOpen((o) => !o);
+              // The cards live in the Conversation, where they were posted: go there and scroll to the first open one.
+              focusDecisionNext = true;
+              if (view === 'conversation') focusOpenDecision();
+              else setView('conversation');
+            }}
+          >
+            {decisions.length === 1 ? '1 decision' : `${decisions.length} decisions`} waiting {setView ? '›' : decOpen ? '▾' : '▸'}
           </button>
         )}
         <span className="spacer" />
@@ -787,11 +824,13 @@ export function ThreadBar({ session, onSelect, onError, view = 'log', setView })
           ))}
         </div>
       )}
-      {decisions.map((d) => (
-        <div key={d.id} className="pj-threadbar-dec">
-          <DecisionCard projectId={project.id} decision={d} threadTitle={t.title} onError={onError} />
+      {!setView && decOpen && decisions.length > 0 && (
+        <div className="pj-threadbar-dec">
+          {decisions.map((d) => (
+            <DecisionCard key={d.id} projectId={project.id} decision={d} threadTitle={t.title} onError={onError} />
+          ))}
         </div>
-      ))}
+      )}
     </div>
   );
 }
@@ -935,7 +974,9 @@ export function ThreadConversation({ session, onSelect, onError }) {
       .catch(onError);
   }, [project?.lastActivity, session.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
-    if (ref.current) ref.current.scrollTop = ref.current.scrollHeight;
+    if (!ref.current) return;
+    if (focusDecisionNext && feed && focusOpenDecision(ref.current)) return;
+    ref.current.scrollTop = ref.current.scrollHeight;
   }, [feed?.length]);
   if (!project || !feed)
     return (
@@ -948,7 +989,7 @@ export function ThreadConversation({ session, onSelect, onError }) {
   const decisions = Object.fromEntries(project.decisions.map((d) => [d.id, d]));
   const t = project.threads.find((x) => x.id === session.id);
   return (
-    <div className="messages" ref={ref}>
+    <div className="messages pj-conversation" ref={ref}>
       <div className="messages-inner">
         <div className="muted small">Your messages, the thread's posts and its cards. Tool calls and edits are in the Work log.</div>
         {feed.map((e) => {
@@ -962,9 +1003,9 @@ export function ThreadConversation({ session, onSelect, onError }) {
             );
           if (e.type === 'user.message')
             return (
-              <div key={e.id} className="msg user">
+              <EditableUserMessage key={e.id} projectId={project.id} e={e} className="msg user" who="the thread" onError={onError}>
                 <div className="bubble">{b.text}</div>
-              </div>
+              </EditableUserMessage>
             );
           if (e.type === 'session.message')
             return e.from?.id === session.id ? (

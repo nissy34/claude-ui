@@ -11,7 +11,7 @@ import { IconButton } from '../ui/index.jsx';
 import { ImageLightbox } from '../chat/ToolCard.jsx';
 import { splitQuote } from '../chat/quote.js';
 import { BubbleQuotes } from '../chat/QuoteReply.jsx';
-import { sendableImage } from '../chat/Composer.jsx';
+import { sendableImage, AttachChip } from '../chat/Composer.jsx';
 
 const MAX_FILE = 50 * 1024 * 1024;
 
@@ -108,13 +108,7 @@ export function ImageThumbs({ images, className = '' }) {
       {files.length > 0 && (
         <div className={`attach-row pj-files ${className}`}>
           {files.map((p) => (
-            <span key={p.key} className={`attach ${p.abs ? '' : 'loading'}`} title={p.abs || 'Uploading…'}>
-              📄 {p.name}
-              <span className="muted"> · {p.abs ? fmtSize(p.size) : 'uploading…'}</span>
-              <button onClick={() => images.remove(p)} aria-label={`Remove ${p.name}`}>
-                ✕
-              </button>
-            </span>
+            <AttachChip key={p.key} name={p.name} detail={p.abs ? fmtSize(p.size) : 'uploading…'} title={p.abs || 'Uploading…'} loading={!p.abs} onRemove={() => images.remove(p)} />
           ))}
         </div>
       )}
@@ -123,7 +117,7 @@ export function ImageThumbs({ images, className = '' }) {
           {pics.map((p) => (
             <div key={p.key} className={`thumb ${p.abs ? '' : 'uploading'}`}>
               <img src={p.url} alt="Pasted image" />
-              <button onClick={() => images.remove(p)} aria-label="Remove">
+              <button type="button" onClick={() => images.remove(p)} aria-label="Remove image" title="Remove">
                 ✕
               </button>
             </div>
@@ -226,5 +220,29 @@ export function TextWithImages({ projectId, project, text, onOpen }) {
       {body}
       {files.length > 0 && <SentFiles projectId={projectId} project={project} files={files} onOpen={onOpen} />}
     </>
+  );
+}
+
+/** Files and links a post delivered (post_message attachments): library files open in the reader, links in a new tab. */
+export function PostAttachments({ project, attachments, onOpen }) {
+  if (!attachments?.length) return null;
+  return (
+    <div className="attach-row in-bubble">
+      {attachments.map((x, i) => {
+        if (x.url)
+          return (
+            <a key={i} className="attach" href={x.url} target="_blank" rel="noopener noreferrer" title={x.url}>
+              🔗 {x.title || x.url.replace(/^https?:\/\//, '').slice(0, 60)}
+            </a>
+          );
+        const doc = libraryDoc(project, x.path);
+        const name = x.title || doc.title;
+        return (
+          <a key={i} className="attach" title={x.path} href={`/api/cprojects/${project.id}/library/file?path=${encodeURIComponent(x.path)}`} download={doc.title} onClick={(e) => onOpen && (e.preventDefault(), onOpen({ ...doc, title: name }))}>
+            📄 {name}
+          </a>
+        );
+      })}
+    </div>
   );
 }

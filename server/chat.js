@@ -46,11 +46,55 @@ const commandCache = new Map(); // cwd -> commands with descriptions
 export function cachedCommands(cwd) {
   return (cwd && commandCache.get(cwd)) || [];
 }
+const commandInfo = (list) => list.map((c) => ({ name: c.name, description: (c.description || '').slice(0, 300), argumentHint: c.argumentHint || '', builtin: !!c.builtin, aliases: c.aliases || [] }));
+const commandProbes = new Map(); // folder (+ extra folders) -> { at, pending, promise } for folderCommands
+let probesRunning = 0;
+const probeQueue = [];
+// At most two probe CLIs at once (clicking through folders on the New chat page asks for each).
+async function probeLimited(cwd, addDirs) {
+  if (probesRunning >= 2) await new Promise((r) => probeQueue.push(r));
+  probesRunning++;
+  try {
+    return await probeCli(cwd, { addDirs });
+  } finally {
+    probesRunning--;
+    probeQueue.shift()?.();
+  }
+}
+/**
+ * The / menu for a chat that hasn't started yet (the New chat page): the commands and skills a CLI
+ * started in `cwd` (with an environment's other folders as `addDirs`) lists, the way Claude Code
+ * shows them before the first message. Asks a short-lived CLI (initialize only, no turn, no hooks,
+ * no MCP servers) at most once a minute per folder. A new chat there starts with this list until
+ * its own CLI answers; it never replaces a list a running chat reported.
+ */
+export async function folderCommands(cwd, addDirs = []) {
+  const key = [cwd, ...addDirs].join('\0');
+  const prev = commandProbes.get(key);
+  if (prev && (Date.now() - prev.at < 60_000 || prev.pending)) return prev.promise;
+  const gen = modelsGeneration();
+  const entry = { at: Date.now(), pending: true };
+  entry.promise = probeLimited(cwd, addDirs).then((r) => {
+    entry.pending = false;
+    if (!Array.isArray(r?.commands)) {
+      entry.at = 0; // try again next time
+      return cachedCommands(cwd);
+    }
+    // MCP prompts only show up once a chat's MCP servers are running; keep the ones a chat saw.
+    const mcp = cachedCommands(cwd).filter((c) => c.name.startsWith('mcp__') && !r.commands.some((x) => x.name === c.name));
+    const list = [...commandInfo(r.commands), ...mcp];
+    if (!commandCache.has(cwd)) commandCache.set(cwd, list);
+    if (Array.isArray(r.models)) setModels(r.models, gen);
+    return list;
+  });
+  commandProbes.set(key, entry);
+  return entry.promise;
+}
 /** The command name a message starts with ("/ship fix it" -> "ship"), or null. */
 export function slashName(text) {
   return /^\/([^\s/]+)(?:\s|$)/.exec(String(text || '').trimStart())?.[1] || null;
 }
-import { setModels, cachedModels, modelsGeneration } from './models.js';
+import { setModels, cachedModels, modelsGeneration, probeCli } from './models.js';
 import { coauthorAttribution } from './git-identity.js';
 import { globalNotesPrompt } from './notes.js';
 import { firstExchange, generateTitle, queueTitle, transcriptTitle } from './chat-title.js';
@@ -82,6 +126,10 @@ const ARTIFACTS_PROMPT =
   'use mcp__ui__publish_artifact: path for an existing file, or content for new HTML or Markdown. It opens in a side panel next to this chat when the user has the chat open (otherwise when they next open it) and is listed on the Artifacts page; its result says which. ' +
   'This is the Artifact tool here: use it instead of any claude.ai Artifact tool, unless the user asks for a claude.ai link. ' +
   'HTML and SVG files you create with the Write tool open there automatically too.';
+// Code review findings as a card (Desktop's Code review card), and follow-up work as suggestion cards.
+const CARDS_PROMPT =
+  'When you finish a code review (for example /code-review, or the user asks you to review changes), also call mcp__ui__report_review once with every finding (file, line, severity, title, detail): the UI shows them as a card the user can walk through in the diff and fix one by one. ' +
+  'When you notice worthwhile work outside the current task, offer it with mcp__ui__suggest_tasks instead of doing it unasked or listing it at the end of your reply.';
 const MCP_PROJECT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-project.js');
 const MCP_NOTES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-notes.js');
 const MCP_SCHEDULE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-schedule.js');
@@ -91,6 +139,7 @@ const INTERRUPT_GRACE_MS = Number(process.env.CW_INTERRUPT_GRACE_MS) || 5000;
 const queueId = () => Math.random().toString(36).slice(2, 10);
 
 function fromLabel(f) {
+  if (f.role === 'github') return `[${f.name}: pull request activity sent by this web UI's auto-fix, not by a person or another session. Act on it in this chat.]`;
   if (f.role === 'desktop')
     return f.kind === 'handoff'
       ? "[Handoff from Claude Desktop, the user's Claude app. It can't see this chat; the user follows along here, and Desktop can read this chat later. Shared notes (the notes tools) may hold more context.]"
@@ -368,6 +417,8 @@ export class ChatSession {
         images: b.images || 0,
         refs: b.refs?.length ? b.refs : undefined,
         now: !!b.now,
+        // Claude reads it after its current step (steering), not only when the turn ends.
+        steer: !!this.steerHook && !b.from && !b.images?.length && !b.refs?.length && !b.text.trim().startsWith('/'),
         ts: b.ts,
       };
     });
@@ -434,7 +485,7 @@ export class ChatSession {
       if (config.desktopMcp) builtin.notes = { type: 'stdio', command: process.execPath, args: [MCP_NOTES] };
       if (browserAvailable()) builtin.browser = { type: 'stdio', command: process.execPath, args: [MCP_BROWSER] };
       if (Object.keys(builtin).length) args.push('--mcp-config', JSON.stringify({ mcpServers: builtin }));
-      const extra = [proj?.prompt, envSetupPrompt(m), ARTIFACTS_PROMPT, builtin.sessions ? this.sessionsPrompt() : '', builtin.notes ? globalNotesPrompt() : ''].filter(Boolean).join('\n\n');
+      const extra = [proj?.prompt, envSetupPrompt(m), ARTIFACTS_PROMPT, proj ? '' : CARDS_PROMPT, builtin.sessions ? this.sessionsPrompt() : '', builtin.notes ? globalNotesPrompt() : ''].filter(Boolean).join('\n\n');
       if (extra) args.push('--append-system-prompt', extra);
       // Talking to other chats and looking at the browser page never need a prompt; starting
       // sessions, changing their options, and navigating, clicking and typing still ask.
@@ -442,7 +493,7 @@ export class ChatSession {
       if (builtin.sessions) allowed.push(...['send_to_session', 'read_session', 'list_sessions', 'rename_session'].map((t) => `mcp__sessions__${t}`));
       if (builtin.browser) allowed.push(...['snapshot', 'screenshot', 'console', 'scroll', 'wait_for', 'back', 'reload', 'resize'].map((t) => `mcp__browser__${t}`));
       if (builtin.schedule) allowed.push('mcp__schedule__list_scheduled_tasks');
-      allowed.push('mcp__ui__update_plan', 'mcp__ui__publish_artifact');
+      allowed.push('mcp__ui__update_plan', 'mcp__ui__publish_artifact', 'mcp__ui__suggest_tasks', 'mcp__ui__report_review');
       if (builtin.server) allowed.push('mcp__server__check_for_update');
       if (builtin.notes) allowed.push(...['list_notes', 'read_note', 'write_note'].map((t) => `mcp__notes__${t}`));
       if (proj?.allowed) allowed.push(...proj.allowed);
@@ -457,6 +508,13 @@ export class ChatSession {
       settings = { ...(settings || {}), attribution: { ...(settings?.attribution || {}), ...attribution } };
       // Updating the server always asks (and the server checks the answer too: self-update.js).
       if (builtin.server) settings.permissions = { ...(settings.permissions || {}), ask: [...(settings.permissions?.ask || []), UPDATE_TOOL] };
+      // Steering: after each tool call the CLI asks this server for messages the user typed
+      // meanwhile (an HTTP hook), and Claude reads them mid-turn instead of after the turn.
+      if (!proj && config.internalUrl && process.env.CW_CHAT_STEER !== '0') {
+        const hook = { type: 'http', url: `${config.internalUrl}/internal/chat/hook`, headers: { 'x-cw-token': '$CW_INTERNAL_TOKEN', 'x-cw-session': '$CW_SESSION_ID' }, allowedEnvVars: ['CW_INTERNAL_TOKEN', 'CW_SESSION_ID'], timeout: 5 };
+        settings.hooks = { ...(settings.hooks || {}), PostToolUse: [...(settings.hooks?.PostToolUse || []), { matcher: '*', hooks: [hook] }] };
+        this.steerHook = true;
+      } else this.steerHook = false;
       args.push('--settings', JSON.stringify(settings));
       if (proj && typeof proj.tools === 'string') args.push('--tools', proj.tools);
       for (const d of proj?.addDirs || []) args.push('--add-dir', d);
@@ -507,7 +565,7 @@ export class ChatSession {
     this.control({ subtype: 'initialize' })
       .then((r) => {
         if (!Array.isArray(r?.commands)) return;
-        m.commandInfo = r.commands.map((c) => ({ name: c.name, description: (c.description || '').slice(0, 300), argumentHint: c.argumentHint || '', builtin: !!c.builtin, aliases: c.aliases || [] }));
+        m.commandInfo = commandInfo(r.commands);
         commandCache.set(m.cwd, m.commandInfo);
         if (Array.isArray(r.models)) setModels(r.models, gen);
         this.broadcastState();
@@ -703,6 +761,7 @@ export class ChatSession {
     if ((msg.type === 'assistant' || msg.type === 'stream_event') && this.turns === 0 && !msg.parent_tool_use_id) {
       this.turns = 1;
       this.broadcastState();
+      if (m.cproject) this.store.onSignal?.(this, 'turn_started');
     }
     switch (msg.type) {
       case 'system':
@@ -1017,6 +1076,29 @@ export class ChatSession {
     return this.send(msg);
   }
 
+  /**
+   * Steering (PostToolUse hook, see launch): the user's own queued text messages go to Claude after
+   * its current tool call, as additional context, without stopping the turn. Messages with
+   * pictures, slash commands, Send now picks and other sessions' messages still wait for the turn
+   * to end. Returns the hook's answer.
+   */
+  takeSteer() {
+    if (!this.steerHook || this.turns <= 0 || this.store.draining) return {};
+    const take = this.inbox.filter((b) => !b.from && !b.now && !b.images?.length && !b.refs?.length && typeof b.text === 'string' && b.text.trim() && !b.text.trim().startsWith('/'));
+    if (!take.length) return {};
+    this.meta.inbox = this.inbox.filter((b) => !take.includes(b));
+    for (const b of take) this.record({ k: 'user', text: b.text, steered: true });
+    this.store.save();
+    this.broadcastState();
+    const text = take.map((b) => b.text.trim()).join('\n\n---\n\n');
+    return {
+      hookSpecificOutput: {
+        hookEventName: 'PostToolUse',
+        additionalContext: `The user sent this message while you were working. It is a new message from the user, not part of the tool result. Take it into account now: adjust or stop what you are doing as it asks, and answer it.\n\n<user_message>\n${text}\n</user_message>`,
+      },
+    };
+  }
+
   /** Send now: stop the current turn and send this queued message as soon as it has stopped. */
   async sendQueuedNow(id) {
     const item = this.inbox.find((b) => b.id === id);
@@ -1087,7 +1169,18 @@ export class ChatSession {
     if (this.waiting) this.settleWait(this.waiting, { answered: false, reason });
   }
 
-  send({ text, images, refs, from, batch, envelope, wake }) {
+  /**
+   * Try again after a reply failed (server error, overload, lost connection): asks Claude to go on
+   * from where it stopped; the conversation already holds the message. `model` switches first (the
+   * Switch model button, when the model was unavailable).
+   */
+  async retry({ model } = {}) {
+    if (this.isBusy()) throw new Error('Claude is already working');
+    if (typeof model === 'string') await this.setModel(model);
+    this.send({ text: 'Your last reply failed with an error before it finished. Please try again, continuing from where you stopped.', retry: true });
+  }
+
+  send({ text, images, refs, from, batch, envelope, wake, retry }) {
     if (batch) {
       // Several queued messages (yours and other sessions') sent as one turn, in order.
       text = batch.map((b) => (b.from?.name ? `${fromLabel(b.from)}\n\n${b.text}` : b.text)).join('\n\n---\n\n');
@@ -1149,7 +1242,7 @@ export class ChatSession {
     }, 60_000);
     this.watchdog.unref?.();
     if (batch) for (const b of batch) this.record({ k: 'user', text: b.text, images: Array.isArray(b.images) ? b.images : this.saveImages(b.imageData), ...(b.refs?.length ? { refs: b.refs } : {}), ...(b.from ? { from: b.from } : {}) });
-    else this.record({ k: 'user', text, images: this.saveImages(imgs), ...(chats.length ? { refs: chats.map((c) => ({ id: c.id, name: c.meta.name })) } : {}), ...(from?.name ? { from } : {}), ...(wake ? { wake } : {}) });
+    else this.record({ k: 'user', text, images: this.saveImages(imgs), ...(chats.length ? { refs: chats.map((c) => ({ id: c.id, name: c.meta.name })) } : {}), ...(from?.name ? { from } : {}), ...(wake ? { wake } : {}), ...(retry ? { retry: true } : {}) });
     clearTimeout(this.idleTimer);
     this.store.save();
     this.broadcastState();
@@ -1467,11 +1560,28 @@ export class ChatSession {
     return text;
   }
 
+  /** Claude's text in this conversation from event index i on (the rest of a turn after some point). */
+  replySince(i) {
+    return this.events
+      .slice(i)
+      .filter((e) => e.k === 'block' && e.block.type === 'text' && !e.parent)
+      .map((e) => e.block.text)
+      .join('\n\n');
+  }
+
   lastReply() {
     let out = [];
+    let ended = false; // passed this turn's own result
     for (let i = this.events.length - 1; i >= 0; i--) {
       const e = this.events[i];
-      if (e.k === 'user') break;
+      if (e.k === 'user' && !e.steered) break;
+      // A turn Claude Code started by itself (a background task finished) has no user message: stop at
+      // the previous turn's end instead of running into its text.
+      if (e.k === 'result') {
+        if (ended || out.length) break;
+        ended = true;
+        continue;
+      }
       if (e.k === 'block' && e.block.type === 'text' && !e.parent) out.unshift(e.block.text);
     }
     return out.join('\n\n');
@@ -1485,7 +1595,7 @@ export class ChatSession {
   forkInto(target, index) {
     let cut = this.events.length;
     if (Number.isInteger(index)) {
-      for (let i = index + 1; i < this.events.length; i++) if (this.events[i].k === 'user') { cut = i; break; }
+      for (let i = index + 1; i < this.events.length; i++) if (this.events[i].k === 'user' && !this.events[i].steered) { cut = i; break; }
     }
     let at = null;
     for (let i = cut - 1; i >= 0 && !at; i--) if (this.events[i].uuid && !this.events[i].parent) at = this.events[i].uuid;
@@ -1498,6 +1608,7 @@ export class ChatSession {
   async editMessage({ index, text }) {
     const ev = this.events[index];
     if (!ev || ev.k !== 'user') throw new Error('That message can no longer be edited');
+    if (ev.steered) throw new Error('A message sent while Claude was working can\'t be edited. Edit the message before it instead.');
     if (this.turns > 0) throw new Error('Wait for Claude to finish (or stop it) before editing');
     // The prompt's own id arrives as a user_uuid event right after it.
     let userUuid = null;

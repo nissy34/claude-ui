@@ -10,7 +10,17 @@ import App from './App.jsx';
 
 // /#design shows the design system reference (tokens and shared components).
 const Gallery = React.lazy(() => import('./design/Gallery.jsx'));
-function Root() {
+// #popout=<chat>&pane=<tab>: a side-panel pane popped out into its own window.
+const Popout = React.lazy(() => import('./chat/SidePanel.jsx').then((m) => ({ default: m.PopoutPane })));
+const Root = () =>
+  location.hash.startsWith('#popout=') ? (
+    <React.Suspense fallback={null}>
+      <Popout />
+    </React.Suspense>
+  ) : (
+    <Main />
+  );
+function Main() {
   const [design, setDesign] = React.useState(() => location.hash === '#design');
   React.useEffect(() => {
     const on = () => setDesign(location.hash === '#design');

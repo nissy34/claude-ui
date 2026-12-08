@@ -14,6 +14,7 @@
 // Ops: hello, spawn, attach, write, resize, signal, ack, list, reap. See docs in PROTOCOL below.
 //
 //   node server/runner.js            socket: $CW_RUNNER_SOCKET or ~/.claude-web/runner/runner.sock
+import { identifyLocalPage } from './local-signin.js';
 import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -134,6 +135,14 @@ export function startRunner({ socketPath = defaultSocketPath(), spoolDir = proce
 
   const ops = {
     hello: () => ({ protocol: PROTOCOL, runnerId, pid: process.pid, startedAt, pty: !!pty }),
+
+    // Which MCP server (started by one of the Claude CLIs here) serves this local sign-in page?
+    // Asked by the web server, which can't see this container's processes (server/local-signin.js).
+    identifyLocal(m) {
+      const pids = [...procs.values()].filter((r) => r.alive && r.kind === 'pipe').map((r) => r.pid);
+      const who = identifyLocalPage(String(m.url || ''), pids);
+      return { who: who && { key: who.key, command: who.command, name: who.name || null, folder: who.folder || null } };
+    },
 
     spawn(m, client) {
       const id = String(m.id || '');

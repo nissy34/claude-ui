@@ -35,6 +35,11 @@ const TOOLS = [
   },
   { name: 'console', description: 'Read recent console messages and page errors.', inputSchema: { type: 'object', properties: { limit: { type: 'number' }, clear: { type: 'boolean' } } } },
   { name: 'resize', description: 'Set the viewport size, e.g. 390x844 to check a phone layout.', inputSchema: { type: 'object', properties: { width: { type: 'number' }, height: { type: 'number' } }, required: ['width', 'height'] } },
+  {
+    name: 'tabs',
+    description: 'List, open, switch or close browser tabs. Links that open a new window become a new tab and take the view. action: list (default), new (optional url), switch or close (index from the list).',
+    inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['list', 'new', 'switch', 'close'] }, index: { type: 'number' }, url: { type: 'string' } } },
+  },
   { name: 'wait_for', description: 'Wait for text to appear, or for a number of seconds.', inputSchema: { type: 'object', properties: { text: { type: 'string' }, seconds: { type: 'number' } } } },
 ];
 
@@ -51,6 +56,13 @@ async function runTool(name, a) {
   if (name === 'screenshot') {
     const buf = await call('GET', `${base}/screenshot?full=${a.full_page ? 1 : 0}`, null, { raw: true });
     return { content: [{ type: 'image', data: buf.toString('base64'), mimeType: 'image/jpeg' }] };
+  }
+  if (name === 'tabs') {
+    const op = { new: 'new_tab', switch: 'switch_tab', close: 'close_tab' }[a.action] || 'tabs';
+    const out = await call('POST', `${base}/${op}`, { index: a.index, url: a.url });
+    const list = (out.tabs || []).map((t) => `${t.index}${t.active ? ' (active)' : ''}: ${t.title || '(untitled)'} — ${t.url}`).join('\n');
+    const page = 'url' in out ? fmt(out).content[0].text + '\n\n' : '';
+    return { content: [{ type: 'text', text: `${page}Tabs:\n${list || '(none)'}` }] };
   }
   const op = OPS[name];
   if (!op) throw new Error(`Unknown tool ${name}`);

@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import express from 'express';
 import path from 'node:path';
-import { PROJECT_FROM, publishedCards } from './cprojects.js';
+import { PROJECT_FROM, messageSeen, publishedCards } from './cprojects.js';
 import { collapseMemoryEvents } from './cproject-memory.js';
 import { envWebfetchHook } from './environments.js';
 import { libraryUrl } from './artifacts.js';
@@ -119,6 +119,27 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
     })
   );
 
+  // Edit one of your own messages (project chat or a thread): delivered as edited, or as a correction.
+  app.patch(
+    '/api/cprojects/:id/messages/:eid',
+    wrap(async (req, res) => {
+      const p = project(req);
+      const ev = engine.editUserMessage(p, req.params.eid, req.body?.text);
+      res.json({ event: ev, correction: !!ev && !ev.body.pending });
+    })
+  );
+
+  // Schedules the coordinator set up (recurring work): the user can remove one.
+  app.delete(
+    '/api/cprojects/:id/schedules/:sid',
+    wrap(async (req, res) => {
+      const p = project(req);
+      if (!p.state.schedules?.[req.params.sid]) throw new Error('No such schedule');
+      p.append({ type: 'schedule.removed', from: { kind: 'user' }, trust: 'principal', body: { id: req.params.sid } });
+      res.json({ schedules: p.scheduleList() });
+    })
+  );
+
   // The Custom view tab: add it (empty), pin one of the project's pages, or remove it.
   app.post(
     '/api/cprojects/:id/view',
@@ -200,7 +221,7 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
     wrap(async (req, res) => {
       const p = project(req);
       const tid = thread(p, req);
-      const types = new Set(['thread.started', 'user.message', 'thread.post', 'checklist.updated', 'decision.requested', 'session.message', 'reminder.set', 'reminder.due', 'thread.resolved', 'thread.reopened', 'pr.updated', 'notice', 'artifact.published']);
+      const types = new Set(['thread.started', 'user.message', 'thread.post', 'checklist.updated', 'decision.requested', 'session.message', 'reminder.set', 'reminder.due', 'thread.resolved', 'thread.reopened', 'pr.updated', 'pr.comments', 'thread.renamed', 'notice', 'artifact.published']);
       const feed = [];
       // Published while nobody was looking: the page opens it when the thread is opened.
       const unseen = new Set((store.get(tid)?.meta.published || []).filter((x) => x.seen === false).map((x) => x.path));
@@ -216,6 +237,17 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
           if (notes.length) feed.push({ ...e, body: { ...e.body, notes } });
         }
       }
+      // Your messages say when the thread read them, and whether it is still working on its answer.
+      const live = p.liveOf(tid);
+      const seen = messageSeen(p, tid);
+      for (let i = 0; i < feed.length; i++) {
+        const e = feed[i];
+        if (e.type !== 'user.message') continue;
+        const s = seen.get(e.id);
+        const waiting = (p.state.queue[tid] || []).some((q) => q.e === e.id) || !!p.state.inflight[tid]?.events?.includes(e.id);
+        const status = s ? { seenAt: s.at, midTurn: !!s.midTurn, replied: !!s.replied, working: !!live.busy } : { queued: waiting, working: !!live.busy };
+        feed[i] = { ...e, seen: status };
+      }
       const cards = publishedCards(collapseMemoryEvents(feed), unseen);
       // What the thread made, for the artifact chip above its composer: pages it published, then the
       // files it left in its library folder (a published library file is listed once, as published).
@@ -224,7 +256,7 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
         .threadFiles(tid, store.get(tid)?.meta.name)
         .filter((f) => !published.has(f.abs))
         .map(({ path: rel, modified, size }) => ({ path: rel, modified, size, url: libraryUrl(p.id, rel) }));
-      res.json({ feed: cards, files, permissions: threadPermissions(tid) });
+      res.json({ feed: p.withUserEdits(cards), files, permissions: threadPermissions(tid) });
     })
   );
 
@@ -317,6 +349,9 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
         }
         case 'model':
           await engine.setThreadModel(p, tid, req.body?.model);
+          break;
+        case 'rename':
+          engine.renameThread(p, tid, req.body?.title, { by: 'user' });
           break;
         case 'message': {
           // "/model sonnet", "/effort high", "/mode plan": set like the pickers, as in a chat.
