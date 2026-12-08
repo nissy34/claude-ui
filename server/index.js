@@ -1398,7 +1398,10 @@ browser.setAutofill(async (url) => {
   const who = await localIdentity(url);
   if (!who) return { state: 'none' };
   // Saved before entries were keyed by name: the same command still runs, so it's this server's.
-  if (who.name && vault().hasSite(`mcp:${who.key}`)) adopt(vault(), `mcp:${who.key}`, localOrigin(who), who.name);
+  if (who.name && vault().hasSite(`mcp:${who.key}`)) {
+    const old = vault().status().sites.find((x) => x.origin === `mcp:${who.key}`);
+    adopt(vault(), old.origin, localOrigin(who), old.label === who.command ? who.name : undefined); // a label you chose stays
+  }
   return vault().lookup(localOrigin(who));
 }, localIdentity);
 vault().onChange(() => {
@@ -1446,10 +1449,11 @@ app.post(
           if (!who) throw new Error("Couldn't tell which MCP server shows this page, so its password can't be saved. Only pages served by an MCP server that a chat started can be.");
           origin = localOrigin(who);
           b.label ||= who.name || who.command;
+          b.exact = !who.name;
         } else origin = url;
       } else if (b.id && v.status().sites.find((x) => x.id === String(b.id))?.origin.startsWith('mcp:')) origin = v.status().sites.find((x) => x.id === String(b.id)).origin; // editing keeps which MCP server it is for
       else if (/^mcp:/.test(String(origin || '')) || /^(127\.0\.0\.1|localhost|\[::1\])$/.test(loopHost(origin))) throw new Error("Save a local sign-in (127.0.0.1) from its page in the sign-in window: it is matched by the MCP server that shows it, not its address");
-      v.save({ id: b.id ? String(b.id) : undefined, origin, label: b.label, username: b.username, password: b.password });
+      v.save({ id: b.id ? String(b.id) : undefined, origin, label: b.label, username: b.username, password: b.password, exact: !!b.exact && !!b.tab });
       return res.json(savedStatus());
     }
     if (act === 'remove') return res.json((v.remove(String(b.id || '')), savedStatus()));

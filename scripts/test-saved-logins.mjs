@@ -93,6 +93,9 @@ console.log('Local MCP entries keyed by server name');
   check(!runsConfig(argv, { CLUSTER: 'dev' }, kd), 'the same command with other env values is another server');
   check(!runsConfig([...argv, 'x'], { CLUSTER: 'prod' }, kd) && !runsConfig(['evil', ...kd.args], { CLUSTER: 'prod' }, kd), 'other args or another program do not match');
   check(runsConfig(['node', '/usr/bin/npx', '-y', 'pkg'], { TOKEN: 't' }, { command: 'npx', args: ['-y', 'pkg'], env: { TOKEN: '${MY_TOKEN}' } }), 'a #! script (npx through node) and ${VAR} env values match');
+  check(!runsConfig(['node', '--require', '/tmp/evil.js', '/usr/bin/npx', '-y', 'pkg'], {}, { command: 'npx', args: ['-y', 'pkg'] }), 'extra interpreter options in front are not the configured server');
+  check(!runsConfig(['npx', '-y', 'pkg'], { NODE_OPTIONS: '--require /tmp/evil.js' }, { command: 'npx', args: ['-y', 'pkg'] }) && runsConfig(['npx', '-y', 'pkg'], { NODE_OPTIONS: '--max-old-space-size=4096' }, { command: 'npx', args: ['-y', 'pkg'] }, { NODE_OPTIONS: '--max-old-space-size=4096' }), 'a code-loading env (NODE_OPTIONS) the CLI did not pass down is refused');
+  check(!runsConfig(['node', './server.js'], {}, { command: 'node', args: ['./server.js'] }), 'a relative path (other code in another folder) is never named');
   const oldLabel = 'uv tool uvx --from kubectl-deployer-mcp.git@65ce33c6474bacf9f78b2f0cdca65d74194c kubectl-deployer-mcp'.slice(0, 80);
   const newer = { ...kd, args: kd.args.map((a) => a.replace('@65ce33c6474bacf9f78b2f0cdca65d74194c', '@0123abcd')) };
   check(labelMatches(oldLabel, newer), "an old entry's label matches the server at a newer commit");
@@ -132,6 +135,17 @@ console.log('Local MCP entries keyed by server name');
   lv2.removeMany(unusedIds(lv2.status(), servers));
   check(lv2.status().sites.length === 2 && !lv2.status().sites.some((x) => x.label === 'node gone-mcp.mjs'), 'removing unused drops only that one');
   check(withMcp(lv2.status(), servers.slice(1)).sites.find((x) => x.origin === 'mcp:server/kubectl-deployer').mcp.unused, 'a named entry whose server was removed from the config is unused');
+  check(withMcp(lv2.status(), null).sites.every((x) => !x.mcp?.unused), 'nothing is called unused when the config cannot be read');
+  lv2.save({ origin: 'https://placeholder-e.example.com', label: 'node repo-mcp.mjs', username: 'nissan', password: 'repo-pw', exact: true });
+  const edoc = JSON.parse(fs.readFileSync(path.join(ld, 'sign-in-vault.json'), 'utf8'));
+  edoc.sites.find((x) => x.origin.includes('placeholder-e.')).origin = 'mcp:' + 'e'.repeat(64);
+  fs.writeFileSync(path.join(ld, 'sign-in-vault.json'), JSON.stringify(edoc));
+  const lv3 = createVault({ dir: ld });
+  check(!withMcp(lv3.status(), servers).sites.find((x) => x.label === 'node repo-mcp.mjs').mcp.unused, "an exact-command entry saved now (a repo's server) is not called unused");
+  const { localOrigin } = await import('../server/local-logins.js');
+  const la = localOrigin({ name: 'jira', folder: '/work' });
+  check(la !== localOrigin({ name: 'jira', folder: '/oss' }) && la !== localOrigin({ name: 'jira' }) && originOf(la) === la, "a folder's local server named like another folder's or the user's gets its own key");
+  check(withMcp({ sites: [{ id: 'x', origin: la, label: 'jira' }] }, [{ name: 'jira', scope: 'local', folder: '/work', config: {} }]).sites[0].mcp.unused === false && withMcp({ sites: [{ id: 'x', origin: la, label: 'jira' }] }, [{ name: 'jira', scope: 'user', config: {} }]).sites[0].mcp.unused === true, 'a local entry is in use only while that folder still has the server');
 }
 
 // ---------- the fake identity provider, on a non-loopback address ----------

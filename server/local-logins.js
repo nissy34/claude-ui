@@ -8,20 +8,28 @@
 // - when their server shows its page again with the same command (exact: same fingerprint), or
 // - when their label (the command as it was shown) matches exactly one configured server, versions left
 //   out. If that name already has an entry, the newer of the two is kept.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { homeConfigPath } from './claude-admin.js';
 import { mcpNameOf } from './vault.js';
 
 const LEGACY = /^mcp:[0-9a-f]{64}$/;
-export const localOrigin = (who) => (who.name ? `mcp:server/${who.name}` : `mcp:${who.key}`);
+// A folder's local-scope server is only that folder's: its key carries the folder.
+const folderTag = (folder) => crypto.createHash('sha256').update(String(folder)).digest('hex').slice(0, 12);
+const namedOrigin = (name, folder) => `mcp:server/${name}${folder ? '@' + folderTag(folder) : ''}`;
+export const localOrigin = (who) => (who.name ? namedOrigin(who.name, who.folder) : `mcp:${who.key}`);
 
-/** Every MCP server in the user's own config: user scope and each folder's local scope. */
+/** Every MCP server in the user's own config: user scope and each folder's local scope.
+ *  null when the config can't be read: then nothing is called unused. */
 export function configuredServers(file = homeConfigPath()) {
-  let home = {};
+  let home;
   try {
-    home = JSON.parse(fs.readFileSync(file, 'utf8')) || {};
-  } catch {}
+    home = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+  if (!home || typeof home !== 'object') return null;
   const out = [];
   for (const [name, config] of Object.entries(home.mcpServers || {})) out.push({ name, scope: 'user', config });
   for (const [folder, p] of Object.entries(home.projects || {})) for (const [name, config] of Object.entries(p?.mcpServers || {})) out.push({ name, scope: 'local', folder, config });
@@ -38,7 +46,7 @@ const unversioned = (t) => t.replace(/(?<=[^@/\s])@[^\s#@/]*/g, '').replace(/(==
 export function labelMatches(label, cfg) {
   if (!cfg?.command || typeof cfg !== 'object' || (cfg.type && cfg.type !== 'stdio')) return false;
   const lt = String(label || '').split(' ');
-  const cut = String(label || '').length >= 80; // labels were cut at 80 characters: the last word may be partial
+  const cut = String(label || '').length >= 79; // labels were cut at 80 characters (then trimmed): the last word may be partial
   const rt = shownTokens(cfg).map(unversioned);
   for (let i = 0; i < lt.length; i++) {
     if (bare(lt[i]) !== bare(rt[0])) continue; // the command, or the #! script it ran through (node npx …)
@@ -51,15 +59,17 @@ export function labelMatches(label, cfg) {
 
 /** Move old fingerprint entries to their server's name where that is clear; merge duplicates. */
 export function tidyLocal(v, servers = configuredServers()) {
+  if (!servers) return;
   for (const site of v.status().sites.filter((s) => LEGACY.test(s.origin))) {
-    const names = new Set(servers.filter((s) => labelMatches(site.label, s.config)).map((s) => s.name));
-    if (names.size !== 1) continue; // none, or two servers with the same command (differing in env): can't tell
-    const [name] = names;
-    adopt(v, site.origin, `mcp:server/${name}`, name, site.updated);
+    const hits = servers.filter((s) => labelMatches(site.label, s.config));
+    const ids = new Set(hits.map((s) => namedOrigin(s.name, s.folder)));
+    if (ids.size !== 1) continue; // none, or two servers with the same command (differing in env, or folders): can't tell
+    adopt(v, site.origin, [...ids][0], hits[0].name, site.updated);
   }
 }
 
-/** Move the entry at `from` to `to`; if `to` already has one, keep the newer and drop the other. */
+/** Move the entry at `from` to `to` (label: its new label, or keep the old one); if `to` already has
+ *  one, keep the newer and drop the other. */
 export function adopt(v, from, to, label, updated) {
   const sites = v.status().sites;
   const old = sites.find((s) => s.origin === from);
@@ -74,13 +84,15 @@ export function adopt(v, from, to, label, updated) {
 
 /** Status for the UI: each local entry says which MCP server it is for, and whether that still exists. */
 export function withMcp(status, servers = configuredServers()) {
-  const names = new Set(servers.map((s) => s.name));
+  const known = servers && new Set(servers.map((s) => namedOrigin(s.name, s.folder)));
   return {
     ...status,
     sites: (status.sites || []).map((s) => {
       const name = mcpNameOf(s.origin);
-      if (name) return { ...s, mcp: { name, unused: !names.has(name) } };
-      if (LEGACY.test(s.origin)) return { ...s, mcp: { exact: true, unused: !servers.some((x) => labelMatches(s.label, x.config)) } };
+      if (name) return { ...s, mcp: { name: name.split('@')[0], unused: !!known && !known.has(s.origin) } };
+      // An exact-command entry: one saved now is a repo's server, in use; an old one is unused when its
+      // command (its label) is no configured server's.
+      if (LEGACY.test(s.origin)) return { ...s, mcp: { exact: true, unused: !!servers && !s.exact && !servers.some((x) => labelMatches(s.label, x.config)) } };
       return s;
     }),
   };

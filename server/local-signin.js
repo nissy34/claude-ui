@@ -127,20 +127,34 @@ const valueRe = (v) => new RegExp('^' + String(v).split(/\$\{[^}]*\}/).map((x) =
 const same = (actual, configured) => actual === String(configured) || (String(configured).includes('${') && valueRe(configured).test(actual));
 const bare = (c) => path.basename(String(c)).replace(/\.(exe|cmd|bat|js|mjs|cjs)$/i, '');
 
-/** Does a running process (argv, env) run this configured stdio MCP server? */
-export function runsConfig(argv, env, cfg) {
+// Interpreters a #! line may run a configured command through (npx -> node /usr/bin/npx …).
+const SHEBANG = /^(node|nodejs|bun|deno|python[\d.]*|pypy[\d.]*|bash|sh|dash|zsh|perl|ruby)$/;
+// A relative path in the command or its args means other code in another folder: never named.
+const relative = (a) => /^\.\.?(\/|$)/.test(a) || (a.includes('/') && !/^[/@~]/.test(a) && !a.includes(':') && /\.(js|mjs|cjs|ts|py|sh|rb|pl|jar)$/i.test(a));
+
+/** Does a running process (argv, env) run this configured stdio MCP server? cliEnv: the env the CLI
+ *  passed down, so a code-loading variable (NODE_OPTIONS…) that neither it nor the config sets refuses. */
+export function runsConfig(argv, env, cfg, cliEnv = {}) {
   if (!cfg || typeof cfg !== 'object' || (cfg.type && cfg.type !== 'stdio') || !cfg.command) return false;
   const args = Array.isArray(cfg.args) ? cfg.args.map(String) : [];
-  const at = argv.length - args.length - 1;
-  if (at < 0 || !args.every((a, i) => same(argv[at + 1 + i], a))) return false;
-  // The command as configured, or the script a #! line ran it through (npx -> node /usr/bin/npx …).
-  const cmd = argv[at];
-  if (!same(cmd, cfg.command) && bare(cmd) !== bare(cfg.command)) return false;
-  for (const [k, v] of Object.entries(cfg.env && typeof cfg.env === 'object' ? cfg.env : {})) if (!same(env[k] ?? '', v)) return false;
+  const cfgEnv = cfg.env && typeof cfg.env === 'object' ? cfg.env : {};
+  if (relative(String(cfg.command)) || args.some(relative)) return false;
+  // The whole argv: the command itself, or one interpreter and the script the #! line named.
+  let at;
+  if (argv.length === args.length + 1 && same(argv[0], cfg.command)) at = 0;
+  else if (argv.length === args.length + 2 && SHEBANG.test(path.basename(argv[0])) && path.isAbsolute(argv[1]) && bare(argv[1]) === bare(cfg.command)) at = 1;
+  else return false;
+  if (!args.every((a, i) => same(argv[at + 1 + i], a))) return false;
+  for (const [k, v] of Object.entries(cfgEnv)) if (!same(env[k] ?? '', v)) return false;
+  for (const k of CODE_ENV) if (k in env && !(k in cfgEnv) && env[k] !== cliEnv[k]) return false;
   return true;
 }
 
-/** The configured name of the MCP server a CLI (cliPid) runs as process pid, or null. */
+// Names that fit a saved entry's key ("mcp:server/<name>"); others keep the exact fingerprint.
+const NAME_OK = /^[\w.:-]{1,80}$/;
+
+/** The configured MCP server a CLI (cliPid) runs as process pid: { name, folder? } or null.
+ *  folder is set for a folder's local-scope server, whose name only means something in that folder. */
 function configuredName(pid, cliPid, argv) {
   const cliEnv = environOf(cliPid);
   let cwd = null;
@@ -148,9 +162,11 @@ function configuredName(pid, cliPid, argv) {
     cwd = fs.readlinkSync(`/proc/${cliPid}/cwd`);
   } catch {}
   const env = environOf(pid);
-  const names = new Set(userMcpServers(homeConfigOf(cliEnv), cwd).filter((s) => runsConfig(argv, env, s.config)).map((s) => s.name));
+  const hits = userMcpServers(homeConfigOf(cliEnv), cwd).filter((s) => NAME_OK.test(s.name) && runsConfig(argv, env, s.config, cliEnv));
+  const ids = new Set(hits.map((s) => `${s.scope}:${s.name}`));
   // Two names for the very same command and env: can't tell which one it is.
-  return names.size === 1 ? [...names][0] : null;
+  if (ids.size !== 1) return null;
+  return hits[0].scope === 'local' ? { name: hits[0].name, folder: cwd } : { name: hits[0].name };
 }
 
 function fingerprint(pid) {
@@ -204,7 +220,8 @@ export function identifyLocalPage(url, cliPids) {
         const fp = fingerprint(cur);
         if (fp) {
           const { argv, ...rest } = fp;
-          who = { ...rest, pid, name: configuredName(cur, parent, argv) };
+          const c = configuredName(cur, parent, argv);
+          who = { ...rest, pid, name: c?.name || null, folder: c?.folder || null };
         }
       }
       cur = parent;

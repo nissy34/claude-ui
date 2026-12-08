@@ -52,10 +52,10 @@ export function originOf(u) {
   }
 }
 
-const MCP_NAMED = /^mcp:server\/[\w.@:-]{1,100}$/;
+const MCP_NAMED = /^mcp:server\/[\w.:-]{1,80}(@[0-9a-f]{12})?$/;
 /** The MCP server name of a "mcp:server/<name>" origin, or null. */
 export const mcpNameOf = (o) => (MCP_NAMED.test(String(o || '')) ? String(o).slice('mcp:server/'.length) : null);
-const hostLabel = (o) => mcpNameOf(o) || (o.startsWith('mcp:') ? 'Local MCP sign-in' : new URL(o).host);
+const hostLabel = (o) => mcpNameOf(o)?.split('@')[0] || (o.startsWith('mcp:') ? 'Local MCP sign-in' : new URL(o).host);
 
 export function createVault({ dir } = {}) {
   const f = files(dir);
@@ -179,7 +179,7 @@ export function createVault({ dir } = {}) {
       return api.status();
     },
     /** Add or update a site. An empty password keeps the saved one. */
-    save({ id, origin, label, username, password }) {
+    save({ id, origin, label, username, password, exact }) {
       if (!key) throw new Error('Unlock saved sign-ins first');
       const o = originOf(origin);
       if (!o) throw new Error('Give the sign-in page address, like https://login.example.com');
@@ -196,6 +196,7 @@ export function createVault({ dir } = {}) {
         doc.sites.push(site);
       }
       Object.assign(site, { origin: o, label: String(label || '').trim().slice(0, 80) || site.label || hostLabel(o), updated: Date.now() });
+      if (exact) site.exact = true; // saved for an exact command on purpose (a repo's MCP server), not an old entry
       secrets[site.id] = { username, password: password ? String(password) : secrets[site.id]?.password || '' };
       saveSecrets();
       changed();
@@ -205,7 +206,7 @@ export function createVault({ dir } = {}) {
     rekey(from, to, label) {
       const site = doc?.sites.find((s) => s.origin === from);
       if (!site || from === to || doc.sites.some((s) => s.origin === to)) return false;
-      Object.assign(site, { origin: to, label: String(label || site.label).slice(0, 80) });
+      Object.assign(site, { origin: to, label: String(label || site.label).slice(0, 80) }, { exact: undefined });
       write();
       changed();
       return true;
