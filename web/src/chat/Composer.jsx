@@ -14,7 +14,7 @@ import { chatToken } from './mentions.jsx';
 const isTouch = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches;
 
 export const MODES = [
-  { id: 'default', label: 'Ask before edits', short: 'Ask', desc: 'Claude asks before changing files or running commands' },
+  { id: 'default', label: 'Manual', short: 'Manual', desc: 'Claude asks before it edits files or runs commands' },
   { id: 'auto', label: 'Auto mode', short: 'Auto', desc: 'A safety classifier approves or blocks each action, so Claude rarely needs to ask' },
   { id: 'acceptEdits', label: 'Accept edits', short: 'Edits', desc: 'File edits are applied automatically' },
   { id: 'plan', label: 'Plan mode', short: 'Plan', desc: 'Claude explores and proposes a plan before changing anything' },
@@ -127,6 +127,19 @@ function fmtSize(n) {
   return n > 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
 }
 
+/** A file waiting to go with the next message. The name shortens to fit, so the ✕ always shows. */
+export function AttachChip({ name, detail, title, loading, onRemove }) {
+  return (
+    <span className={`attach ${loading ? 'loading' : ''}`} title={title}>
+      <span className="attach-name">📄 {name}</span>
+      {detail && <span className="muted attach-detail">· {detail}</span>}
+      <button type="button" className="attach-x" onClick={onRemove} aria-label={`Remove ${name}`} title="Remove">
+        ✕
+      </button>
+    </span>
+  );
+}
+
 // A small ring that fills as the context window is used. Click for details and /compact.
 // Window: what the CLI reported for the chat's model. Before it has (older CLIs, or a chat from
 // before this was tracked) guess from the model name, and never claim a window smaller than the
@@ -218,7 +231,9 @@ function UsageButton({ usage }) {
   );
 }
 
-export default function Composer({ sessionId, disabled, busy, onSend, onStop, mode, onMode, model, activeModel, onModel, effort, onEffort, commands, footer, onError, placeholder, context, onCompact, insert, usage, mcpServers, onMcpSignIn, onMcpRefresh, onSettings, onBrowser, chats, initialDraft, quote, onClearQuote, onRemoveQuote, nextPrompt }) {
+export default function Composer({ sessionId, disabled, busy, onSend, onStop, mode, onMode, model, activeModel, onModel, effort, onEffort, commands, footer, onError, placeholder, context, onCompact, insert, usage, mcpServers, onMcpSignIn, onMcpRefresh, onSettings, onBrowser, chats, initialDraft, quote, onClearQuote, onRemoveQuote, nextPrompt, focused = true, onAddFolder }) {
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
   const draftKey = `cw.draft.${sessionId}`;
   const [text, setText] = useState(() => {
     try {
@@ -289,7 +304,7 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
   // Edit on a queued message: it comes back into the box (after anything already typed).
   useEffect(() => {
     if (!insert) return;
-    setText((t) => (t.trim() ? `${t}\n\n${insert.text}` : insert.text));
+    setText((t) => (t.trim() ? `${t}${insert.inline ? (/\s$/.test(t) ? '' : ' ') : '\n\n'}${insert.text}` : insert.text));
     // Its pictures come back too.
     if (insert.images?.length)
       Promise.all(insert.images.map((u) => fetch(u).then((r) => (r.ok ? r.blob() : null)).then((b) => b && readFile(new File([b], 'image', { type: b.type })))).map((p) => p.catch(() => null)))
@@ -481,9 +496,11 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
   const models = useModels();
   useEffect(() => {
     const onKey = (e) => {
-      if (!(e.ctrlKey || e.metaKey) || !e.shiftKey) return;
+      if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || !focusedRef.current) return;
       const k = e.key.toLowerCase();
       if (k === 'm') (e.preventDefault(), setMenu((m) => (m === 'mode' ? null : 'mode')));
+      // Ctrl+Shift+I is the browser's developer tools in Chrome; it works where the browser lets it through.
+      else if (k === 'i') (e.preventDefault(), setMenu((m) => (m === 'model' ? null : 'model')));
       else if (k === 'e') (e.preventDefault(), setMenu((m) => (m === 'effort' ? null : 'effort')));
     };
     window.addEventListener('keydown', onKey);
@@ -534,15 +551,14 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
         {attachments.length > 0 && (
           <div className="attach-row">
             {attachments.map((a) => (
-              <span key={a.key || a.path} className={`attach ${a.uploading ? 'loading' : ''}`} title={a.path || 'Uploading…'}>
-                📄 {a.name}
-                {a.size != null && <span className="muted"> · {fmtSize(a.size)}</span>}
-                {!a.uploading && (
-                  <button onClick={() => setAttachments((x) => x.filter((y) => y !== a))} aria-label="Remove">
-                    ✕
-                  </button>
-                )}
-              </span>
+              <AttachChip
+                key={a.key || a.path}
+                name={a.name}
+                detail={a.uploading ? 'uploading…' : a.size != null ? fmtSize(a.size) : ''}
+                title={a.path || 'Uploading…'}
+                loading={a.uploading}
+                onRemove={() => setAttachments((x) => x.filter((y) => y !== a))}
+              />
             ))}
           </div>
         )}
@@ -551,7 +567,7 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
             {images.map((im, i) => (
               <div key={i} className="thumb">
                 <img src={im.url} alt={im.name} />
-                <button onClick={() => setImages((x) => x.filter((_, j) => j !== i))} aria-label="Remove">
+                <button type="button" onClick={() => setImages((x) => x.filter((_, j) => j !== i))} aria-label={`Remove ${im.name || 'image'}`} title="Remove">
                   ✕
                 </button>
               </div>
@@ -598,6 +614,11 @@ export default function Composer({ sessionId, disabled, busy, onSend, onStop, mo
                 <button onClick={() => (setMenu(null), onBrowser?.())}>
                   <span className="check"><BrowserIcon /></span> Open the browser
                 </button>
+                {onAddFolder && (
+                  <button onClick={() => (setMenu(null), onAddFolder())}>
+                    <span className="check">▢</span> Add folder
+                  </button>
+                )}
                 <div className="sep" />
                 <button className={sub === 'skills' ? 'on' : ''} onMouseEnter={() => setSub('skills')} onClick={() => setSub(sub === 'skills' ? null : 'skills')}>
                   <span className="check">✦</span> Skills and commands <span className="chev-r">›</span>

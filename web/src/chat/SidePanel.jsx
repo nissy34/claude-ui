@@ -1,3 +1,4 @@
+import { openFileMenu } from './FileMenu.jsx';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { highlight } from './markdown.js';
@@ -43,10 +44,18 @@ export function PrCard({ sessionId, refreshKey, onPrompt, busy, onError }) {
       onError?.(e);
     }
   };
-  return all.map((pr) => <PrView key={pr.url} pr={pr} repo={repos.get(pr.url)} linked={pr !== st.pr} onRefresh={load} onMerge={merge} onPrompt={onPrompt} busy={busy} />);
+  const autofix = async (pr, on) => {
+    try {
+      await api(`/api/sessions/${sessionId}/pr/autofix`, { method: 'POST', body: { url: pr.url, number: pr.number, on } });
+      load();
+    } catch (e) {
+      onError?.(e);
+    }
+  };
+  return all.map((pr) => <PrView key={pr.url} pr={pr} repo={repos.get(pr.url)} linked={pr !== st.pr} onRefresh={load} onMerge={merge} onPrompt={onPrompt} busy={busy} autofix={st.autofix?.url === pr.url ? st.autofix : null} onAutofix={(on) => autofix(pr, on)} />);
 }
 
-function PrView({ pr, repo, linked, onRefresh, onMerge, onPrompt, busy }) {
+function PrView({ pr, repo, linked, onRefresh, onMerge, onPrompt, busy, autofix, onAutofix }) {
   const [open, setOpen] = useState(false);
   const [merging, setMerging] = useState(false);
   const { pass, fail, pending: pend } = pr.summary;
@@ -102,6 +111,8 @@ function PrView({ pr, repo, linked, onRefresh, onMerge, onPrompt, busy }) {
         {pr.review === 'APPROVED' ? 'Approved' : pr.review === 'CHANGES_REQUESTED' ? 'Changes requested' : pr.review === 'REVIEW_REQUIRED' ? 'Review required' : ''}
         {pr.mergeable === 'CONFLICTING' ? ' · Merge conflict' : ''}
         {pr.autoMerge ? ' · Auto-merge on' : ''}
+        {autofix ? ' · Auto-fix on' : ''}
+        {autofix?.error ? <span title={autofix.error}> (can't reach the PR: {autofix.error})</span> : null}
       </div>
       {(pr.state === 'OPEN' || pr.state === 'DRAFT') && (
         <div className="git-actions">
@@ -120,6 +131,15 @@ function PrView({ pr, repo, linked, onRefresh, onMerge, onPrompt, busy }) {
               Resolve conflict
             </Button>
           )}
+          <Button
+            size="sm"
+            on={!!autofix}
+            aria-pressed={!!autofix}
+            onClick={() => onAutofix(!autofix)}
+            title={autofix ? 'Stop watching this PR' : 'Claude watches this PR and fixes new failing checks and answers review comments from others'}
+          >
+            {autofix ? 'Auto-fix on ✓' : 'Auto-fix'}
+          </Button>
           {!pr.autoMerge && pr.state === 'OPEN' && (
             <Button size="sm" disabled={merging} onClick={merge}>
               {merging ? 'Turning on…' : 'Merge when ready'}
@@ -234,6 +254,31 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
       } catch {}
       return next;
     });
+  // A review finding (ReviewCard): open its file's diff and jump to the line.
+  const [focus, setFocus] = useState(null);
+  useEffect(() => {
+    const on = (e) => {
+      const { path: p, line } = e.detail || {};
+      if (!p) return;
+      setQ('');
+      setOpen((o) => ({ ...o, [p]: true }));
+      setFocus({ path: p, line, at: Date.now() });
+    };
+    window.addEventListener('cw-diff-focus', on);
+    return () => window.removeEventListener('cw-diff-focus', on);
+  }, []);
+  useEffect(() => {
+    if (!focus || !data) return;
+    const t = setTimeout(() => {
+      const box = [...(listRef.current?.querySelectorAll('.change-file') || [])].find((el) => el.dataset.path === focus.path);
+      if (!box) return;
+      listRef.current.querySelectorAll('.focus-line').forEach((el) => el.classList.remove('focus-line'));
+      const line = focus.line && box.querySelector(`[data-n="${focus.line}"]`);
+      if (line) line.classList.add('focus-line');
+      (line || box).scrollIntoView({ block: 'center' });
+    }, 60);
+    return () => clearTimeout(t);
+  }, [focus, data, open]);
   const onComment = (c) => setComments((list) => (c.remove ? list.filter((x) => x.id !== c.remove) : [...list, { ...c, id: Math.random().toString(36).slice(2) }]));
   const sendReview = () => {
     onPrompt(reviewPrompt(comments, repoNote));
@@ -371,7 +416,7 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
         {opts.list && files.length > 1 && <FileList files={files} group={opts.group} active={active} onPick={pick} />}
         <div className="changes-files" ref={listRef}>
           {files.map((f) => (
-            <div key={f.path} className="change-file" data-path={f.path}>
+            <div key={f.path} className="change-file" data-path={f.path} onContextMenu={(e) => f.status !== 'deleted' && openFileMenu(e, sessionId, roots.length > 1 && rootIdx ? `root:${roots[rootIdx].name}:${f.path}` : f.path)}>
               <button className="change-head" onClick={() => setOpen((o) => ({ ...o, [f.path]: !o[f.path] }))}>
                 <span className="chev">{open[f.path] ? '▾' : '▸'}</span>
                 <span className={`cstatus ${f.status}`}>{f.status === 'added' ? 'A' : f.status === 'deleted' ? 'D' : 'M'}</span>
@@ -406,38 +451,143 @@ function Changes({ sessionId, refreshKey, onOpenFile, onPrompt, busy, wide, prCa
 
 function FileView({ sessionId, path: tabPath, refreshKey }) {
   const [data, setData] = useState(null);
+  const [edit, setEdit] = useState(null); // { text, saved (text on disk), mtimeMs, state: ''|'saving'|'saved'|'conflict'|'error', msg }
+  const [autoSave, setAutoSave] = useState(() => localStorage.getItem('cw.autosave') !== '0');
   // "root:N:<path>": a file of the chat's Nth repo (see Changes).
   const m = tabPath.match(/^root:([^:]+):(.*)$/s);
   const path = m ? m[2] : tabPath;
   const root = m ? m[1] : '';
-  useEffect(() => {
-    setData(null);
+  const editing = !!edit;
+  const load = () =>
     api(`/api/file?session=${sessionId}&path=${encodeURIComponent(path)}${root ? `&root=${encodeURIComponent(root)}` : ''}`)
       .then(setData)
       .catch((e) => setData({ error: e.message }));
-  }, [sessionId, path, root, refreshKey]);
+  useEffect(() => {
+    if (editing) return; // keep the user's edit; a save checks for changes on disk
+    setData(null);
+    load();
+  }, [sessionId, path, root, refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => setEdit(null), [sessionId, path, root]);
+
+  // The mtime of the copy on disk that this editor last wrote or loaded. A ref, so a save that
+  // was scheduled before the previous one returned still sends the newest one.
+  const mtimeRef = useRef(null);
+  const inFlight = useRef(false);
+  if (edit && mtimeRef.current == null) mtimeRef.current = edit.mtimeMs;
+  if (!edit && mtimeRef.current != null) mtimeRef.current = null;
+  const save = async (force = false, text = edit?.text) => {
+    if (!edit) return;
+    if (inFlight.current) return void setTimeout(() => save(force, text), 300);
+    inFlight.current = true;
+    setEdit((e) => e && { ...e, state: 'saving', msg: '' });
+    try {
+      const r = await api('/api/file', { method: 'PUT', body: { session: sessionId, path, root: root || undefined, content: text, mtimeMs: mtimeRef.current, force } });
+      if (r.conflict) {
+        mtimeRef.current = r.mtimeMs;
+        return setEdit((e) => e && { ...e, state: 'conflict', disk: r.content, mtimeMs: r.mtimeMs });
+      }
+      mtimeRef.current = r.mtimeMs;
+      setEdit((e) => e && { ...e, saved: text, mtimeMs: r.mtimeMs, state: e.text === text ? 'saved' : '', disk: undefined });
+      setData((d) => d && { ...d, content: text, mtimeMs: r.mtimeMs });
+    } catch (err) {
+      setEdit((e) => e && { ...e, state: 'error', msg: err.message });
+    } finally {
+      inFlight.current = false;
+    }
+  };
+  // Auto save: a moment after typing stops.
+  useEffect(() => {
+    if (!edit || !autoSave || edit.text === edit.saved || edit.state === 'conflict' || edit.state === 'saving') return;
+    const t = setTimeout(() => save(false, edit.text), 800);
+    return () => clearTimeout(t);
+  }, [edit?.text, autoSave]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (!data) return <div className="panel-empty">Loading…</div>;
   if (data.error) return <div className="panel-empty">{data.error}</div>;
   if (data.binary) return <div className="panel-empty">Binary file ({Math.round(data.size / 1024)} KB)</div>;
   if (data.tooLarge) return <div className="panel-empty">File is too large to preview ({Math.round(data.size / 1024)} KB)</div>;
   const lines = data.content.split('\n');
+  const viewOnly = /(^|[\\/])(\.mcp\.json|\.claude[\\/]settings(\.local)?\.json)$/.test(path);
+  const dirty = edit && edit.text !== edit.saved;
+  const close = async () => {
+    if (dirty && !(await confirmDialog('Discard your unsaved changes to this file?', { ok: 'Discard', danger: true }))) return;
+    setEdit(null);
+    load();
+  };
   return (
     <>
       <div className="file-meta">
         <span className="grow ellipsis">{path}</span>
-        <span>{lines.length} lines</span>
-        <Button variant="ghost" size="sm" onClick={() => copyText(data.content)}>
-          Copy
-        </Button>
+        {!edit && <span>{lines.length} lines</span>}
+        {edit && (
+          <span className={`file-save-state ${edit.state}`} aria-live="polite">
+            {edit.state === 'saving' ? 'Saving…' : edit.state === 'error' ? edit.msg : dirty ? 'Unsaved' : edit.state === 'saved' ? 'Saved' : ''}
+          </span>
+        )}
+        {!edit && (
+          <Button variant="ghost" size="sm" onClick={() => copyText(data.content)}>
+            Copy
+          </Button>
+        )}
+        {!edit && (
+          <Button variant="ghost" size="sm" disabled={viewOnly} title={viewOnly ? 'View-only here: ask Claude to change it' : 'Edit this file'} onClick={() => setEdit({ text: data.content, saved: data.content, mtimeMs: data.mtimeMs, state: '' })}>
+            Edit
+          </Button>
+        )}
+        {edit && (
+          <>
+            <label className="file-autosave" title="Save a moment after you stop typing">
+              <input
+                type="checkbox"
+                checked={autoSave}
+                onChange={(e) => {
+                  setAutoSave(e.target.checked);
+                  try {
+                    localStorage.setItem('cw.autosave', e.target.checked ? '1' : '0');
+                  } catch {}
+                }}
+              />{' '}
+              Auto save
+            </label>
+            {!autoSave && (
+              <>
+                <Button variant="ghost" size="sm" disabled={!dirty} onClick={() => setEdit((e) => ({ ...e, text: e.saved, state: '' }))}>
+                  Cancel
+                </Button>
+                <Button size="sm" variant="primary" disabled={!dirty || edit.state === 'saving'} onClick={() => save()}>
+                  Save
+                </Button>
+              </>
+            )}
+            <Button variant="ghost" size="sm" onClick={close}>
+              Done
+            </Button>
+          </>
+        )}
       </div>
-      <div className="file-view diff flush">
-        {lines.map((l, i) => (
-          <div key={i} className="ln">
-            <span className="lno">{i + 1}</span>
-            <span dangerouslySetInnerHTML={{ __html: highlight(l, path) || ' ' }} />
-          </div>
-        ))}
-      </div>
+      {edit?.state === 'conflict' && (
+        <div className="file-conflict" role="alert">
+          <span>This file changed on disk since you opened it.</span>
+          <Button size="sm" variant="primary" onClick={() => save(true)}>
+            Save mine over it
+          </Button>
+          <Button size="sm" onClick={() => setEdit((e) => ({ ...e, text: e.disk, saved: e.disk, state: '', disk: undefined }))}>
+            Discard mine
+          </Button>
+        </div>
+      )}
+      {edit ? (
+        <textarea className="file-edit" value={edit.text} spellCheck={false} aria-label={`Edit ${path}`} onChange={(e) => setEdit({ ...edit, text: e.target.value, state: edit.state === 'conflict' ? 'conflict' : '' })} />
+      ) : (
+        <div className="file-view diff flush">
+          {lines.map((l, i) => (
+            <div key={i} className="ln">
+              <span className="lno">{i + 1}</span>
+              <span dangerouslySetInnerHTML={{ __html: highlight(l, path) || ' ' }} />
+            </div>
+          ))}
+        </div>
+      )}
     </>
   );
 }
@@ -565,6 +715,11 @@ export default function SidePanel({ sessionId, tab, files, titles = {}, onTab, o
             {wide ? '◫' : '⊟'}
           </IconButton>
         )}
+        {tab !== 'terminal' && (
+          <IconButton className="hide-mobile" title="Pop out into its own window" aria-label="Pop out" onClick={() => popOut(sessionId, tab) && onClose()}>
+            ⧉
+          </IconButton>
+        )}
         <IconButton className="hide-mobile" title={wide ? 'Narrower' : 'Wider'} onClick={onWide}>
           {wide ? '⇥' : '⇤'}
         </IconButton>
@@ -592,5 +747,52 @@ export default function SidePanel({ sessionId, tab, files, titles = {}, onTab, o
         <div className="panel-body">{body(tab)}</div>
       )}
     </aside>
+  );
+}
+
+/** Open a pane (Changes, Browser, Tasks, a file or an artifact) in a window of its own. */
+export function popOut(sessionId, tab) {
+  const w = window.open(`${location.pathname}#popout=${sessionId}&pane=${encodeURIComponent(tab)}`, `cw-pane-${sessionId}-${tab}`, 'popup,width=1100,height=780');
+  return !!w;
+}
+
+/** The page a popped-out pane shows: just that pane, full window (main.jsx renders it for #popout=). */
+export function PopoutPane() {
+  const m = /popout=([0-9a-f-]{36})&pane=([^&]+)/i.exec(location.hash) || [];
+  const sessionId = m[1];
+  const [tab, setTab] = useState(() => decodeURIComponent(m[2] || 'changes'));
+  const [err, setErr] = useState('');
+  const [tasks, setTasks] = useState([]);
+  useEffect(() => {
+    if (tab !== 'tasks' || !sessionId) return;
+    const load = () => api(`/api/sessions/${sessionId}/tasks`).then((r) => setTasks(r.tasks || [])).catch(() => {});
+    load();
+    const t = setInterval(load, 3000);
+    return () => clearInterval(t);
+  }, [tab, sessionId]);
+  if (!sessionId) return <div className="panel-empty">Nothing to show.</div>;
+  const onError = (e) => setErr(e?.message || String(e));
+  const title = tab === 'changes' ? 'Changes' : tab === 'browser' ? 'Browser' : tab === 'tasks' ? 'Background tasks' : tab.replace(/^art:/, '').split(/[\\/]/).pop();
+  return (
+    <div className="popout">
+      <div className="panel-head">
+        <span className="popout-title">{title}</span>
+        <span style={{ flex: 1 }} />
+        {err && <span className="set-err" onClick={() => setErr('')}>{err}</span>}
+      </div>
+      <div className="panel-body">
+        {tab === 'changes' ? (
+          <Changes sessionId={sessionId} refreshKey={0} onOpenFile={(p) => setTab(p)} wide />
+        ) : tab === 'tasks' ? (
+          <BackgroundTasks sessionId={sessionId} tasks={tasks} onError={onError} />
+        ) : tab === 'browser' ? (
+          <BrowserView sessionId={sessionId} onError={onError} />
+        ) : tab.startsWith('art:') ? (
+          <ArtifactView sessionId={sessionId} path={tab.slice(4)} refreshKey={0} />
+        ) : (
+          <FileView sessionId={sessionId} path={tab} refreshKey={0} />
+        )}
+      </div>
+    </div>
   );
 }

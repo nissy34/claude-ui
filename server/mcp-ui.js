@@ -79,6 +79,56 @@ const TOOLS = [
       'Use only when the user asks, in any words: "update me every 30 minutes", "send me a status every hour in Teams" (every_minutes), or "stop the periodic updates" (every_minutes: 0). Same as the user typing /teams update every 30m or /teams update off.',
     inputSchema: { type: 'object', properties: { every_minutes: { type: 'number', description: 'Minutes between updates (5 to 1440; default 15). 0 stops them.' } } },
   },
+  {
+    name: 'suggest_tasks',
+    description:
+      'Suggest follow-up work you noticed outside the current task (a bug nearby, a missing test, a refactor) as cards the user can start with one click: in a new chat of its own (Start session), or here (Do it here). ' +
+      'Use it instead of doing unrequested work yourself, and instead of a list at the end of your reply. Each task needs a short title and a self-contained prompt that a fresh chat could act on (what, where, why, how to check). At most 5. It does not wait for the user: carry on or end your turn.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tasks: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string', description: 'Short, verb first, e.g. "Fix the flaky login test".' },
+              prompt: { type: 'string', description: 'The full instructions for whoever does it, self-contained.' },
+            },
+            required: ['title', 'prompt'],
+          },
+        },
+      },
+      required: ['tasks'],
+    },
+  },
+  {
+    name: 'report_review',
+    description:
+      'Show the findings of a code review you just did as a card: grouped by file, each with Fix this one, a walk-through that jumps to its line in the diff, and Apply fixes for the open ones. ' +
+      'Call it once at the end of a review, with every finding (none: an empty list and a summary). Still write your usual short summary in the reply.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        summary: { type: 'string', description: 'One or two sentences: what you reviewed and the verdict.' },
+        findings: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              file: { type: 'string', description: 'Path relative to the working folder.' },
+              line: { type: 'number', description: 'Line in the new version of the file, when there is one.' },
+              severity: { type: 'string', enum: ['high', 'medium', 'low'] },
+              title: { type: 'string', description: 'The problem in one line.' },
+              detail: { type: 'string', description: 'Why it matters and how to fix it, briefly.' },
+            },
+            required: ['file', 'title'],
+          },
+        },
+      },
+      required: ['findings'],
+    },
+  },
 ];
 
 serve('ui', TOOLS, (name, a = {}) => {
@@ -86,6 +136,15 @@ serve('ui', TOOLS, (name, a = {}) => {
   if (name === 'notify_user') return call('POST', '/internal/notify', a);
   if (name === 'follow_in_teams') return call('POST', '/internal/teams-follow', a);
   if (name === 'teams_updates') return call('POST', '/internal/teams-updates', a);
+  if (name === 'report_review') {
+    const n = (Array.isArray(a.findings) ? a.findings : []).filter((f) => f?.file && f?.title).length;
+    return { content: [{ type: 'text', text: `Shown to the user as a Code review card with ${n} finding${n === 1 ? '' : 's'}. Don't fix them unless the user asks (Fix this one and Apply fixes arrive as their messages).` }] };
+  }
+  if (name === 'suggest_tasks') {
+    const tasks = (Array.isArray(a.tasks) ? a.tasks : []).filter((t) => t?.title && t?.prompt).slice(0, 5);
+    if (!tasks.length) throw new Error('tasks is required: a list of {title, prompt}.');
+    return { content: [{ type: 'text', text: `Shown to the user as ${tasks.length} card${tasks.length > 1 ? 's' : ''} with Start session and Do it here. Don't start them yourself; if the user picks Do it here, the prompt arrives as their message.` }] };
+  }
   if (name !== 'update_plan') throw new Error(`Unknown tool ${name}`);
   const steps = Array.isArray(a.steps) ? a.steps : [];
   if (!steps.length) throw new Error('steps is required: a list of {step, status}.');

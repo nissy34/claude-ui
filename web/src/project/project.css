@@ -453,9 +453,11 @@ a.pjp-ctx-del { text-decoration: none; }
 .pj-usage-amt { flex: none; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
 .pop button.pj-usage-full { justify-content: space-between; color: var(--text-2); }
 .pj-usage-pop .meter.hot > span { background: var(--red); }
-.pj-composer-box:has(.pj-thumbs) { flex-wrap: wrap; }
+/* Quotes, picture thumbnails and file chips each take a full row above the text, so the textarea keeps
+   the box's width (a file chip used to share the row and squeeze the text into a narrow column). */
+.pj-composer-box:has(.pj-thumbs, .pj-files, .quote-cards) { flex-wrap: wrap; }
 .pj-thumbs { flex-basis: 100%; margin-bottom: 0; }
-.pj-composer-box:has(.quote-cards) { flex-wrap: wrap; }
+.pj-composer-box .pj-files { flex-basis: 100%; padding: 0; }
 .pj-composer-box .quote-cards { flex-basis: 100%; margin-bottom: 0; }
 .thumb.uploading img { opacity: 0.5; }
 

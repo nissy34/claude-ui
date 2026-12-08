@@ -4,6 +4,7 @@ import { getPrefs } from './prefs.js';
 import { Button, Checkbox, IconButton, Menu, Modal, ModalHead, useDismiss } from './ui/index.jsx';
 import { promptDialog } from './ui/dialogs.jsx';
 import BranchPicker from './BranchPicker.jsx';
+import { useSlashMenu } from './chat/SlashMenu.jsx';
 import { EnvironmentDialog, ClonePanel, FolderIcon, EnvIcon, GitIcon, envSummary } from './Environments.jsx';
 
 // What a new chat starts in: "No folder", a folder path, or "env:<id>". Remembered per browser.
@@ -15,6 +16,8 @@ const FOLDER_KEY = 'cw.lastServerFolder'; // the folder picked under "This serve
 const WT_KEY = 'cw.worktree';
 const DRAFT_KEY = 'cw.draft.new';
 const SHOWN = 4; // entries in the Local group before "More"
+// CLI commands that only act on a conversation that already has messages.
+const NEEDS_HISTORY = new Set(['clear', 'compact', 'recap', 'rename', 'rewind', 'resume']);
 
 const read = (k) => {
   try {
@@ -180,6 +183,7 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
     const prompt = text.trim();
     if (!prompt || busy || (sel.startsWith(ENV) && !envs)) return;
     setBusy(true);
+    slash.close();
     // A folder from the sidebar's + can be outside the projects list; it still starts there.
     const target = selEnv ? { envId: selEnv.id } : sel === NO_FOLDER || sel.startsWith(ENV) ? { noFolder: true } : { cwd: sel };
     const s = await onCreate({ ...target, kind: 'chat', worktree: mainGit && worktree, ...(wtOn && baseBranch ? { branch: baseBranch } : {}), prompt });
@@ -221,6 +225,31 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
     setEditEnv(null);
   };
 
+  // The / menu: the commands and skills for the folder the chat will start in, before it exists
+  // (like Claude Code, which lists them as soon as a session's folder is known).
+  const [commands, setCommands] = useState([]);
+  const cmdQuery = envKey ? `envId=${encodeURIComponent(envKey)}` : folder === NO_FOLDER ? '' : `cwd=${encodeURIComponent(folder)}`;
+  useEffect(() => {
+    let live = true;
+    api(`/api/commands${cmdQuery ? `?${cmdQuery}` : ''}`)
+      .then((r) => live && setCommands((r.commands || []).filter((c) => !NEEDS_HISTORY.has(c.name))))
+      .catch(() => live && setCommands([]));
+    return () => {
+      live = false;
+    };
+  }, [cmdQuery]);
+  const slash = useSlashMenu({ commands, text, setText, taRef: ta });
+  const openCommands = () => {
+    // "/ " before a draft, so picking a command keeps every word of it.
+    const next = text.startsWith('/') ? text : text ? '/ ' + text : '/';
+    setText(next);
+    ta.current?.focus();
+    requestAnimationFrame(() => {
+      ta.current?.setSelectionRange(1, 1);
+      slash.onChange(next, 1);
+    });
+  };
+
   const historyDir = sel === NO_FOLDER ? projects.scratch : selEnv ? selEnv.folders[0]?.path || projects.scratch : selProject ? sel : null;
 
   return (
@@ -237,17 +266,25 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
         </div>
         <div className="nc-compose">
           <div className="composer">
+            {slash.menu}
             <textarea
               ref={ta}
               rows={2}
               value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={onKey}
-              placeholder="Describe a task or ask a question"
+              onChange={(e) => {
+                setText(e.target.value);
+                slash.onChange(e.target.value, e.target.selectionStart);
+              }}
+              onKeyDown={(e) => slash.onKeyDown(e) || onKey(e)}
+              onBlur={() => slash.close()}
+              placeholder={commands.length ? 'Describe a task or ask a question  (/ for commands and skills)' : 'Describe a task or ask a question'}
               aria-label="First message"
               disabled={busy}
             />
             <div className="composer-bar">
+              <button className="chip icon" title="Commands and skills" aria-label="Commands and skills" disabled={busy || !commands.length} onMouseDown={(e) => e.preventDefault()} onClick={openCommands}>
+                /
+              </button>
               <span className="spacer" />
               <button className="send" disabled={!text.trim() || busy} onClick={send} title="Start chat (Enter)" aria-label="Start chat">
                 {busy ? <span className="spinner" /> : '↑'}

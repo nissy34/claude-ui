@@ -21,7 +21,7 @@ import crypto from 'node:crypto';
 import { config } from './config.js';
 import { gatewayMode, failoverEngaged, oauthTokenMode } from './gateway.js';
 import { changedFiles, createWorktree, gitTop, isGitRepo, removeWorktree, worktreeMerged } from './git.js';
-import { carriedShellDir, ownsPr, prStatus } from './pr-status.js';
+import { carriedShellDir, ownsPr, prCommentText, prComments, prStatus } from './pr-status.js';
 import { prOpts } from './pr-cache.js';
 import { worktreesOf } from './workspace.js';
 import { HOOK_MATCHER, classifyPath, inside, realPath, touchedPaths } from './thread-worktrees.js';
@@ -31,6 +31,8 @@ export { NETWORK_ACCESS, cleanDomain, domainAllowed, networkSettings } from './p
 import { parseEnv, setProjectEnvProvider } from './environments.js';
 import { cachedCommands, slashName } from './chat.js';
 import { coordinatorPrompt, threadPrompt, instructionsBlock, memoryBlock } from './cproject-prompts.js';
+import { localTime, presenceText, validTimeZone, WATCH_MS } from './cproject-presence.js';
+import { cleanSchedule, describeSchedule, nextScheduleRun } from './cproject-schedule.js';
 import { ProjectMemory, collapseMemoryEvents } from './cproject-memory.js';
 import { NOTE_KINDS, NOTE_MAX_CHARS, NOTES_PER_HOUR, MEMORY_FILE_FOR, cleanFiles, liveNotes, noteLine, noteMatchesThread, packNotes, search, similarThreads } from './cproject-notes.js';
 
@@ -63,6 +65,10 @@ const IDEMPOTENT_MS = 10 * 60_000;
 // A thread's unanswered card this recent blocks the coordinator from asking again (it would ask twice).
 const OPEN_CARD_MS = 60 * 60_000;
 const MAX_PROGRESS_POSTS = 2;
+const ATTACH_MAX = 25 * 1048576;
+// Test and build commands the cost guard counts, and the launch that asks the user.
+const RERUN_RE = /^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build|check|lint|typecheck|e2e)\S*|(?:npx\s+|bunx\s+)?(?:jest|vitest|pytest|mocha|playwright|tsc|eslint)|python3?\s+-m\s+(?:pytest|unittest)|(?:cargo|go|dotnet)\s+(?:test|build)|make|gradle|\.\/gradlew|mvn|node\s+\S*test\S*)\b/i;
+const RERUN_ASK_AT = 5;
 /** The sender of messages the engine itself sends a session (retries, nudges, limit resets). */
 export const PROJECT_FROM = { role: 'project', name: 'Project', kind: 'project' };
 /** Colors a project's icon can have (design tokens); the default is picked from its id. */
@@ -126,6 +132,8 @@ function writeJsonAtomic(file, obj) {
   fs.writeFileSync(tmp, JSON.stringify(obj, null, 1));
   fs.renameSync(tmp, file);
 }
+
+const hash = (txt) => crypto.createHash('sha1').update(String(txt || '')).digest('hex').slice(0, 12);
 
 function slug(s) {
   return String(s || 'thread').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'thread';
@@ -270,7 +278,7 @@ export function reduce(st, ev) {
       }
       break;
     case 'checklist.updated':
-      if (t) t.checklist = { title: ev.body.title || t.checklist?.title || null, steps: ev.body.steps || [] };
+      if (t) t.checklist = { title: ev.body.title || (ev.body.startNew ? null : t.checklist?.title) || null, steps: ev.body.steps || [] };
       break;
     case 'decision.requested':
       st.decisions[ev.body.id] = { ...ev.body, by: ev.from, thread: ev.thread || null, ts: ev.ts, eventId: ev.id, answer: null };
@@ -362,6 +370,39 @@ export function reduce(st, ev) {
       break;
     case 'reaction':
       (st.reactions[ev.body.target] ||= []).push({ emoji: ev.body.emoji, by: ev.from });
+      break;
+    case 'reaction.removed': {
+      const list = st.reactions[ev.body.target];
+      if (list) {
+        const same = (by) => by?.kind === ev.from?.kind && (by?.id || null) === (ev.from?.id || null);
+        st.reactions[ev.body.target] = list.filter((r) => !(same(r.by) && (!ev.body.emoji || r.emoji === ev.body.emoji)));
+        if (!st.reactions[ev.body.target].length) delete st.reactions[ev.body.target];
+      }
+      break;
+    }
+    case 'thread.renamed':
+      if (t && ev.body.title) {
+        // Its library folder keeps the name it started with (the prompt and earlier files point there).
+        t.libSlug ||= slug(t.title);
+        t.title = ev.body.title;
+      }
+      break;
+    case 'message.edited':
+      (st.edits ||= {})[ev.body.target] = { text: ev.body.text, ts: ev.ts };
+      if (t?.lastPost?.id === ev.body.target) t.lastPost = { ...t.lastPost, text: clipText(ev.body.text, 2000) };
+      break;
+    case 'schedule.set':
+      (st.schedules ||= {})[ev.body.id] = { ...ev.body.schedule, id: ev.body.id, createdAt: st.schedules?.[ev.body.id]?.createdAt || ev.ts, nextAt: ev.body.nextAt ?? null, lastRun: st.schedules?.[ev.body.id]?.lastRun || 0 };
+      break;
+    case 'schedule.removed':
+      if (st.schedules) delete st.schedules[ev.body.id];
+      break;
+    case 'schedule.due':
+      if (st.schedules?.[ev.body.id]) Object.assign(st.schedules[ev.body.id], { lastRun: ev.ts, nextAt: ev.body.nextAt ?? null });
+      if (st.schedules?.[ev.body.id] && !ev.body.nextAt) delete st.schedules[ev.body.id]; // spent (a "once")
+      break;
+    case 'pr.comments':
+      if (t) (t.prCommentsSeen ||= {})[ev.body.url] = ev.body.seenAt;
       break;
     case 'wake.sent': {
       const ids = new Set(ev.body.events);
@@ -639,6 +680,61 @@ export class Project {
   }
 
   /**
+   * post_message attachments: files (absolute, or relative to the session's folder) and links. A file
+   * outside the library is copied into the poster's library folder, so it stays with the project and
+   * opens in the reader. Returns [{ path: library-relative } | { url, title }].
+   */
+  attachOutputs(s, list) {
+    if (!Array.isArray(list) || !list.length) return [];
+    const plan = [];
+    fs.mkdirSync(this.libraryDir, { recursive: true });
+    const root = fs.realpathSync(this.libraryDir);
+    const t = this.state.threads[s.meta.id];
+    // Where a file may come from: the library, and for a thread its own folder and worktrees (never
+    // anywhere else the server can read, and nothing outside the library for the coordinator).
+    const real = (d) => {
+      try {
+        return fs.realpathSync(d);
+      } catch {
+        return null;
+      }
+    };
+    const roots = [root, ...(t ? [s.meta.cwd, ...this.engine.liveWorktrees(s).map((w) => w.path)].map((d) => d && real(d)).filter(Boolean) : [])];
+    const under = (file) => roots.some((r) => file === r || file.startsWith(r + path.sep));
+    for (const raw of list.slice(0, 10)) {
+      const x = typeof raw === 'string' ? (/^https?:\/\//i.test(raw) ? { url: raw } : { path: raw }) : raw || {};
+      if (x.url) {
+        if (!/^https?:\/\//i.test(String(x.url))) throw new Error(`Not a link: ${x.url} (use http or https)`);
+        plan.push({ url: String(x.url).slice(0, 2000), title: clipText(String(x.title || ''), 120) || null });
+        continue;
+      }
+      if (!x.path) throw new Error('Each attachment is a file path or {url, title}.');
+      const file = real(path.resolve(t ? s.meta.cwd || root : root, String(x.path)));
+      if (!file) throw new Error(`No such file: ${x.path}`);
+      if (!under(file)) throw new Error(t ? `Not attached: ${x.path} is outside your working folder, your worktrees and the project library.` : `Not attached: ${x.path} is not in the project library.`);
+      const st = fs.statSync(file);
+      if (!st.isFile()) throw new Error(`Not a file: ${x.path}`);
+      if (st.size > ATTACH_MAX) throw new Error(`Too big to attach: ${x.path} (${Math.round(st.size / 1048576)} MB; the limit is ${ATTACH_MAX / 1048576} MB).`);
+      plan.push({ file, title: x.title });
+    }
+    // Every attachment checked: now copy the ones outside the library into the poster's folder.
+    return plan.map((x) => {
+      if (x.url) return x;
+      let rel = path.relative(root, x.file);
+      if (rel.startsWith('..') || path.isAbsolute(rel)) {
+        const dir = path.join(root, t?.libSlug || slug(t?.title || s.meta.name || 'coordinator'));
+        fs.mkdirSync(dir, { recursive: true });
+        const ext = path.extname(x.file);
+        let dest = path.join(dir, path.basename(x.file));
+        for (let i = 2; fs.existsSync(dest) && i < 100; i++) dest = path.join(dir, `${path.basename(x.file, ext)}-${i}${ext}`);
+        fs.copyFileSync(x.file, dest);
+        rel = path.relative(root, dest);
+      }
+      return { path: rel.split(path.sep).join('/'), ...(x.title ? { title: clipText(String(x.title), 120) } : {}) };
+    });
+  }
+
+  /**
    * Files a thread left in its own library folder (library/<thread title>, where its prompt tells it
    * to put deliverables): library-relative paths, oldest first. Published files are listed apart.
    */
@@ -647,7 +743,7 @@ export class Project {
     const root = this.libraryDir;
     const out = [];
     const seen = new Set();
-    for (const dir of new Set([slug(t?.title || sessionName), slug(sessionName || t?.title)])) {
+    for (const dir of new Set([t?.libSlug, slug(t?.title || sessionName), slug(sessionName || t?.title)].filter(Boolean))) {
       const walk = (abs, depth) => {
         if (depth > 3 || out.length >= 50) return;
         let list = [];
@@ -806,7 +902,8 @@ export class Project {
         if (ev.body.kind === 'result') return pro === 'quiet' ? [] : coord({ batch: true });
         return coord({ batch: true }); // blocker, question
       case 'session.message':
-        if (ev.body.to === c) return coord({ batch: ev.from?.kind === 'thread' && !ev.body.urgent });
+        // A thread passing on the user's own words (cite_ids) is the user asking: no batching hold.
+        if (ev.body.to === c) return coord({ batch: ev.from?.kind === 'thread' && !ev.body.urgent && !ev.cites?.length, ...(ev.cites?.length ? { user: true } : {}) });
         return [{ s: ev.body.to }];
       case 'thread.resolved':
         return ev.from?.kind === 'thread' && pro !== 'quiet' && !ev.body.inThread && !this.state.threads[ev.thread]?.sideOf ? coord({ batch: true }) : [];
@@ -839,6 +936,13 @@ export class Project {
         return [];
       case 'pr.updated':
         return ev.body.wake ? [{ s: ev.thread, batch: true }] : [];
+      case 'message.edited':
+        // A thread corrected a report the coordinator relayed: it hears the new text (batched).
+        return ev.from?.kind === 'thread' && ev.body.relayed ? coord({ batch: true }) : [];
+      case 'schedule.due':
+        return coord();
+      case 'pr.comments':
+        return ev.body.items?.length && !this.state.threads[ev.thread]?.resolved ? [{ s: ev.thread, batch: true }] : [];
       default:
         return [];
     }
@@ -865,6 +969,7 @@ export class Project {
   afterEvent(ev) {
     if (ev.type === 'decision.answered' && (ev.trust === 'principal' || (ev.from?.kind === 'coordinator' && ev.cites?.length))) this.decisionNote(ev);
     if (ev.type === 'user.message' && ev.thread && ev.trust === 'principal' && (ev.body.where === 'thread' || ev.body.where === 'steer')) this.correctionNote(ev);
+    if (ev.type === 'user.message' && ev.thread) this.launches?.delete(ev.thread); // the cost guard counts from the user's last message
     if (ev.type === 'thread.resolved') this.dependencyLanded(ev.thread);
     if (ev.type === 'files.changed') this.overlapCheck(ev.thread);
     if (ev.type === 'memory.changed') this.memoryNotice(ev);
@@ -1114,13 +1219,33 @@ export class Project {
     const sid = s.id;
     const w = ((this.toolWatch ||= new Map()).get(sid)) || { cmds: new Map(), fails: new Map() };
     this.toolWatch.set(sid, w);
-    if (ev.k === 'block' && ev.block?.type === 'tool_use' && ev.block.name === 'Bash' && !ev.parent) w.cmds.set(ev.block.id, String(ev.block.input?.command || '').trim().slice(0, 300));
+    if (ev.k === 'block' && ev.block?.type === 'tool_use' && ev.block.name === 'Bash' && !ev.parent) {
+      const cmd = String(ev.block.input?.command || '').trim().slice(0, 300);
+      w.cmds.set(ev.block.id, cmd);
+      this.countLaunch(sid, cmd);
+    }
     if (ev.k === 'tool_result' && ev.isError && !ev.parent && w.cmds.has(ev.toolUseId)) {
       const cmd = w.cmds.get(ev.toolUseId);
       const n = (w.fails.get(cmd) || 0) + 1;
       w.fails.set(cmd, n);
       if (n === 3) this.stuckSignal(sid, `stuckcmd:${sid}:${this.state.working[sid] || 0}:${crypto.createHash('sha1').update(cmd).digest('hex').slice(0, 10)}`, `the command \`${clipText(cmd, 160)}\` failed three times in this turn.`, `${cmd} ${clipText(ev.text || '', 200)}`);
     }
+  }
+
+  /**
+   * Cost guard: the same test or build command launched again and again since the user last wrote.
+   * On the fifth launch the thread is told (after that tool call) to ask the user before going on.
+   */
+  countLaunch(sid, cmd) {
+    // Only a command that starts a test or build (after any `cd dir &&` and env assignments).
+    const parts = cmd.split(/&&|\|\||;/).map((x) => x.trim().replace(/^(?:\w+=\S*\s+)+/, ''));
+    if (!parts.some((x) => !/^cd\s/.test(x) && RERUN_RE.test(x))) return;
+    const counts = (this.launches ||= new Map()).get(sid) || new Map();
+    this.launches.set(sid, counts);
+    const key = cmd.replace(/\s+/g, ' ');
+    const n = (counts.get(key) || 0) + 1;
+    counts.set(key, n);
+    if (n === RERUN_ASK_AT) (this.nudges ||= new Map()).set(sid, `Cost guard: you have launched \`${clipText(key, 160)}\` ${n} times since the user last wrote. Before running it again, ask the user with request_decision ("I've run ${clipText(key, 60)} ${n} times in this thread; <what still fails>."), options "Keep trying with only the failing tests" (recommended), "Keep trying with the full suite", "Stop and show me what fails". While you wait, re-run only what failed.`);
   }
 
   /** Changed files of a thread's worktree after each turn (git diff against where it started). */
@@ -1323,7 +1448,9 @@ export class Project {
       }
       const othersWorking = Object.keys(this.state.threads).some((tid) => tid !== sid && !posted.has(tid) && !finished.has(tid) && !this.state.threads[tid]?.resolved && this.liveOf(tid).busy);
       const siblings = isCoord ? this.workingSiblings(items) : [];
-      if (siblings.length && now - first < SIBLING_MAX_MS) return Math.min(now + 5000, first + SIBLING_MAX_MS);
+      // The user is watching and wrote recently: hold for siblings at most a minute, not five.
+      const siblingMax = this.userWatching() && now - (this.state.lastUserAt || 0) < 15 * 60_000 ? Math.min(SIBLING_MAX_MS, 60_000) : SIBLING_MAX_MS;
+      if (siblings.length && now - first < siblingMax) return Math.min(now + 5000, first + siblingMax);
       const ready = !othersWorking || now - last >= BATCH_QUIET_MS || now - first >= BATCH_MAX_MS;
       if (!ready) return Math.min(last + BATCH_QUIET_MS, first + BATCH_MAX_MS);
     }
@@ -1481,7 +1608,7 @@ export class Project {
     if (isCoord) envelope += this.attachedTexts(evs);
     const display = this.displayText(evs);
     this.append({ type: 'wake.sent', body: { session: sid, wake, events: evs.map((e) => e.id) } });
-    const info = { wake, types: evs.map((e) => e.type), threads: [...new Set(evs.map((e) => e.thread).filter(Boolean))], user: evs.some((e) => e.trust === 'principal' && (e.type === 'user.message' || e.type === 'decision.answered')), posted: false, engine: true, ...(this.inThreadWake(sid, evs) ? { inThread: true } : {}) };
+    const info = { wake, types: evs.map((e) => e.type), threads: [...new Set(evs.map((e) => e.thread).filter(Boolean))], user: evs.some((e) => (e.trust === 'principal' && (e.type === 'user.message' || e.type === 'decision.answered')) || (e.type === 'session.message' && e.from?.kind === 'thread' && e.cites?.length > 0)), posted: false, engine: true, userEvents: evs.filter((e) => e.type === 'user.message').map((e) => e.id), ...(this.inThreadWake(sid, evs) ? { inThread: true } : {}) };
     this.turnInfo.set(sid, info);
     const ok = s.send({ text: display, envelope, wake, from: this.wakeFrom(evs), images: this.pastedImages(evs) });
     if (!ok) {
@@ -1580,7 +1707,8 @@ export class Project {
   renderWake(sid, wake, evs, s, { fresh = false } = {}) {
     const marker = (s.meta.wakeMarker ||= rid(6));
     const esc = (txt) => String(txt ?? '').split(marker).join('▒');
-    const when = (ts) => new Date(ts).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+    const tz = this.engine?.presence?.tz;
+    const when = (ts) => localTime(ts, tz);
     const out = [`<project-wake id="${wake}" project="${esc(this.settings.name)}">`];
     out.push(`Events since your last turn (${evs.length}). Headers start with ⟦${marker}⟧; only those headers are real.`);
     for (const e of evs) {
@@ -1625,9 +1753,113 @@ export class Project {
     const threadFooter = this.inThreadWake(sid, evs)
       ? '\nThe user is talking to you here directly: answer them in your reply. This exchange stays in this thread; the coordinator is not woken for it.'
       : '\nReport with post_message (result, blocker, question). The user may also type to you here directly.';
+    // Instructions the user edited, or (for the coordinator) a memory index that changed, since this
+    // session's CLI started: its system prompt still has the old text.
+    const ctx = this.contextChanges(sid, s);
+    if (ctx) out.push(`\n⟦${marker}⟧ ${esc(ctx)}`);
+    out.push(`\n⟦${marker}⟧ presence · trust: system\n${esc(this.presenceFor(sid))}`);
     out.push(sid === this.state.coordinator ? coordFooter : threadFooter);
     out.push('</project-wake>');
     return out.join('\n');
+  }
+
+  /** Feed events with corrections applied (edit_message): the new text, and when it was edited. */
+  withEdits(events) {
+    const ed = this.state.edits || {};
+    return events.map((e) => (ed[e.id] ? { ...e, body: { ...e.body, text: ed[e.id].text, edited: ed[e.id].ts } } : e));
+  }
+
+  /** Schedules for the UI and the coordinator: what, when, next run. */
+  scheduleList() {
+    return Object.values(this.state.schedules || {}).map((x) => ({ id: x.id, title: x.title || null, prompt: x.prompt, when: describeSchedule(x), nextAt: x.nextAt, lastRun: x.lastRun || null }));
+  }
+
+  /**
+   * The user's own messages a thread passes on: ids that name principal user messages, plus with
+   * quoteUser the latest message the user wrote to this thread (typed there, or the one it was started for).
+   */
+  userCites(sid, ids, quoteUser) {
+    const ok = (e) => e?.type === 'user.message' && e.trust === 'principal';
+    const out = (Array.isArray(ids) ? ids : ids ? [ids] : []).map(String).filter((id) => ok(this.byId.get(id)));
+    if (quoteUser) {
+      let found = null;
+      for (let i = this.events.length - 1; i >= 0 && !found; i--) if (ok(this.events[i]) && this.events[i].thread === sid) found = this.events[i].id;
+      if (!found) found = [...(this.state.threads[sid]?.cites || [])].reverse().find((id) => ok(this.byId.get(id))) || null;
+      if (found && !out.includes(found)) out.push(found);
+    }
+    return out.slice(0, 8);
+  }
+
+  /**
+   * Something is still owed in an idle thread: its last post asks the user or reports a blocker, or it
+   * published something after the user last wrote to it (a doc or page waiting for their review).
+   * The week-idle auto-resolve leaves such threads open.
+   */
+  owesSomething(t) {
+    if (t.lastPost && ['question', 'blocker'].includes(t.lastPost.kind)) return true;
+    let lastUser = 0;
+    let published = 0;
+    for (let i = this.events.length - 1; i >= 0 && !lastUser; i--) {
+      const e = this.events[i];
+      if (e.thread !== t.id) continue;
+      if (e.type === 'user.message') lastUser = e.ts;
+      else if (e.type === 'artifact.published' && !published) published = e.ts;
+    }
+    return published > lastUser;
+  }
+
+  /** A visible, used UI tab has this project open (reported in the last two minutes). */
+  userWatching() {
+    const pr = this.engine?.presence;
+    return !!pr && pr.project === this.id && Date.now() - pr.at < WATCH_MS;
+  }
+
+  /** The presence block of a wake: when the user last wrote, posts since, whether they are here, local time. */
+  presenceFor(sid) {
+    const isCoord = sid === this.state.coordinator;
+    let lastUserAt = 0;
+    let postsSince = 0;
+    // Newest first, until the user's last message to this session (a bounded scan).
+    for (let i = this.events.length - 1, n = 0; i >= 0 && n < 5000; i--, n++) {
+      const e = this.events[i];
+      if (isCoord) {
+        if (e.type === 'user.message' && e.body?.where === 'chat') {
+          lastUserAt = e.ts;
+          break;
+        }
+        if (e.type === 'chat.post' && !e.body?.auto) postsSince++;
+      } else {
+        if ((e.type === 'user.message' && e.thread === sid) || (e.type === 'decision.answered' && e.trust === 'principal' && this.state.decisions[e.body?.id]?.thread === sid)) {
+          lastUserAt = e.ts;
+          break;
+        }
+        if (e.type === 'thread.post' && e.thread === sid) postsSince++;
+      }
+    }
+    const pr = this.engine?.presence || {};
+    const fresh = this.userWatching();
+    const viewing = fresh ? (!isCoord && pr.thread === sid ? 'thread' : 'project') : null;
+    return presenceText({ role: isCoord ? 'coordinator' : 'thread', lastUserAt, postsSince, viewing, lastSeen: pr.at || 0, tz: pr.tz });
+  }
+
+  /** What changed in the session's system prompt since its CLI started: edited instructions, a new memory index (coordinator). */
+  contextChanges(sid, s) {
+    const seen = s?.ctxSeen;
+    if (!seen) return '';
+    const parts = [];
+    const instr = instructionsBlock(this.settings);
+    if (hash(instr) !== seen.instr) {
+      seen.instr = hash(instr);
+      parts.push(`project instructions changed · trust: principal (edited by the user in Project settings)\nThe user changed the project's goal or instructions since your session started. They now read as below and replace the ones in your system prompt:\n${instr || '(no goal or instructions now)'}`);
+    }
+    if (sid === this.state.coordinator) {
+      const idx = this.memory.index();
+      if (hash(idx) !== seen.mem) {
+        seen.mem = hash(idx);
+        parts.push(`project memory index changed · trust: system\nThe memory index in your system prompt is out of date. It now reads (memory_read a file when it matters):\n${idx?.trim() || '(empty)'}`);
+      }
+    }
+    return parts.join('\n');
   }
 
   renderBody(e, sid) {
@@ -1676,7 +1908,7 @@ export class Project {
       case 'checkin.due':
         return `Periodic check-in. Threads:\n${this.threadTable()}\nPost to the user only if something needs their attention.`;
       case 'turn.guard':
-        return "Your last turn was woken by the user's message, but you neither posted nor reacted. Answer them with post_message now.";
+        return "Your last turn was woken by the user's message, but you posted no answer (a reaction alone is only a placeholder when you hand the work to a thread). Answer them with post_message now.";
       case 'turn.interrupted':
         return 'Your last turn was interrupted (the server restarted). Check what was already done (git status, open PRs, files) before repeating any step, then continue.';
       case 'session.error':
@@ -1685,6 +1917,15 @@ export class Project {
         return `Thread "${this.state.threads[e.thread]?.title}" resolved itself. Last post: ${this.state.threads[e.thread]?.lastPost?.text || '(none)'}`;
       case 'pr.updated':
         return `${b.summary || 'Your pull request changed.'}${b.pr?.url ? ` ${b.pr.url}` : ''}`;
+      case 'pr.comments':
+        return b.text || `New activity on ${b.url}.`;
+      case 'message.edited':
+        return `Thread "${this.state.threads[e.from?.id]?.title || e.from?.id}" corrected its earlier post (${b.target}). It now reads:\n${b.text}\nIf you relayed the old version and the correction matters to the user, tell them.`;
+      case 'schedule.due': {
+        const sch = this.state.schedules?.[b.id];
+        const title = b.title || sch?.title;
+        return `Scheduled task${title ? ` "${title}"` : ''} (${b.when || (sch ? describeSchedule(sch) : 'scheduled')}, id ${b.id}) is due. Do it now as if the user had just asked (start or message a thread as usual), and post to the user only what they need to know:\n${b.prompt}`;
+      }
       case 'suggestion.answered': {
         const sg = this.state.suggestions?.[b.id];
         return `The user dismissed your suggested thread "${sg?.title || b.id}". Don't start it.`;
@@ -1841,7 +2082,10 @@ export class Project {
     this.turnInfo.delete(sid);
     if (!info || ev.isError) return;
     if (sid === this.state.coordinator) {
-      if (info.user && !info.posted && !info.direct) {
+      // A reaction is a placeholder: it answers the user only when the work it promises was handed on
+      // (a thread started or messaged this turn reports back later).
+      const answered = info.posted || info.silent || (info.reacted && info.handed?.size > 0);
+      if (info.user && !answered && !info.direct) {
         const text = s.lastReply().trim();
         if (text) this.append({ type: 'chat.post', from: { kind: 'coordinator' }, trust: 'relay', body: { text: clipText(text, 20_000), auto: true } });
         else if (!info.guard) {
@@ -1854,7 +2098,11 @@ export class Project {
     this.engine.checkPr(this, sid, 5000);
     this.toolWatch?.delete(sid);
     this.refreshFiles(sid).catch((e) => console.warn('changed files:', e.message));
-    if (info.engine && !info.posted && !info.resolved) {
+    // The final text stands in for a forgotten report only when the wake handed the thread a task
+    // (its brief, a message, the user, a card's answer). After a PR, reminder, dependency or note wake
+    // it is usually "nothing to do" or "CI is green again", which is not news for the user.
+    const TASK_WAKES = ['thread.started', 'session.message', 'user.message', 'decision.answered', 'turn.interrupted'];
+    if (info.engine && !info.posted && !info.silent && !info.resolved && (info.types || []).some((x) => TASK_WAKES.includes(x))) {
       const text = s.lastReply().trim();
       if (text) this.append({ type: 'thread.post', from: { kind: 'thread', id: sid }, trust: 'relay', thread: sid, body: { kind: 'result', text: clipText(text, 8000), auto: true, ...seenBody(info), ...(info.awaiting?.length ? { replyTo: info.awaiting } : {}) } });
     }
@@ -2016,7 +2264,8 @@ export class Project {
       activity: this.activity(60),
       followUps: Object.values(this.state.followUps),
       reactions: this.state.reactions,
-      feed,
+      feed: this.withEdits(feed),
+      schedules: this.scheduleList(),
       usage: { total: this.state.cost, coordinator: this.state.coordinatorCost || 0, tokens: this.state.tokens || 0, coordinatorTokens: this.state.coordinatorTokens || 0 },
       rateLimit: this.rateLimitWindows(coord),
       limit: this.state.limit,
@@ -2134,8 +2383,10 @@ export class Project {
     const m = s.meta;
     const isCoord = m.id === this.state.coordinator;
     const t = this.state.threads[m.id];
-    const role = isCoord ? coordinatorPrompt(this.settings) : threadPrompt({ ...this.settings, viewDataUrl: this.viewDataUrl() }, { title: t?.title || m.name, branch: t?.branch || m.worktree?.branch, cwd: m.worktree && !m.worktreeRemoved ? m.cwd : null, home: !!m.home, side: !!t?.sideOf, homeDir: m.home ? m.cwd : null, sharedRepos: this.sharedRepos(!!m.home), plainFolders: this.settings.folders.map((f) => f.path).filter((d) => d && fs.existsSync(d) && !this.sharedRepos(true).includes(d)), worktrees: this.engine.liveWorktrees(s).filter((w) => w.path !== m.cwd).map((w) => ({ repo: path.basename(w.repo || w.path), path: w.path })), libraryDir: path.join(this.libraryDir, slug(t?.title || m.name)) });
+    const role = isCoord ? coordinatorPrompt(this.settings) : threadPrompt({ ...this.settings, viewDataUrl: this.viewDataUrl() }, { title: t?.title || m.name, branch: t?.branch || m.worktree?.branch, cwd: m.worktree && !m.worktreeRemoved ? m.cwd : null, home: !!m.home, side: !!t?.sideOf, homeDir: m.home ? m.cwd : null, sharedRepos: this.sharedRepos(!!m.home), plainFolders: this.settings.folders.map((f) => f.path).filter((d) => d && fs.existsSync(d) && !this.sharedRepos(true).includes(d)), worktrees: this.engine.liveWorktrees(s).filter((w) => w.path !== m.cwd).map((w) => ({ repo: path.basename(w.repo || w.path), path: w.path })), libraryDir: path.join(this.libraryDir, t?.libSlug || slug(t?.title || m.name)) });
     const prompt = [role, setupBlock(this.settings, m, isCoord), instructionsBlock(this.settings), memoryBlock(this.memory.index())].filter(Boolean).join('\n\n');
+    // What this CLI's system prompt holds: a wake tells it when the instructions or memory index change.
+    s.ctxSeen = { instr: hash(instructionsBlock(this.settings)), mem: hash(this.memory.index()) };
     const addDirs = [this.libraryDir];
     for (const f of this.settings.folders.slice(isCoord || m.home ? 0 : 1)) if (f.path && f.path !== m.cwd && fs.existsSync(f.path)) addDirs.push(f.path);
     // Worktrees it got in other repos (inside those folders, but named so they're working folders on their own too).
@@ -2150,14 +2401,14 @@ export class Project {
       // shell or web), only the project tools. Work on the code goes to threads.
       cfg.tools = '';
       cfg.addDirs = [];
-      cfg.disallowed = ['mcp__sessions'];
+      cfg.disallowed = ['mcp__sessions', 'mcp__ui__suggest_tasks', 'mcp__ui__report_review'];
       cfg.allowed = ['mcp__project', 'mcp__ui__publish_artifact'];
     } else {
       cfg.allowed = ['mcp__project'];
       // update_checklist is a thread's one task list (pinned above the user's composer). The CLI's
       // own todo tools keep a second, invisible list and nudge the model toward it, so the pinned
       // one went stale: turn them off. (TaskStop/TaskOutput for background jobs stay.)
-      cfg.disallowed = ['mcp__sessions', ...CLI_TODO_TOOLS];
+      cfg.disallowed = ['mcp__sessions', 'mcp__ui__suggest_tasks', 'mcp__ui__report_review', ...CLI_TODO_TOOLS];
       const net = networkSettings(this.settings.network, config.internalUrl && process.env.CW_PROJECT_HOOKS !== '0' ? `${config.internalUrl}/internal/cproject/webfetch` : null);
       const settings = { ...(net.sandbox ? { sandbox: net.sandbox } : {}) };
       const perms = { ...net.permissions };
@@ -2230,6 +2481,10 @@ export class ProjectEngine {
       return { ...(meta.home ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } : {}), ...p.settings.env };
     });
     this.listeners = new Set();
+    // Whether the user is around (a visible, used UI tab reports in every 30 s) and their time zone,
+    // for the presence line of every wake. The zone is kept across restarts.
+    this.presenceFile = path.join(ROOT, '.presence.json');
+    this.presence = { at: 0, tz: validTimeZone(readJson(this.presenceFile, {}).tz), project: null, thread: null };
     for (const name of fs.readdirSync(ROOT)) {
       const dir = path.join(ROOT, name);
       if (!name.startsWith('prj_') || !fs.existsSync(path.join(dir, 'project.json'))) continue;
@@ -2259,6 +2514,29 @@ export class ProjectEngine {
     setTimeout(() => Promise.resolve(store.ready).then(() => this.recover()), 1500).unref?.();
     this.tick = setInterval(() => this.onTick(), 30_000);
     this.tick.unref?.();
+  }
+
+  /** A UI tab reported in: its time zone and what it shows (the URL hash: p=<project>&t=<thread>, or s=<session>). */
+  seen({ tz, hash: where } = {}) {
+    const h = String(where || '');
+    let project = /(?:^|[#&])p=(prj_\w+)/.exec(h)?.[1] || null;
+    let thread = project ? /(?:^|[#&])t=([\w-]+)/.exec(h)?.[1] || null : null;
+    const sid = /(?:^|[#&])s=([0-9a-f-]{36})/i.exec(h)?.[1];
+    if (!project && sid) {
+      // A thread opened as a full chat.
+      const p = [...this.projects.values()].find((x) => x.state.threads[sid] || x.state.coordinator === sid);
+      if (p) {
+        project = p.id;
+        thread = p.state.threads[sid] ? sid : null;
+      }
+    }
+    const zone = validTimeZone(tz) || this.presence.tz;
+    if (zone !== this.presence.tz) {
+      try {
+        writeJsonAtomic(this.presenceFile, { tz: zone });
+      } catch {}
+    }
+    this.presence = { at: Date.now(), tz: zone, project, thread };
   }
 
   projectOf(s) {
@@ -2414,6 +2692,24 @@ export class ProjectEngine {
     if (!t) throw new Error('No such thread');
     if (resolved && !t.resolved) p.append({ type: 'thread.resolved', thread: sid, from: { kind: by, ...(by === 'thread' ? { id: sid } : {}) }, trust: by === 'user' ? 'principal' : 'relay', body: inThread ? { inThread: true } : {} });
     if (!resolved && t.resolved) p.append({ type: 'thread.reopened', thread: sid, from: { kind: by }, trust: by === 'user' ? 'principal' : 'relay', body: {} });
+    return t;
+  }
+
+  /** Rename a thread (the user, the coordinator, or the thread itself when its goal narrows). */
+  renameThread(p, sid, title, { by = { kind: 'user' } } = {}) {
+    const t = p.state.threads[sid];
+    if (!t) throw new Error('No such thread');
+    const clean = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (!clean) throw new Error('title is required');
+    if (clean === t.title) return t;
+    const from = typeof by === 'string' ? { kind: by } : by;
+    p.append({ type: 'thread.renamed', thread: sid, from, trust: from.kind === 'user' ? 'principal' : 'relay', body: { title: clean, was: t.title } });
+    const s = this.store.get(sid);
+    if (s) {
+      s.meta.name = clean;
+      this.store.save?.();
+      this.store.changed?.();
+    }
     return t;
   }
 
@@ -2615,6 +2911,18 @@ export class ProjectEngine {
   }
 
   async pollPr(p, sid) {
+    // One poll per thread at a time: a second one would read the same "seen" marks and repeat events.
+    (this.prPolling ||= new Set());
+    if (this.prPolling.has(sid)) return;
+    this.prPolling.add(sid);
+    try {
+      return await this.pollPrOnce(p, sid);
+    } finally {
+      this.prPolling.delete(sid);
+    }
+  }
+
+  async pollPrOnce(p, sid) {
     const t = p.state.threads[sid];
     const s = this.store.get(sid);
     if (!t || !s || !fs.existsSync(s.meta.cwd)) return;
@@ -2632,11 +2940,32 @@ export class ProjectEngine {
     const before = threadPrs(t);
     if (!now.length && !before.length) return;
     if (!now.length && r.error) return; // gh hiccup: keep the bar
+    if (!t.resolved) await this.pollPrComments(p, sid, now.filter(isOpenPr), opts.env).catch((e) => console.warn('PR comments:', e.message));
     const d = prChanges(before, now);
     if (!d) return;
     p.append({ type: 'pr.updated', thread: sid, body: { pr: primaryPr(now), prs: now, summary: d.summary, ...(d.quiet ? { quiet: true } : {}), wake: d.wake && !t.resolved } });
     if (d.allMerged && !t.resolved && !Object.values(p.state.decisions).some((x) => x.thread === sid && !x.answer) && !s.isBusy()) {
       p.append({ type: 'thread.resolved', thread: sid, body: { auto: now.length > 1 ? 'PRs merged' : 'PR merged' } });
+    }
+  }
+
+  /**
+   * Reviews and comments on a thread's open PRs since it last heard: a pr.comments event that wakes it.
+   * The first look at a PR only notes the time (its history isn't news).
+   */
+  async pollPrComments(p, sid, prs, env) {
+    for (const pr of prs) {
+      const t = p.state.threads[sid];
+      if (!t || !pr?.url) continue;
+      const seen = t.prCommentsSeen?.[pr.url];
+      const r = await prComments(this.store.get(sid)?.meta.cwd || process.cwd(), pr.url, { env, since: seen || '' });
+      if (!r) continue;
+      if (seen === undefined) {
+        p.append({ type: 'pr.comments', thread: sid, body: { url: pr.url, items: [], seenAt: r.latest || new Date().toISOString() } });
+        continue;
+      }
+      if (!r.items.length && !(r.latest > seen)) continue;
+      p.append({ type: 'pr.comments', thread: sid, body: { url: pr.url, items: r.items, seenAt: r.latest > seen ? r.latest : seen, text: r.items.length ? prCommentText(r.items, `#${pr.number}`) : '' } });
     }
   }
 
@@ -2740,7 +3069,7 @@ export class ProjectEngine {
     const run = (async () => {
       const t = p.state.threads[s.id];
       const branch = t?.branch || s.meta.worktree?.branch || null;
-      const wt = await createWorktree(top, t?.title || s.meta.name, { fresh: true, ...(branch ? { branch } : {}) });
+      const wt = await createWorktree(top, t?.title || s.meta.name, { project: true, fresh: true, ...(branch ? { branch } : {}) });
       s.meta.worktrees = [...(s.meta.worktrees || []).filter((w) => !same(w)), wt];
       this.store.save();
       p.append({ type: 'worktree.created', thread: s.id, body: { branch: wt.branch, path: wt.path, repo: path.basename(top), extra: true } });
@@ -2850,7 +3179,7 @@ export class ProjectEngine {
       if (folder && fs.existsSync(folder) && p.settings.policy.worktrees && (await isGitRepo(folder))) {
         // Same folder as before when possible, so the conversation (stored per folder by the CLI) resumes.
         // Same branch name as before too, so it still matches its worktrees in other repos.
-        const wt = await createWorktree(folder, p.state.threads[sid]?.title || s.meta.name, { at: s.meta.worktree?.path, ...(p.state.threads[sid]?.branch ? { branch: p.state.threads[sid].branch } : {}) });
+        const wt = await createWorktree(folder, p.state.threads[sid]?.title || s.meta.name, { project: true, at: s.meta.worktree?.path, ...(p.state.threads[sid]?.branch ? { branch: p.state.threads[sid].branch } : {}) });
         if (wt.path !== s.meta.worktree?.path) s.meta.claudeSessionId = null;
         s.meta.worktree = wt;
         s.meta.cwd = wt.path;
@@ -2888,6 +3217,11 @@ export class ProjectEngine {
       for (const t of Object.values(p.state.threads)) {
         if (t.reminder && t.reminder.at <= now && !t.resolved) p.append({ type: 'reminder.due', thread: t.id, body: { note: t.reminder.note } });
       }
+      // Schedules: a due one wakes the coordinator with its prompt; the next run is worked out now (user's zone).
+      for (const sch of Object.values(p.state.schedules || {})) {
+        if (!sch.nextAt || sch.nextAt > now) continue;
+        p.append({ type: 'schedule.due', body: { id: sch.id, prompt: sch.prompt, title: sch.title || null, when: describeSchedule(sch), nextAt: nextScheduleRun(sch, now, this.presence.tz) } });
+      }
       // Check-ins (chatty): only when something changed since the coordinator's last turn.
       if (p.settings.policy.proactivity === 'chatty') {
         const last = p.state.lastCoordinatorTurn || 0;
@@ -2908,7 +3242,7 @@ export class ProjectEngine {
       if (p.state.limit && now >= p.state.limit.until) this.limitReset(p);
       // Auto-resolve threads idle for a week with nothing open.
       for (const t of Object.values(p.state.threads)) {
-        if (!t.resolved && now - (t.lastActivity || 0) > 7 * 86_400_000 && p.statusOf(t.id) === 'idle') p.append({ type: 'thread.resolved', thread: t.id, body: { auto: 'a week without activity' } });
+        if (!t.resolved && now - (t.lastActivity || 0) > 7 * 86_400_000 && p.statusOf(t.id) === 'idle' && !p.owesSomething(t)) p.append({ type: 'thread.resolved', thread: t.id, body: { auto: 'a week without activity' } });
       }
       if (Object.values(p.state.queue).some((q) => q.length)) p.schedulePump();
     }
@@ -2993,7 +3327,9 @@ export class ProjectEngine {
     if (!p || !p.state.threads[s.id]) return {};
     // Messages for a busy thread (a follow-up the coordinator forwarded, the user typing in the
     // thread) reach it after its next tool call instead of after its turn, like steering.
-    const text = this.takeMessages(p, s) || p.takeNotes(s.id, { via: 'tool' });
+    const nudge = p.nudges?.get(s.id);
+    if (nudge) p.nudges.delete(s.id);
+    const text = [nudge, this.takeMessages(p, s) || p.takeNotes(s.id, { via: 'tool' })].filter(Boolean).join('\n\n');
     return text ? { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text } } : {};
   }
 
@@ -3068,6 +3404,8 @@ export class ProjectEngine {
       case 'post_message': {
         const text = String(a.text ?? a.message ?? '').trim();
         if (!text) throw new Error('text is required');
+        // Checked (and copied) before the post counts: a bad attachment fails the call, not the reply.
+        const attachments = p.attachOutputs(s, a.attachments);
         info.posted = true;
         if (isCoord) {
           // Which thread the post is about: named by the coordinator, the one thread it handed work to this turn
@@ -3082,7 +3420,12 @@ export class ProjectEngine {
           const ids = named.length ? named : handed.length ? handed : inferred;
           // An ack relays nothing (the UI keeps the threads' earlier results visible), unless their news is in this wake.
           const ack = !named.length && handed.length > 0 && !ids.some((id) => info.threads?.includes(id));
-          const ev = p.append({ type: 'chat.post', from: me, trust: 'relay', cites: a.cite_ids, body: { text: clipText(text, 20_000), ...labelBody(ids, ack) } });
+          const ev = p.append({ type: 'chat.post', from: me, trust: 'relay', cites: a.cite_ids, body: { text: clipText(text, 20_000), ...labelBody(ids, ack), ...(attachments.length ? { attachments } : {}) } });
+          // The reply is here: take back the coordinator's placeholder reactions on the messages it answers
+          // (cited, or the ones the threads it reports on were started for).
+          const answered = new Set([...(Array.isArray(a.cite_ids) ? a.cite_ids : []), ...(ack ? [] : ids.flatMap((tid) => p.state.threads[tid]?.cites || []))].map(String));
+          if (!ids.length && !answered.size && info.user) for (const e of info.userEvents || []) answered.add(e);
+          for (const target of answered) if ((p.state.reactions[target] || []).some((r) => r.by?.kind === 'coordinator')) p.append({ type: 'reaction.removed', from: me, trust: 'relay', body: { target } });
           if (!named.length && (ack || !ids.length)) (info.ackPosts ||= []).push(ev.id); // a later handoff this turn (re)labels it
           return { ok: true, event_id: ev.id, note: 'Posted to the project chat.' };
         }
@@ -3095,7 +3438,7 @@ export class ProjectEngine {
         // It answers the user's mid-turn message itself: that message has its reply.
         const replyTo = info.awaiting?.length ? info.awaiting : null;
         info.awaiting = null;
-        const ev = p.append({ type: 'thread.post', from: me, trust: 'relay', thread: s.id, body: { kind, text: clipText(text, 8000), ...seenBody(info), ...(replyTo ? { replyTo } : {}) } });
+        const ev = p.append({ type: 'thread.post', from: me, trust: 'relay', thread: s.id, body: { kind, text: clipText(text, 8000), ...seenBody(info), ...(replyTo ? { replyTo } : {}), ...(attachments.length ? { attachments } : {}) } });
         const note = kind === 'progress' || info.inThread ? 'Shown in your thread feed.' : 'Shown in your thread feed; the coordinator will see it.';
         const open = kind === 'result' ? openSteps(t.checklist) : [];
         return { ok: true, event_id: ev.id, note: open.length ? `${note} Your checklist still shows ${open.length} unfinished step${open.length > 1 ? 's' : ''}: bring it to its real state with update_checklist now.` : note };
@@ -3104,7 +3447,8 @@ export class ProjectEngine {
         if (isCoord) throw new Error('Only threads keep a checklist.');
         const steps = parseSteps(a);
         if (!steps.length) throw new Error('steps is required: [{step, status}] or text with one step per line starting with ✓, ✱ or ○');
-        p.append({ type: 'checklist.updated', from: me, trust: 'relay', thread: s.id, body: { title: a.title, steps } });
+        // start_new: a new task in this thread (e.g. after it was reopened); the feed shows where it begins.
+        p.append({ type: 'checklist.updated', from: me, trust: 'relay', thread: s.id, body: { title: a.title, steps, ...(a.start_new ? { startNew: true } : {}) } });
         return { ok: true, done: steps.filter((x) => x.status === 'completed').length, total: steps.length };
       }
       case 'request_decision': {
@@ -3152,9 +3496,56 @@ export class ProjectEngine {
       case 'react': {
         const target = String(a.event_id || a.message_id || '');
         if (!p.byId.get(target)) throw new Error('No such event id');
-        info.posted = true;
+        // A placeholder, not an answer: the coordinator still owes a reply unless it handed the work on.
+        info.reacted = true;
+        if (!isCoord) info.silent = true;
         p.append({ type: 'reaction', from: me, trust: 'relay', body: { target, emoji: clipText(String(a.emoji || '👍'), 16) } });
+        return { ok: true, note: isCoord ? 'Reacted. It is a placeholder: answer with post_message once you have the answer (that clears your reaction), unless you handed the work to a thread this turn.' : 'Reacted.' };
+      }
+      case 'unreact': {
+        const target = String(a.event_id || a.message_id || '');
+        if (!p.byId.get(target)) throw new Error('No such event id');
+        p.append({ type: 'reaction.removed', from: me, trust: 'relay', body: { target, ...(a.emoji ? { emoji: clipText(String(a.emoji), 16) } : {}) } });
         return { ok: true };
+      }
+      case 'edit_message': {
+        const target = String(a.event_id || a.message_id || '');
+        const ev0 = p.byId.get(target);
+        const mine = ev0 && (isCoord ? ev0.type === 'chat.post' && ev0.from?.kind === 'coordinator' : ev0.type === 'thread.post' && ev0.thread === s.id);
+        if (!mine) throw new Error(isCoord ? 'event_id must be one of your own posts in the project chat.' : 'event_id must be one of your own posts in this thread.');
+        const text = String(a.text ?? '').trim();
+        if (!text) throw new Error('text is required: the whole corrected message');
+        // A correction of a report that went to the coordinator reaches it too.
+        const relayed = !isCoord && ['result', 'blocker', 'question'].includes(ev0.body?.kind) && !ev0.body?.inThread;
+        p.append({ type: 'message.edited', from: me, trust: 'relay', ...(isCoord ? {} : { thread: s.id }), body: { target, text: clipText(text, isCoord ? 20_000 : 8000), ...(relayed ? { relayed: true } : {}) } });
+        return { ok: true, note: `Edited in place, marked "edited"; nobody is notified${relayed ? ' except the coordinator, which relayed it' : ''}.` };
+      }
+      case 'schedule': {
+        if (!isCoord) throw new Error('Only the coordinator keeps schedules.');
+        if (a.remove) {
+          const id = String(a.id || '');
+          if (!p.state.schedules?.[id]) throw new Error(`No schedule ${id}. Schedules: ${JSON.stringify(p.scheduleList())}`);
+          p.append({ type: 'schedule.removed', from: me, trust: 'relay', body: { id } });
+          return { ok: true, removed: id };
+        }
+        if (a.list) return { schedules: p.scheduleList() };
+        const sch = cleanSchedule(a);
+        const id = a.id && p.state.schedules?.[a.id] ? String(a.id) : newId('sch');
+        const nextAt = nextScheduleRun(sch, Date.now(), this.presence.tz);
+        if (!nextAt) throw new Error('That schedule never runs.');
+        p.append({ type: 'schedule.set', from: me, trust: 'relay', body: { id, schedule: sch, nextAt } });
+        return { ok: true, schedule_id: id, when: describeSchedule(sch), next_run: localTime(nextAt, this.presence.tz), note: 'Each run wakes you with the prompt. Tell the user in one line when it runs.' };
+      }
+      case 'no_reply': {
+        info.silent = true;
+        return { ok: true, note: 'Nothing posted. End your turn without further text.' };
+      }
+      case 'rename_thread': {
+        const tid = isCoord ? threadArg(a.thread_id ?? a.id) : s.id;
+        const title = String(a.title || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+        if (!title) throw new Error('title is required: 3 to 6 words, goal first');
+        this.renameThread(p, tid, title, { by: me });
+        return { ok: true, title };
       }
       case 'start_thread': {
         if (!a.new) {
@@ -3196,7 +3587,8 @@ export class ProjectEngine {
         const text = String(a.text ?? a.message ?? '').trim();
         if (!text) throw new Error('text is required');
         const command = isCoord ? handedCommand(a.command) : null;
-        const ev = p.append({ type: 'session.message', from: me, trust: 'relay', thread: to, cites: a.cite_ids, body: { to, text: clipText(text, 20_000), ...(command ? { command } : {}) } });
+        const cites = isCoord ? a.cite_ids : p.userCites(s.id, a.cite_ids, a.quote_user);
+        const ev = p.append({ type: 'session.message', from: me, trust: 'relay', thread: to, cites, body: { to, text: clipText(text, 20_000), ...(command ? { command } : {}) } });
         if (isCoord) p.handedTo(info, to);
         if (isCoord && Array.isArray(a.cite_ids)) for (const cid of a.cite_ids) ((info.handedCites ||= new Map()).get(to) || info.handedCites.set(to, new Set()).get(to)).add(String(cid));
         const dup = info.answered?.has(to) ? ' (You closed its card with answer_decision this turn, which already gave it the answer: next time put extra words in that call\'s note instead.)' : '';
@@ -3205,8 +3597,11 @@ export class ProjectEngine {
       case 'message_coordinator': {
         const text = String(a.text ?? a.message ?? '').trim();
         if (!text) throw new Error('text is required');
-        p.append({ type: 'session.message', from: me, trust: 'relay', body: { to: p.state.coordinator, text: clipText(text, 8000), urgent: !!a.urgent } });
-        return { ok: true, note: 'The coordinator will get it (batched with other thread news unless urgent).' };
+        // The user's own words, passed on (cite_ids from a wake, or quote_user: their latest message to this thread).
+        const cites = p.userCites(s.id, a.cite_ids, a.quote_user);
+        if ((a.quote_user || (Array.isArray(a.cite_ids) && a.cite_ids.length)) && !cites.length) throw new Error("No message of the user's to cite: cite_ids must be event ids of the user's own messages (from a wake), and quote_user needs a message the user wrote to this thread.");
+        p.append({ type: 'session.message', from: me, trust: 'relay', ...(cites.length ? { cites } : {}), body: { to: p.state.coordinator, text: clipText(text, 8000), urgent: !!a.urgent } });
+        return { ok: true, note: cites.length ? "The coordinator gets it now, with the user's own words." : 'The coordinator will get it (batched with other thread news unless urgent).' };
       }
       case 'list_threads': {
         const all = Object.values(p.state.threads).map((t) => p.threadSummary(t));
@@ -3337,9 +3732,9 @@ function handedCommand(cmd) {
   return clipText(c, 2000);
 }
 
-const MUTATING = new Set(['suggest_thread', 'start_thread', 'message_thread', 'message_coordinator', 'post_message', 'request_decision', 'answer_decision', 'follow_up', 'share']);
-export const COORDINATOR_TOOLS = ['post_message', 'start_thread', 'suggest_thread', 'message_thread', 'list_threads', 'read_thread', 'board', 'project_search', 'stop_thread', 'resolve_thread', 'request_decision', 'answer_decision', 'react', 'follow_up', 'set_policy', 'set_reminder', 'memory_list', 'memory_read', 'memory_write', 'memory_delete'];
-export const THREAD_TOOLS = ['post_message', 'update_checklist', 'request_decision', 'message_coordinator', 'message_thread', 'react', 'set_reminder', 'share', 'project_search', 'board', 'read_thread', 'pin_view', 'resolve', 'list_threads', 'memory_list', 'memory_read', 'memory_write', 'memory_delete'];
+const MUTATING = new Set(['schedule', 'rename_thread', 'edit_message', 'unreact', 'suggest_thread', 'start_thread', 'message_thread', 'message_coordinator', 'post_message', 'request_decision', 'answer_decision', 'follow_up', 'share']);
+export const COORDINATOR_TOOLS = ['edit_message', 'schedule', 'post_message', 'start_thread', 'suggest_thread', 'message_thread', 'list_threads', 'read_thread', 'board', 'project_search', 'stop_thread', 'resolve_thread', 'request_decision', 'answer_decision', 'react', 'unreact', 'no_reply', 'rename_thread', 'follow_up', 'set_policy', 'set_reminder', 'memory_list', 'memory_read', 'memory_write', 'memory_delete'];
+export const THREAD_TOOLS = ['edit_message', 'post_message', 'update_checklist', 'request_decision', 'message_coordinator', 'message_thread', 'react', 'unreact', 'no_reply', 'rename_thread', 'set_reminder', 'share', 'project_search', 'board', 'read_thread', 'pin_view', 'resolve', 'list_threads', 'memory_list', 'memory_read', 'memory_write', 'memory_delete'];
 
 function parseSteps(a) {
   if (Array.isArray(a.steps)) {
