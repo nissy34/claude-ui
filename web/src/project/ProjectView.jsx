@@ -714,12 +714,13 @@ function NewThreadDialog({ project, onClose, onError, onDone }) {
 }
 
 // ---------------------------------------------------------------- thread bar (above a thread's chat)
-// Set by the bar's "decisions waiting" chip: the Conversation scrolls to the first open card
+// Set by the bar's "decisions waiting" chip: the Conversation scrolls to that open card (or the first)
 // instead of the bottom once its feed is on screen.
-let focusDecisionNext = false;
+let focusDecisionNext = false; // false, true (the first open card) or a decision id
 function focusOpenDecision(root = document) {
+  const id = focusDecisionNext;
   focusDecisionNext = false; // one try: a stale flag must not hijack a later scroll to the bottom
-  const card = root.querySelector('.pj-conversation .pj-decision:not(.answered)');
+  const card = (typeof id === 'string' && root.querySelector(`.pj-conversation .pj-decision[data-dec="${CSS.escape(id)}"]`)) || root.querySelector('.pj-conversation .pj-decision[data-open]');
   if (!card) return false;
   card.scrollIntoView({ block: 'start' });
   card.classList.add('flash');
@@ -731,6 +732,10 @@ export function ThreadBar({ session, onSelect, onError, view = 'log', setView })
   const [open, setOpen] = useState(false);
   // Open decisions sit behind a compact chip: as full cards they filled the view above the log.
   const [decOpen, setDecOpen] = useState(!setView); // no Conversation to jump to: show the cards, collapsible
+  // With a Conversation: the chip opens a list of every open card; picking one scrolls to it.
+  const [decList, setDecList] = useState(false);
+  const decRoot = useRef(null);
+  useDismiss(decList, () => setDecList(false), decRoot);
   if (!project) return null;
   const isCoord = project.coordinatorId === session.id;
   const t = project.threads.find((x) => x.id === session.id);
@@ -746,6 +751,12 @@ export function ThreadBar({ session, onSelect, onError, view = 'log', setView })
       </div>
     );
   if (!t) return null;
+  // The cards live in the Conversation, where they were posted: go there and scroll to this one (true: the first open one).
+  const goToDecision = (id) => {
+    focusDecisionNext = id;
+    if (view === 'conversation') focusOpenDecision();
+    else setView('conversation');
+  };
   return (
     <div className="pj-threadbar-wrap">
       <div className="pj-threadbar">
@@ -759,20 +770,38 @@ export function ThreadBar({ session, onSelect, onError, view = 'log', setView })
           </button>
         )}
         {decisions.length > 0 && (
-          <button
-            className="pj-dec-chip"
-            aria-expanded={setView ? undefined : decOpen}
-            title={setView ? 'Go to the open decisions in the Conversation' : decOpen ? 'Hide the open decisions' : 'Show the open decisions'}
-            onClick={() => {
-              if (!setView) return setDecOpen((o) => !o);
-              // The cards live in the Conversation, where they were posted: go there and scroll to the first open one.
-              focusDecisionNext = true;
-              if (view === 'conversation') focusOpenDecision();
-              else setView('conversation');
-            }}
-          >
-            {decisions.length === 1 ? '1 decision' : `${decisions.length} decisions`} waiting {setView ? '›' : decOpen ? '▾' : '▸'}
-          </button>
+          <span className="menu-wrap" ref={decRoot}>
+            <button
+              className="pj-dec-chip"
+              aria-haspopup={setView && decisions.length > 1 ? 'menu' : undefined}
+              aria-expanded={setView ? (decisions.length > 1 ? decList : undefined) : decOpen}
+              title={setView ? (decisions.length > 1 ? 'See every open decision and go to one' : 'Go to the open decision in the Conversation') : decOpen ? 'Hide the open decisions' : 'Show the open decisions'}
+              onClick={() => {
+                if (!setView) return setDecOpen((o) => !o);
+                if (decisions.length > 1) return setDecList((o) => !o);
+                goToDecision(true);
+              }}
+            >
+              {decisions.length === 1 ? '1 decision' : `${decisions.length} decisions`} waiting {setView ? (decisions.length > 1 ? (decList ? '▴' : '▾') : '›') : decOpen ? '▾' : '▸'}
+            </button>
+            {decList && setView && decisions.length > 1 && (
+              <Menu place="down" className="pj-dec-pop" aria-label="Open decisions">
+                {[...decisions]
+                  .sort((a, b) => a.ts - b.ts)
+                  .map((d) => (
+                    <button key={d.id} type="button" role="menuitem" onClick={() => (setDecList(false), goToDecision(d.id))}>
+                      <span className="menu-label">
+                        {d.question}
+                        <span className="desc">
+                          Asked {timeAgo(d.ts)}
+                          {d.irreversible ? " · can't be undone" : ''}
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+              </Menu>
+            )}
+          </span>
         )}
         <span className="spacer" />
         <Button size="sm" variant="ghost" title="Ask a quick question in a side thread that starts from this conversation, without interrupting it" onClick={async () => {

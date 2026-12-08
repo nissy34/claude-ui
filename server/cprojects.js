@@ -481,8 +481,9 @@ export function threadStatus(st, t, live = {}) {
   // finishes, Claude Code starts a turn by itself to read its result.
   const busy = live.busy || live.background > 0;
   const blocked = live.pending > 0 || !!t.error;
-  // Only a main turn hides an open card: a thread that ended its turn on a card waits for the answer.
-  const waiting = blocked || (openCard(st, t) && !live.busy);
+  // A thread still working (a main turn, or background tasks that will start one) isn't held up by its open
+  // cards: it shows Working, with needsYou for the cards. One that ended its turn on a card waits for the answer.
+  const waiting = blocked || (openCard(st, t) && !busy);
   if (t.snoozedUntil && t.snoozedUntil > (live.now || Date.now()) && !waiting) return 'snoozed';
   if (waiting) return 'waiting';
   if (busy) return 'working';
@@ -772,6 +773,7 @@ export class Project {
           // words to the thread this turn (message_thread), that message is the thread's wake. Skip the duplicate.
           return d.thread && !ev.body.relayed ? [{ s: d.thread }] : [];
         }
+        if (ev.body.quiet) return []; // a skip of a card the asker worked past: a note tells it (decisionNote)
         const asker = d.thread || c;
         return asker ? [{ s: asker, user: ev.trust === 'principal' }] : [];
       }
@@ -1021,8 +1023,8 @@ export class Project {
     const asker = d.thread || this.state.coordinator;
     // Skipped: nothing was decided, so no durable note or memory. Only when the asker gets no wake (relayed) does a note tell it.
     if (ev.body.skipped) {
-      if (!ev.body.relayed || !asker) return;
-      this.append({ type: 'note.shared', from: { kind: 'user' }, trust: 'principal', thread: d.thread || undefined, body: { id: newId('note'), kind: 'decision', text: clipText(`"${d.question}": the user skipped this card and left the choice to you`, 600), files: [], durable: false, pushTo: [asker], decision: d.id } });
+      if (!(ev.body.relayed || ev.body.quiet) || !asker) return;
+      this.append({ type: 'note.shared', from: { kind: 'user' }, trust: 'principal', thread: d.thread || undefined, body: { id: newId('note'), kind: 'decision', text: clipText(`"${d.question}": the user skipped this card and won't answer it. If it was already settled (by the user elsewhere, in memory, or by your later work), carry on with that; otherwise use your recommended option or your judgment and say what you chose.`, 600), files: [], durable: false, pushTo: [asker], decision: d.id } });
       return;
     }
     const picked = ev.body.other ? `none of the options; in the user's own words: "${ev.body.other}"` : `"${ev.body.label}"`;
@@ -1678,7 +1680,7 @@ export class Project {
         if (b.skipped) {
           const rec = d && Number.isInteger(d.recommended) && d.options?.[d.recommended] ? ` ("${d.options[d.recommended].label}")` : '';
           const go = d?.irreversible ? "It was about a step that can't be undone, so don't take that step: leave it out and carry on with the rest." : `Go with your recommended option${rec}, or your best judgment, and say in your next report what you chose.`;
-          return `The user skipped your decision card "${d?.question}" and won't answer it. ${go}${b.note ? ` Note: ${b.note}` : ''}${via}`;
+          return `The user skipped your decision card "${d?.question}" and won't answer it. If it was already settled (by the user elsewhere, in memory, or by your later work), carry on with that and don't redo anything. Otherwise: ${go}${b.note ? ` Note: ${b.note}` : ''}${via}`;
         }
         const picked = b.other ? `none of your options. The user's own answer: "${b.other}"` : `option ${b.choice + 1}, "${b.label}"`;
         return `Your decision card "${d?.question}" was answered: ${picked}${b.note ? `. Note: ${b.note}` : ''}.${via}`;
@@ -2443,7 +2445,12 @@ export class ProjectEngine {
     const own = typeof other === 'string' ? clipText(other.trim(), 2000) : '';
     const base = { type: 'decision.answered', from: { kind: by, ...(byId ? { id: byId } : {}) }, trust: by === 'user' ? 'principal' : 'relay', thread: d.thread || undefined, ...(cites?.length ? { cites } : {}) };
     const extra = { note: clipText(String(note || ''), 2000), ...(relayed ? { relayed: true } : {}), ...(saidIn ? { saidIn } : {}) };
-    if (skip === true || choice === 'skip') return p.append({ ...base, body: { id, choice: -2, label: 'Skipped', skipped: true, ...extra } });
+    if (skip === true || choice === 'skip') {
+      // A skip of a card the asker has worked past (often one settled some other way) doesn't start a turn: a note tells it.
+      const asker = d.thread || p.state.coordinator;
+      const quiet = !relayed && !!asker && !!d.turnsSince;
+      return p.append({ ...base, body: { id, choice: -2, label: 'Skipped', skipped: true, ...extra, ...(quiet ? { quiet: true } : {}) } });
+    }
     // The user's own words win over an option index sent alongside them.
     if (own) return p.append({ ...base, body: { id, choice: -1, label: `Other: ${clipText(own, 200)}`, other: own, ...extra } });
     if (choice === 'other' || Number(choice) === -1) throw new Error('An "Other" answer needs the user\'s own words in other');

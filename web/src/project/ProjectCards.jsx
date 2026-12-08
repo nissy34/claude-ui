@@ -216,7 +216,7 @@ export function DecisionCard({ projectId, decision, threadTitle, onError, onOpen
   const answer = async (i) => {
     setBusy(true);
     try {
-      const body = i === 'other' ? { other: other.trim(), note } : i === 'skip' ? { skip: true, note } : i === 'dismiss' ? { withdraw: true, reason: note.trim() } : { choice: i, note };
+      const body = i === 'other' ? { other: other.trim(), note } : i === 'skip' ? { skip: true, note } : { choice: i, note };
       await api(`/api/cprojects/${projectId}/decisions/${d.id}`, { method: 'POST', body });
     } catch (e) {
       onError?.(e);
@@ -225,9 +225,9 @@ export function DecisionCard({ projectId, decision, threadTitle, onError, onOpen
   };
   const said = d.answer?.saidIn === 'thread' ? ' (from your message in the thread)' : ' (from your message in the chat)';
   const by = d.answer?.by?.kind === 'desktop' ? ' (via Claude Desktop)' : d.answer?.by?.kind === 'coordinator' || d.answer?.by?.kind === 'thread' ? said : '';
-  const withdrawnBy = d.answer?.by?.kind === 'user' ? 'Dismissed' : d.answer?.by?.kind === 'coordinator' ? 'Withdrawn by the coordinator' : 'Withdrawn';
+  const withdrawnBy = d.answer?.by?.kind === 'coordinator' ? 'Withdrawn by the coordinator' : 'Withdrawn';
   return (
-    <Card className={`pj-decision ${d.answer && !withdrawn ? 'answered' : ''} ${withdrawn ? 'withdrawn' : ''}`}>
+    <Card className={`pj-decision ${d.answer && !withdrawn ? 'answered' : ''} ${withdrawn ? 'withdrawn' : ''}`} data-dec={d.id} data-open={d.answer ? undefined : '1'}>
       <div className="pj-decision-from">
         {d.thread ? (
           <>
@@ -313,11 +313,8 @@ export function DecisionCard({ projectId, decision, threadTitle, onError, onOpen
             </button>
           )}
           <span className="spacer" />
-          <button className="linklike small muted" disabled={busy} title="Don't answer: the thread goes on with its recommendation, or its own judgment" onClick={() => answer('skip')}>
+          <button className="linklike small muted" disabled={busy} title="Close it without an answer (you don't mind, or it's already settled): the thread carries on with what's settled, or its recommendation" onClick={() => answer('skip')}>
             Skip
-          </button>
-          <button className="linklike small muted" disabled={busy} title="No longer relevant (already settled, or overtaken by the work): close it without an answer. It stops counting as waiting on you, and the thread is told. A note becomes the reason." onClick={() => answer('dismiss')}>
-            Dismiss
           </button>
         </div>
       )}

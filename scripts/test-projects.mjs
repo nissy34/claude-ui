@@ -225,7 +225,7 @@ async function main() {
   await api(`/api/cprojects/${id}/decisions/${decS.id}`, { method: 'POST', body: { skip: true } });
   const ansS = (await detail(id)).decisions.find((x) => x.id === decS.id).answer;
   check(ansS?.skipped === true && ansS.label === 'Skipped', 'a skipped card is closed as Skipped', ansS);
-  await until(() => fs.readFileSync(env.FAKE_CLAUDE_LOG, 'utf8').includes('The user skipped your decision card \\"Pick a size\\" and won\'t answer it. Go with your recommended option (\\"Large\\")'), 8000, 'thread woken with the skip');
+  await until(() => fs.readFileSync(env.FAKE_CLAUDE_LOG, 'utf8').includes('The user skipped your decision card \\"Pick a size\\" and won\'t answer it. If it was already settled (by the user elsewhere, in memory, or by your later work), carry on with that and don\'t redo anything. Otherwise: Go with your recommended option (\\"Large\\")'), 8000, 'thread woken with the skip');
   check(true, 'the thread hears the skip and is told to go with its recommendation');
   await sleep(500);
   check(!(await detail(id)).notes.some((n) => n.kind === 'decision' && n.text.includes('Pick a size')), 'a skip leaves no decision note');
@@ -398,6 +398,23 @@ async function backgroundWork() {
   }, 20_000, 'background task ended');
   check(!after.backgroundOnly && after.statusLabel !== 'Working (background)', 'once the task ends and its follow-up turn finishes, the thread settles', { status: after.status, label: after.statusLabel });
 
+  // An open card while a background task runs: Working (background) with needsYou, not "Waiting on you".
+  await api(`/api/cprojects/${r.id}/threads/${tid}/message`, { method: 'POST', body: { text: ['@@bgtask 8000 second job done', call('request_decision', { question: 'Keep the job output?', options: ['Yes', 'No'], recommended: 0 })].join('\n') }, allowError: true });
+  const withCard = await until(async () => {
+    const x = await detail(r.id);
+    const t = x.threads.find((y) => y.id === tid);
+    return t?.backgroundOnly && x.decisions.some((c) => c.thread === tid && !c.answer) && t;
+  }, 12_000, 'background task plus open card');
+  check(withCard.status === 'working' && withCard.statusLabel === 'Working (background)' && withCard.needsYou === true, 'an open card while background work runs shows Working (background), with needsYou', { status: withCard.status, label: withCard.statusLabel, needsYou: withCard.needsYou });
+  const cardWait = await until(async () => {
+    const t = (await detail(r.id)).threads.find((y) => y.id === tid);
+    return t && t.background === 0 && t.status === 'waiting' && t;
+  }, 25_000, 'card waits once the background work ends');
+  check(cardWait.needsYou, 'once the background work and its turn end, the open card makes it Waiting on you');
+  const card = (await detail(r.id)).decisions.find((c) => c.thread === tid && !c.answer);
+  await api(`/api/cprojects/${r.id}/decisions/${card.id}`, { method: 'POST', body: { choice: 0 } });
+  await until(async () => (await detail(r.id)).threads.find((y) => y.id === tid)?.status !== 'working', 10_000, 'answer turn over');
+
   // Stop on a thread working only in the background stops its background tasks.
   await api(`/api/cprojects/${r.id}/threads/${tid}/message`, { method: 'POST', body: { text: '@@bgtask 120000 should not be said' }, allowError: true });
   await until(async () => (await detail(r.id)).threads.find((x) => x.id === tid)?.backgroundOnly, 12_000, 'second background task running');
@@ -563,6 +580,22 @@ async function staleCards() {
   check(late.event?.type === 'decision.answered', 'the user can still answer a withdrawn card', late);
   const again = await api(`/api/cprojects/${r.id}/decisions/${decC.id}`, { method: 'POST', body: { withdraw: true }, allowError: true });
   check(/already answered/.test(again.error || ''), 'an answered card cannot be withdrawn', again);
+
+  // Skipping a card the thread has worked past doesn't start a turn: a note tells it.
+  await api(`/api/cprojects/${r.id}/threads/${T.id}/message`, { method: 'POST', body: { text: call('request_decision', { question: 'Rename the flag?', options: opts, recommended: 0 }) } });
+  const decS = await until(async () => (await detail(r.id)).decisions.find((c) => c.question === 'Rename the flag?' && !c.answer), 10_000, 'card S');
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === T.id)?.status === 'waiting', 10_000, 'waits on S');
+  await api(`/api/cprojects/${r.id}/threads/${T.id}/message`, { method: 'POST', body: { text: 'carry on meanwhile' } });
+  await until(async () => (await detail(r.id)).decisions.find((c) => c.id === decS.id)?.turnsSince >= 1, 10_000, 'turn since card S');
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === T.id)?.status === 'waiting', 10_000, 'turn over S');
+  await api(`/api/cprojects/${r.id}/decisions/${decS.id}`, { method: 'POST', body: { skip: true } });
+  d = await until(async () => {
+    const x = await detail(r.id);
+    return x.notes.some((n) => n.kind === 'decision' && n.text.includes('"Rename the flag?": the user skipped')) && x;
+  }, 8000, 'skip note');
+  check(d.feed.find((e) => e.type === 'decision.answered' && e.body.id === decS.id)?.body.quiet === true, 'skipping a card the thread worked past is quiet: a note, no wake', d.feed.find((e) => e.body?.id === decS.id && e.type === 'decision.answered')?.body);
+  await sleep(800);
+  check(!fakeLog().some((l) => l.prompt?.includes('The user skipped your decision card "Rename the flag?"')), 'no wake for that skip');
 
   // The coordinator withdraws a card the thread has worked past: no wake, a note at its next wake.
   await api(`/api/cprojects/${r.id}/threads/${T.id}/message`, { method: 'POST', body: { text: call('request_decision', { question: 'Which name for D2?', options: opts, recommended: 0 }) } });
