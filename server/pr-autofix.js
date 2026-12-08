@@ -8,12 +8,14 @@ import { prOpts } from './pr-cache.js';
 import { chatPrefs } from './chat-prefs.js';
 
 const SWEEP_MS = Number(process.env.CW_AUTOFIX_MS) || 2 * 60_000;
-let viewer = null; // the gh user's login: their own comments never wake the chat
+const viewers = new Map(); // host -> the gh user's login there: their own comments never wake the chat
 
-async function me(cwd, env) {
-  if (viewer) return viewer;
-  viewer = (await gh(cwd, ['api', 'user', '--jq', '.login'], env).catch(() => '')).trim() || null;
-  return viewer;
+async function me(cwd, env, host) {
+  if (viewers.has(host)) return viewers.get(host);
+  const h = host && host !== 'github.com' ? ['--hostname', host] : [];
+  const login = (await gh(cwd, ['api', ...h, 'user', '--jq', '.login'], env).catch(() => '')).trim() || null;
+  if (login) viewers.set(host, login);
+  return login;
 }
 
 const FAIL = new Set(['FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE']);
@@ -24,7 +26,7 @@ async function look(s, a) {
   const cwd = s.meta.cwd;
   const j = JSON.parse(await gh(cwd, ['pr', 'view', a.url, '--json', 'number,state,url,statusCheckRollup,comments,reviews'], env));
   const failing = (j.statusCheckRollup || []).filter((c) => FAIL.has(String(c.conclusion || c.state || '').toUpperCase())).map((c) => c.name || c.context || 'check');
-  const login = await me(cwd, env);
+  const login = await me(cwd, env, String(a.url).match(/^https?:\/\/([^/]+)/)?.[1] || 'github.com');
   const comments = [];
   const add = (id, author, body, extra = {}) => {
     if (!id || !body?.trim() || (login && author === login)) return;
@@ -36,9 +38,14 @@ async function look(s, a) {
   const m = String(a.url).match(/^https?:\/\/([^/]+)\/([^/]+)\/([^/]+)\/pull\/(\d+)/);
   if (m) {
     const host = m[1] === 'github.com' ? [] : ['--hostname', m[1]];
-    const raw = await gh(cwd, ['api', ...host, `repos/${m[2]}/${m[3]}/pulls/${m[4]}/comments?per_page=100`], env).catch(() => '[]');
+    const raw = await gh(cwd, ['api', ...host, '--paginate', `repos/${m[2]}/${m[3]}/pulls/${m[4]}/comments?per_page=100`, '--jq', '.[]'], env).catch(() => '[]');
     try {
-      for (const c of JSON.parse(raw)) add(c.id, c.user?.login, c.body, { path: c.path, line: c.line || c.original_line });
+      // --jq '.[]' prints one comment per line, across every page.
+      for (const line of raw.split('\n')) {
+        if (!line.trim()) continue;
+        const c = JSON.parse(line);
+        add(c.id, c.user?.login, c.body, { path: c.path, line: c.line || c.original_line });
+      }
     } catch {}
   }
   return { state: j.state, number: j.number, failing, comments };
@@ -72,13 +79,19 @@ export async function checkAutofix(s, store) {
     s.broadcastState();
     return { stopped: r.state };
   }
+  // The first good look (turning on can fail on a gh hiccup) only notes what is already there.
+  if (!a.primed) {
+    a.primed = true;
+    a.seenFail = a.seenFail || [];
+    a.seenComments = r.comments.map((c) => c.id);
+  }
   const seenFail = new Set(a.seenFail || []);
   const seen = new Set(a.seenComments || []);
   const fails = r.failing.filter((n) => !seenFail.has(n));
   const fresh = r.comments.filter((c) => !seen.has(c.id));
   // A check that passes again may fail again later: remember only the ones failing now.
   a.seenFail = r.failing;
-  a.seenComments = [...seen, ...fresh.map((c) => c.id)].slice(-500);
+  a.seenComments = [...seen, ...fresh.map((c) => c.id)].slice(-20000);
   store.save();
   if (!fails.length && !fresh.length) return { quiet: true };
   s.deliver({ text: message(a, fails, fresh), from: { role: 'github', name: `PR #${a.number} auto-fix`, id: 'github', kind: 'message' } });
@@ -100,6 +113,7 @@ export async function setAutofix(s, store, { url, number, on }) {
     const r = await look(s, a);
     a.seenFail = [];
     a.seenComments = r.comments.map((c) => c.id);
+    a.primed = true;
   } catch (e) {
     a.error = e.message.split('\n')[0].slice(0, 200);
   }
@@ -113,7 +127,7 @@ export async function setAutofix(s, store, { url, number, on }) {
 /** Auto-archive: a chat whose PR merged or closed, idle, not pinned. Called after the PR cache updates. */
 export function maybeAutoArchive(s, store) {
   const st = s.meta.pr?.state;
-  if (!chatPrefs().autoArchive || s.meta.archived || s.meta.pinned || (st !== 'MERGED' && st !== 'CLOSED')) return false;
+  if (!chatPrefs().autoArchive || s.meta.kind !== 'chat' || s.meta.cproject || s.meta.archived || s.meta.pinned || (st !== 'MERGED' && st !== 'CLOSED')) return false;
   if (s.state !== 'idle' || s.inbox?.length) return false;
   if (s.meta.prArchivedFor === s.meta.pr.url) return false; // unarchived by hand after this PR: leave it
   s.meta.archived = true;

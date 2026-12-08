@@ -31,6 +31,8 @@ function readProjectHash() {
 export default function App() {
   const [authed, setAuthed] = useState(null);
   const [sessions, setSessions] = useState([]);
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
   const [projects, setProjects] = useState({ root: '', projects: [] });
   const [activeId, setActiveId] = useState(readHash);
   const [projectRoute, setProjectRoute] = useState(readProjectHash);
@@ -171,7 +173,9 @@ export default function App() {
   const splitRef = useRef({});
   splitRef.current = { split, focusB };
   const select = useCallback((id) => {
-    if (id && splitRef.current.split && splitRef.current.focusB) {
+    // Pane B takes only plain chats; anything else (a terminal, a project thread) opens alone.
+    const pick = id && sessionsRef.current.find((x) => x.id === id);
+    if (id && splitRef.current.split && splitRef.current.focusB && pick?.kind === 'chat' && !pick.cproject) {
       setSplit(id);
       setDrawer(false);
       return;
@@ -242,7 +246,7 @@ export default function App() {
         if (pick) (e.preventDefault(), select(pick.id));
         return;
       }
-      if (e.ctrlKey && e.altKey && e.code === 'KeyN') {
+      if (e.ctrlKey && e.altKey && e.code === 'KeyN' && !e.getModifierState?.('AltGraph')) {
         e.preventDefault();
         newChat();
         return;

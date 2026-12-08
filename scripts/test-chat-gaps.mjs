@@ -150,6 +150,12 @@ try {
   check(s2.conflict && s2.content.includes("three"), "saving over a newer file reports a conflict with the disk copy", s2);
   const s3 = await api("/api/file", { method: "PUT", body: { session: a.id, path: ".mcp.json", content: "{}" } }).catch((e) => ({ error: e.message }));
   check(!!s3.error, ".mcp.json is view-only", s3);
+  fs.symlinkSync(path.join(tmp, "outside-target.txt"), path.join(repo, "dangling.txt"));
+  const s4 = await api("/api/file", { method: "PUT", body: { session: a.id, path: "dangling.txt", content: "x" } }).catch((e) => ({ error: e.message }));
+  check(!!s4.error && !fs.existsSync(path.join(tmp, "outside-target.txt")), "a dangling symlink is not written through to its target", s4);
+  fs.writeFileSync(path.join(repo, "appeared.txt"), "theirs\n");
+  const s5 = await api("/api/file", { method: "PUT", body: { session: a.id, path: "appeared.txt", content: "mine\n", isNew: true } });
+  check(s5.conflict && fs.readFileSync(path.join(repo, "appeared.txt"), "utf8") === "theirs\n", "saving a file opened as new over one that appeared since is a conflict", s5);
 
   // ---- 5. Instructions and memory.
   console.log("instructions and memory");
@@ -272,7 +278,10 @@ try {
 } finally {
   await browser?.close();
   server.kill();
-  fs.rmSync(tmp, { recursive: true, force: true });
+  await sleep(300);
+  try {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
+  } catch {}
 }
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
 process.exit(failures ? 1 : 0);

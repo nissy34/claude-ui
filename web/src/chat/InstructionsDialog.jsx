@@ -46,7 +46,7 @@ export default function InstructionsDialog({ sessionId, initial = 'instructions'
   const save = async (force = false) => {
     setSaving(true);
     try {
-      const r = await api(`/api/sessions/${sessionId}/instructions`, { method: 'PUT', body: { kind: pick.kind, name: pick.name, content: text, mtimeMs: doc?.mtimeMs || 0, force } });
+      const r = await api(`/api/sessions/${sessionId}/instructions`, { method: 'PUT', body: { kind: pick.kind, name: pick.name, content: text, mtimeMs: doc?.mtimeMs || 0, isNew: !doc?.exists, force } });
       if (r.conflict) {
         const over = await confirmDialog(`${pick.name} changed on disk since you opened it (Claude may have edited it). Save your version over it?`, { ok: 'Save mine', cancel: 'Keep the file' });
         if (over) return save(true);

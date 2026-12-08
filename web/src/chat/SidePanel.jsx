@@ -469,16 +469,30 @@ function FileView({ sessionId, path: tabPath, refreshKey }) {
   }, [sessionId, path, root, refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => setEdit(null), [sessionId, path, root]);
 
+  // The mtime of the copy on disk that this editor last wrote or loaded. A ref, so a save that
+  // was scheduled before the previous one returned still sends the newest one.
+  const mtimeRef = useRef(null);
+  const inFlight = useRef(false);
+  if (edit && mtimeRef.current == null) mtimeRef.current = edit.mtimeMs;
+  if (!edit && mtimeRef.current != null) mtimeRef.current = null;
   const save = async (force = false, text = edit?.text) => {
     if (!edit) return;
+    if (inFlight.current) return void setTimeout(() => save(force, text), 300);
+    inFlight.current = true;
     setEdit((e) => e && { ...e, state: 'saving', msg: '' });
     try {
-      const r = await api('/api/file', { method: 'PUT', body: { session: sessionId, path, root: root || undefined, content: text, mtimeMs: edit.mtimeMs, force } });
-      if (r.conflict) return setEdit((e) => e && { ...e, state: 'conflict', disk: r.content, mtimeMs: r.mtimeMs });
+      const r = await api('/api/file', { method: 'PUT', body: { session: sessionId, path, root: root || undefined, content: text, mtimeMs: mtimeRef.current, force } });
+      if (r.conflict) {
+        mtimeRef.current = r.mtimeMs;
+        return setEdit((e) => e && { ...e, state: 'conflict', disk: r.content, mtimeMs: r.mtimeMs });
+      }
+      mtimeRef.current = r.mtimeMs;
       setEdit((e) => e && { ...e, saved: text, mtimeMs: r.mtimeMs, state: e.text === text ? 'saved' : '', disk: undefined });
       setData((d) => d && { ...d, content: text, mtimeMs: r.mtimeMs });
     } catch (err) {
       setEdit((e) => e && { ...e, state: 'error', msg: err.message });
+    } finally {
+      inFlight.current = false;
     }
   };
   // Auto save: a moment after typing stops.

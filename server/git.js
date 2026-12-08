@@ -199,7 +199,7 @@ const VIEW_ONLY = /(^|[\\/])(\.mcp\.json|\.claude[\\/]settings(\.local)?\.json)$
  * Saves a text file the user edited in the Files pane. `mtimeMs` is the version they loaded: if the
  * file changed on disk since, it refuses with { conflict: true, mtimeMs } unless `force`.
  */
-export function writeFileSafe(root, rel, content, { mtimeMs, force } = {}) {
+export function writeFileSafe(root, rel, content, { mtimeMs, force, isNew } = {}) {
   if (typeof content !== 'string') throw new Error('content is required');
   if (content.length > 1_000_000) throw new Error('That is too big to save here');
   const full = path.resolve(root, rel);
@@ -208,12 +208,17 @@ export function writeFileSafe(root, rel, content, { mtimeMs, force } = {}) {
   const real = path.join(dirReal, path.basename(full));
   if (real !== rootReal && !real.startsWith(rootReal + path.sep)) throw new Error('Path is outside the session folder');
   if (VIEW_ONLY.test(path.relative(rootReal, real))) throw new Error('This file is view-only here. Ask Claude to change it, or edit it in another editor.');
-  if (fs.existsSync(real)) {
-    const st = fs.lstatSync(real);
+  // lstat, not existsSync: a dangling symlink must not be written through to its target.
+  let st = null;
+  try {
+    st = fs.lstatSync(real);
+  } catch {}
+  if (st) {
     if (st.isSymbolicLink() || st.isDirectory()) throw new Error("This file can't be saved here");
-    if (!force && mtimeMs && Math.floor(st.mtimeMs) !== Math.floor(mtimeMs)) return { conflict: true, mtimeMs: Math.floor(st.mtimeMs), content: fs.readFileSync(real, 'utf8') };
+    // isNew: the editor opened it as missing, so a file that appeared since is someone else's.
+    if (!force && ((mtimeMs && Math.floor(st.mtimeMs) !== Math.floor(mtimeMs)) || (isNew && !mtimeMs))) return { conflict: true, mtimeMs: Math.floor(st.mtimeMs), content: fs.readFileSync(real, 'utf8') };
   }
-  fs.writeFileSync(real, content);
+  fs.writeFileSync(real, content, { flag: st ? 'w' : 'wx' });
   return { ok: true, path: rel, mtimeMs: Math.floor(fs.statSync(real).mtimeMs), size: Buffer.byteLength(content) };
 }
 
@@ -331,14 +336,15 @@ async function freshStart(top, base) {
  * checked-out commit (a child chat continues its parent's work); with `fresh` (New chat, project
  * threads) it fetches first and starts from the latest remote copy of `base` or the default branch.
  */
-export async function createWorktree(cwd, name, { base, at, fresh: wantFresh, branch: wanted } = {}) {
+export async function createWorktree(cwd, name, { base, at, fresh: wantFresh, branch: wanted, project } = {}) {
   if (!(await isGitRepo(cwd))) throw new Error('Worktrees need a git repository');
   const top = (await git(cwd, ['rev-parse', '--show-toplevel'])).trim();
   if (wanted && (!SAFE_REF.test(wanted) || wanted.includes('..') || !wanted.includes('/'))) throw new Error('Bad branch name');
   // `branch`: a set name (a project thread uses one name in every repo it changes), else claude/<slug>-<id>.
   const id = wanted ? wanted.split('/').pop() : `${slugify(name)}-${Date.now().toString(36)}`;
   // Settings > Chats: a worktree folder outside the repo (one subfolder per repo) and a branch prefix.
-  const prefs = chatPrefs();
+  // Not for project threads: their edit guard knows worktrees by the .claude/worktrees folder.
+  const prefs = project ? {} : chatPrefs();
   const home = prefs.worktreeDir ? path.join(prefs.worktreeDir, path.basename(top)) : path.join(top, '.claude', 'worktrees');
   let dir = at && !fs.existsSync(at) ? at : path.join(home, id); // at: reuse a removed worktree's folder
   if (!at && fs.existsSync(dir)) dir = `${dir}-${Date.now().toString(36)}`;

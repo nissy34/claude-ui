@@ -768,7 +768,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
   const answer = (a) => send({ t: 'perm', ...a });
   const setMode = (mode) => {
     send({ t: 'mode', mode });
-    if (session.kind !== 'terminal' && !meta.cproject) rememberFolderMode(meta.project || meta.cwd, mode);
+    if (session.kind !== 'terminal' && !meta.cproject && mode !== 'bypassPermissions') rememberFolderMode(meta.project || meta.cwd, mode);
   };
   const submit = (text, images, refs) => {
     const btw = /^\/btw(?:\s+([\s\S]*))?$/.exec((text || '').trim());

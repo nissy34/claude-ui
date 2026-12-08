@@ -629,16 +629,24 @@ mountProjectRoutes(app, { engine, store, resolveDir: (d) => resolveDir(d), wrap 
 // PostToolUse hook of a regular chat: hands Claude the user's messages typed while it works (steering).
 // The body (the tool's input and result) can be large and only agent_id matters, so read a little of it.
 app.post('/internal/chat/hook', (req, res) => {
-  let head = '';
+  const parts = [];
+  let size = 0;
   req.on('data', (d) => {
-    if (head.length < 4096) head += d.toString('utf8', 0, Math.min(d.length, 4096));
+    size += d.length;
+    if (size <= 32 * 1024 * 1024) parts.push(d);
   });
   req.on('end', () => {
     let out = {};
     try {
       const s = store.get(req.headers['x-cw-session']);
       // Inside a subagent the context would go to the subagent: wait for the main conversation.
-      const inSubagent = /"agent_id"\s*:\s*"[^"]/.test(head);
+      // A body too big to read counts as a subagent's (the message waits, it is never lost).
+      let inSubagent = true;
+      if (size <= 32 * 1024 * 1024) {
+        try {
+          inSubagent = !!JSON.parse(Buffer.concat(parts).toString('utf8'))?.agent_id;
+        } catch {}
+      }
       out = s && typeof s.takeSteer === 'function' && !inSubagent ? s.takeSteer() : {};
     } catch (e) {
       console.warn('chat hook:', e.message);

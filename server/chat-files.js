@@ -30,7 +30,7 @@ export function mountChatFiles(app, { wrap, getSessionById, workRoots, pickRoot 
     wrap(async (req, res) => {
       const s = getSessionById(req.body?.session);
       const root = pickRoot(workRoots(s), req.body?.root);
-      res.json(writeFileSafe(root.path, String(req.body?.path || ''), req.body?.content, { mtimeMs: Number(req.body?.mtimeMs) || 0, force: !!req.body?.force }));
+      res.json(writeFileSafe(root.path, String(req.body?.path || ''), req.body?.content, { mtimeMs: Number(req.body?.mtimeMs) || 0, force: !!req.body?.force, isNew: !!req.body?.isNew }));
     })
   );
 
@@ -71,15 +71,15 @@ export function mountChatFiles(app, { wrap, getSessionById, workRoots, pickRoot 
     wrap(async (req, res) => {
       const s = getSessionById(req.params.id);
       const dir = folderOf(s);
-      const { kind, name, content, mtimeMs, force } = req.body || {};
+      const { kind, name, content, mtimeMs, force, isNew } = req.body || {};
       if (kind === 'memory') {
         if (!MEMORY_NAME.test(String(name))) throw new Error('Bad file name');
         const mem = memoryDir(dir);
         fs.mkdirSync(mem, { recursive: true });
-        return res.json(writeFileSafe(mem, name, content, { mtimeMs, force }));
+        return res.json(writeFileSafe(mem, name, content, { mtimeMs, force, isNew: !!isNew }));
       }
       if (!INSTRUCTION_FILES.includes(name)) throw new Error('Only CLAUDE.md and CLAUDE.local.md can be edited here');
-      res.json(writeFileSafe(dir, name, content, { mtimeMs, force }));
+      res.json(writeFileSafe(dir, name, content, { mtimeMs, force, isNew: !!isNew }));
     })
   );
 }

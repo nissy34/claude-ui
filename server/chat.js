@@ -413,7 +413,7 @@ export class ChatSession {
         refs: b.refs?.length ? b.refs : undefined,
         now: !!b.now,
         // Claude reads it after its current step (steering), not only when the turn ends.
-        steer: !!this.steerHook && !b.from && !b.images?.length && !b.text.trim().startsWith('/'),
+        steer: !!this.steerHook && !b.from && !b.images?.length && !b.refs?.length && !b.text.trim().startsWith('/'),
         ts: b.ts,
       };
     });
@@ -486,7 +486,7 @@ export class ChatSession {
       // sessions, changing their options, and navigating, clicking and typing still ask.
       const allowed = [];
       if (builtin.sessions) allowed.push(...['send_to_session', 'read_session', 'list_sessions', 'rename_session'].map((t) => `mcp__sessions__${t}`));
-      if (builtin.browser) allowed.push(...['snapshot', 'screenshot', 'console', 'scroll', 'wait_for', 'back', 'reload', 'resize', 'tabs'].map((t) => `mcp__browser__${t}`));
+      if (builtin.browser) allowed.push(...['snapshot', 'screenshot', 'console', 'scroll', 'wait_for', 'back', 'reload', 'resize'].map((t) => `mcp__browser__${t}`));
       if (builtin.schedule) allowed.push('mcp__schedule__list_scheduled_tasks');
       allowed.push('mcp__ui__update_plan', 'mcp__ui__publish_artifact', 'mcp__ui__suggest_tasks', 'mcp__ui__report_review');
       if (builtin.server) allowed.push('mcp__server__check_for_update');
@@ -1076,10 +1076,10 @@ export class ChatSession {
    */
   takeSteer() {
     if (!this.steerHook || this.turns <= 0 || this.store.draining) return {};
-    const take = this.inbox.filter((b) => !b.from && !b.now && !b.images?.length && typeof b.text === 'string' && b.text.trim() && !b.text.trim().startsWith('/'));
+    const take = this.inbox.filter((b) => !b.from && !b.now && !b.images?.length && !b.refs?.length && typeof b.text === 'string' && b.text.trim() && !b.text.trim().startsWith('/'));
     if (!take.length) return {};
     this.meta.inbox = this.inbox.filter((b) => !take.includes(b));
-    for (const b of take) this.record({ k: 'user', text: b.text, steered: true, ...(b.refs?.length ? { refs: b.refs } : {}) });
+    for (const b of take) this.record({ k: 'user', text: b.text, steered: true });
     this.store.save();
     this.broadcastState();
     const text = take.map((b) => b.text.trim()).join('\n\n---\n\n');
@@ -1559,7 +1559,7 @@ export class ChatSession {
   forkInto(target, index) {
     let cut = this.events.length;
     if (Number.isInteger(index)) {
-      for (let i = index + 1; i < this.events.length; i++) if (this.events[i].k === 'user') { cut = i; break; }
+      for (let i = index + 1; i < this.events.length; i++) if (this.events[i].k === 'user' && !this.events[i].steered) { cut = i; break; }
     }
     let at = null;
     for (let i = cut - 1; i >= 0 && !at; i--) if (this.events[i].uuid && !this.events[i].parent) at = this.events[i].uuid;
