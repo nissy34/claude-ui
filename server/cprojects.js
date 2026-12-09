@@ -1127,7 +1127,12 @@ export class Project {
     }
   }
 
-  /** You answered a decision card: every open thread hears it at its next wake, and memory keeps it. */
+  /**
+   * You answered a decision card: memory keeps it, and the threads it concerns hear it at their next
+   * wake: the asker (only when it gets no wake of its own), threads linked to the asker by depends_on,
+   * and threads whose brief or changed files match the card, with the same matching share() notes use.
+   * Not every open thread: unrelated threads find it with project_search or in memory.
+   */
   decisionNote(ev) {
     const d = this.state.decisions[ev.body.id];
     if (!d) return;
@@ -1141,12 +1146,28 @@ export class Project {
     const picked = ev.body.other ? `none of the options; in the user's own words: "${ev.body.other}"` : `"${ev.body.label}"`;
     const text = clipText(`"${d.question}" → ${picked}${ev.body.note ? `, with the note: "${ev.body.note}"` : ''}`, 2600);
     // Closed from the chat and already passed on with message_thread: the asker gets no wake, so the note tells it the card is closed.
-    const pushTo = this.openThreads().map((t) => t.id).filter((x) => x !== asker || ev.body.relayed);
+    const pushTo = this.decisionTargets(d, asker, text, !!ev.body.relayed);
     const id = newId('note');
     // The coordinator already hears its own card's answer; a thread's card reaches it batched.
     this.append({ type: 'note.shared', from: { kind: 'user' }, trust: 'principal', thread: d.thread || undefined, body: { id, kind: 'decision', text, files: [], durable: true, forCoordinator: !!d.thread && ev.from?.kind !== 'coordinator', pushTo, decision: d.id } });
     const inChat = ev.from?.kind === 'coordinator' ? ', said in the project chat' : '';
     this.noteToMemory({ id, kind: 'decision', text, where: `${d.thread ? `card from thread "${this.state.threads[d.thread]?.title}"` : 'card from the coordinator'}${inChat}` });
+  }
+
+  /** Who hears a card's answer as a note: see decisionNote. */
+  decisionTargets(d, asker, text, relayed) {
+    const a = asker ? this.state.threads[asker] : null;
+    const probe = { text: `${d.question} ${text}`, files: [] };
+    const out = [];
+    for (const t of this.openThreads()) {
+      if (t.id === asker) {
+        if (relayed) out.push(t.id);
+        continue;
+      }
+      const linked = !!a && ((a.dependsOn || []).includes(t.id) || (t.dependsOn || []).includes(a.id));
+      if (linked || noteMatchesThread(probe, t)) out.push(t.id);
+    }
+    return out;
   }
 
   /** You typed to a thread: kept as a decision note (searchable); the coordinator sees it at its next wake. */
@@ -1158,12 +1179,13 @@ export class Project {
     this.append({ type: 'note.shared', from: { kind: 'user' }, trust: 'principal', thread: ev.thread, body: { id, kind: 'decision', scope: 'thread', text: clipText(ev.body.text, 600), files: [], durable: false, pushTo: c ? [c] : [], said: ev.id } });
   }
 
-  /** A thread or the coordinator changed memory: a one-line notice to the other running threads. */
+  /** A thread or the coordinator changed memory: a one-line notice to the other running threads whose brief or files match it. */
   memoryNotice(ev) {
     const by = ev.from || {};
     if (by.viaNote || !['thread', 'coordinator', 'user'].includes(by.kind) || !['created', 'updated'].includes(ev.body.action)) return;
     const entry = this.memory.entries().find((e) => e.name === ev.body.name);
-    const pushTo = this.openThreads().filter((t) => t.id !== by.id && this.isRunning(t.id)).map((t) => t.id);
+    const probe = { text: `${String(ev.body.name).replace(/[-_]+/g, ' ')} ${entry?.description || ''}`, files: [] };
+    const pushTo = this.openThreads().filter((t) => t.id !== by.id && this.isRunning(t.id) && noteMatchesThread(probe, t)).map((t) => t.id);
     if (!pushTo.length) return;
     const prev = liveNotes(this.state.notes).find((n) => n.scope === 'memory' && n.memory === ev.body.name);
     const id = newId('note');
@@ -1970,7 +1992,7 @@ export class Project {
       }
       case 'note.shared': {
         const n = this.state.notes?.[b.id] || b;
-        if (b.kind === 'decision') return `The user answered a decision card${e.thread ? ` in thread "${this.state.threads[e.thread]?.title}"` : ''}: ${b.text}. Open threads hear it at their next wake and it is saved to memory (user-decisions). If it changes work in other threads, tell them.`;
+        if (b.kind === 'decision') return `The user answered a decision card${e.thread ? ` in thread "${this.state.threads[e.thread]?.title}"` : ''}: ${b.text}. The engine already passed it to the threads it concerns (the asker, threads linked to it, threads whose brief or files match) and saved it to memory (user-decisions). Don't relay it: message a thread only with what it couldn't work out from the answer itself.`;
         return `Thread "${this.state.threads[e.from?.id]?.title || e.from?.id}" shared a note for you:\n${noteLine(n, this.state.threads[e.from?.id]?.title)}`;
       }
       case 'signal': {
@@ -3682,7 +3704,8 @@ export class ProjectEngine {
         if (!isCoord) {
           const t = p.state.threads[s.id];
           const other = p.state.threads[to];
-          if (!(t.dependsOn || []).includes(to) && !(other.dependsOn || []).includes(s.id)) throw new Error('Threads may only message a thread they depend on (or that depends on them). Send it to the coordinator with message_coordinator instead.');
+          if (to === s.id) throw new Error('That is your own thread.');
+          if (other.sideOf) throw new Error('That is a side question, not a thread you can message.');
         }
         const text = String(a.text ?? a.message ?? '').trim();
         if (!text) throw new Error('text is required');

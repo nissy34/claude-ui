@@ -1035,6 +1035,29 @@ async function coordination() {
   await until(() => fakeLog().some((l) => l.prompt?.includes('which you depend on, has resolved')), 8000, 'dependency landed');
   check(true, 'resolving a thread wakes the thread that depends on it');
 
+  // A card's answer reaches only the threads it concerns: the matching brief and the linked thread, not every open thread.
+  const PK = await startT('Checkout payment form', 'Build the checkout payment form with card fields and provider widget\n@@say ok');
+  const PZ = await startT('Logo colours', 'Tune the logo palette for dark mode\n@@say ok');
+  const PQ = await startT('Payment provider', [call('request_decision', { question: 'Which payment provider for the checkout form?', options: [{ label: 'Stripe' }, { label: 'Adyen' }], recommended: 0 }), '@@say asked'].join('\n'));
+  const PX = await startT('Provider webhooks', '@@say waiting', { dependsOn: [PQ.id] });
+  const decQ = await until(async () => (await detail(r.id)).decisions.find((x) => x.thread === PQ.id && !x.answer), 10_000, 'provider card');
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === PX.id)?.status === 'idle', 8000, 'PX idle');
+  await api(`/api/cprojects/${r.id}/decisions/${decQ.id}`, { method: 'POST', body: { choice: 0 } });
+  const dn = await until(async () => (await detail(r.id)).activity.find((a) => a.type === 'note' && a.kind === 'decision' && /payment provider/.test(a.text)), 8000, 'decision note');
+  check(dn.to.includes(PK.id) && dn.to.includes(PX.id), "a card's answer goes to the thread whose brief matches and the thread linked by depends_on", dn);
+  check(!dn.to.includes(PZ.id) && !dn.to.includes(U.id) && !dn.to.includes(PQ.id), "a card's answer skips unrelated threads and the asker (it gets its own wake)", dn);
+  const cw = await until(() => fakeLog().find((l) => l.sessionId && /The user answered a decision card in thread "Payment provider"/.test(l.prompt || '')), 15_000, 'coordinator hears the answer');
+  check(/already passed it to the threads it concerns/.test(cw.prompt) && !/If it changes work in other threads/.test(cw.prompt), 'the coordinator is told the engine passed the answer on, not to relay it', cw.prompt.slice(-600));
+
+  // Threads message each other directly, without depends_on.
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === PZ.id)?.status === 'idle', 8000, 'PZ idle');
+  await api(`/api/cprojects/${r.id}/threads/${PZ.id}/message`, { method: 'POST', body: { text: [call('message_thread', { thread_id: PK.id, text: 'DIRECT-HELLO the brand blue is #1A4DFF now\n@@say thanks' }), call('message_thread', { thread_id: PZ.id, text: 'self' }), '@@say sent'].join('\n') } });
+  await until(() => fakeLog().some((l) => l.call === 'project__message_thread' && /own thread/.test(l.result || '')), 8000, 'self message refused');
+  const direct = fakeLog().find((l) => l.call === 'project__message_thread' && l.input.text?.startsWith('DIRECT-HELLO'));
+  check(direct && /Delivered/.test(direct.result) && !/may only message/.test(direct.result), 'a thread can message an unrelated thread directly', direct?.result);
+  await until(() => fakeLog().some((l) => l.prompt?.includes('DIRECT-HELLO') && !l.prompt.includes('message_thread')), 8000, 'direct message wakes PK');
+  check(true, 'the other thread is woken with the message');
+
   // The same command failing three times is a stuck signal.
   const F = await startT('Run the tests', ['@@bashfail npm test', '@@bashfail npm test', '@@bashfail npm test', '@@say failing'].join('\n'));
   rd = await until(async () => {
@@ -1077,18 +1100,20 @@ async function coordination() {
   const disLists = fakeLog().filter((l) => l.argv?.includes('--disallowedTools')).map((l) => l.argv[l.argv.indexOf('--disallowedTools') + 1].split(','));
   check(disLists.some((dis) => ['TodoWrite', 'TaskCreate', 'TaskUpdate'].every((x) => dis.includes(x))), "threads run without the CLI's own todo tools", disLists.slice(0, 3));
 
-  // Your decision reaches the other open threads and memory.
+  // Your decision is kept as a note and in memory; an unrelated open thread doesn't get it pushed.
   const Q = await startT('Ask a question', [call('request_decision', { question: 'Use tabs or spaces?', options: [{ label: 'Tabs' }, { label: 'Spaces' }], recommended: 1 }), '@@say asked'].join('\n'));
   rd = await until(async () => {
     const d = await detail(r.id);
     return d.decisions.find((x) => x.thread === Q.id && !x.answer) && d;
   }, 8000, 'decision card');
   const dec = rd.decisions.find((x) => x.thread === Q.id && !x.answer);
+  const vBefore = (await detail(r.id)).threads.find((t) => t.id === V.id)?.pendingNotes || 0;
   await api(`/api/cprojects/${r.id}/decisions/${dec.id}`, { method: 'POST', body: { choice: 1, note: 'two of them' } });
   rd = await until(async () => {
     const d = await detail(r.id);
-    return (d.threads.find((t) => t.id === V.id)?.pendingNotes || 0) > 0 && d;
-  }, 8000, 'decision note queued');
+    return d.notes.some((n) => n.kind === 'decision' && n.text.includes('Spaces')) && d;
+  }, 8000, 'decision note recorded');
+  check((rd.threads.find((t) => t.id === V.id)?.pendingNotes || 0) === vBefore, 'an unrelated open thread is not handed the answer', { vBefore, now: rd.threads.find((t) => t.id === V.id)?.pendingNotes });
   check(rd.notes.some((n) => n.kind === 'decision' && n.text.includes('Spaces')), 'the answer is recorded as a decision note with your words');
   const ud = await api(`/api/cprojects/${r.id}/memory/user-decisions`);
   check(ud.content.includes('Use tabs or spaces?') && ud.content.includes('two of them'), 'your decision is saved to memory', ud);
