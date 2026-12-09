@@ -1405,15 +1405,20 @@ export class ChatSession {
   async setMode(mode) {
     const ok = ['default', 'acceptEdits', 'plan', 'bypassPermissions', 'auto', 'dontAsk'];
     if (!ok.includes(mode)) throw new Error('bad mode');
+    const prev = this.meta.permissionMode;
     this.meta.permissionMode = mode;
     if (this.proc) {
       await this.control({ subtype: 'set_permission_mode', mode }).catch((e) => {
+        const refused = mode === 'bypassPermissions' && /skip-permissions/.test(e.message);
         // A process launched without --allow-dangerously-skip-permissions (before this server had it)
         // can't enter bypass: start a fresh one (same conversation) that launches in the new mode.
-        if (mode === 'bypassPermissions' && /skip-permissions/.test(e.message) && bypassAllowed()) {
+        if (refused && bypassAllowed() && !this.meta.assistant && !this.meta.diagnose) {
+          const busy = this.isBusy();
           this.restartForEnv();
-          this.record({ k: 'notice', text: 'Bypass permissions starts with your next message (the chat restarts its CLI; the conversation continues).' });
-        } else if (mode === 'bypassPermissions' && !bypassAllowed()) {
+          this.record({ k: 'notice', text: `Bypass permissions starts with your next message${busy ? ' after this turn' : ''} (the chat restarts its CLI; the conversation continues).` });
+        } else if (refused && !bypassAllowed()) {
+          // Keep the old mode: launching with --permission-mode bypassPermissions as root would fail.
+          this.meta.permissionMode = prev;
           this.record({ k: 'error', text: 'Could not change mode: bypass permissions is refused when the server runs as root. Run it as a regular user, or set IS_SANDBOX=1 if it is a sandbox.' });
         } else this.record({ k: 'error', text: `Could not change mode: ${e.message}` });
       });
