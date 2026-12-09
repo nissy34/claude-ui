@@ -362,6 +362,7 @@ async function main() {
   await coordination();
   await steering();
   await midTurnSeen();
+  await progressLimit();
   console.log('Threads started for one request report together');
   await siblings();
   await rotation();
@@ -946,6 +947,34 @@ async function steering() {
 // A message that reaches a working thread mid-turn: the feed says when it was seen and that the thread is
 // still working, the thread is asked to answer with post_message, and that post answers the message.
 // A reminder set on a working thread does not make it look Snoozed.
+// The 2-progress-posts limit stops chatty threads, not a check the thread runs on a reminder: a reminder turn
+// may post one progress update, a refusal points to kind "result", and a turn whose progress post was refused
+// gets its final reply in the feed.
+async function progressLimit() {
+  console.log('Progress limit and reminder checks');
+  const prog = (text) => call('post_message', { kind: 'progress', text });
+  const brief = [prog('P1'), prog('P2'), prog('P3'), '@@say REFUSED-SUMMARY all checks green'].join('\n');
+  const { project: r } = await api('/api/cprojects', { method: 'POST', body: { name: 'Progress limit', folders: [repo] } });
+  const T = (await api(`/api/cprojects/${r.id}/threads`, { method: 'POST', body: { title: 'Monitor', brief } })).thread;
+  const tfeed = async () => (await api(`/api/cprojects/${r.id}/threads/${T.id}/feed`)).feed;
+  const auto = await until(async () => (await tfeed()).find((e) => e.type === 'thread.post' && e.body.auto && e.body.text.includes('REFUSED-SUMMARY')), 10_000, 'final reply after a refused progress post');
+  const posts = (await tfeed()).filter((e) => e.type === 'thread.post' && !e.body.auto).map((e) => e.body.text);
+  check(posts.join() === 'P1,P2', 'the third progress post is refused', posts);
+  check(!!auto, 'after a refused progress post the final reply reaches the feed', auto);
+  const refusal = fakeLog().find((l) => l.call === 'project__post_message' && /Not posted: 2 progress posts/.test(l.result || ''));
+  check(/kind "result"/.test(refusal?.result || ''), 'the refusal suggests posting as result', refusal);
+  // A reminder wake may post one progress update past the limit; a second one in the same turn is refused,
+  // and the final reply after that refusal reaches the feed as progress (a reminder wake's text otherwise does not).
+  await sleep(500);
+  const note = ['hourly check', prog('HOURLY-1'), prog('HOURLY-2'), '@@say HOURLY-SUMMARY nothing wrong'].join('\n');
+  await api(`/api/cprojects/${r.id}/threads/${T.id}/remind`, { method: 'POST', body: { at: new Date(Date.now() + 500).toISOString(), note } });
+  const hourly = await until(async () => (await tfeed()).find((e) => e.type === 'thread.post' && e.body.text === 'HOURLY-1'), 45_000, 'reminder progress post');
+  check(hourly.body.kind === 'progress', 'a turn woken by its reminder posts a progress update past the limit');
+  const sum = await until(async () => (await tfeed()).find((e) => e.type === 'thread.post' && e.body.auto && e.body.text.includes('HOURLY-SUMMARY')), 10_000, 'reminder summary after a refusal');
+  check(!(await tfeed()).some((e) => e.type === 'thread.post' && e.body.text === 'HOURLY-2'), 'only one extra progress post per reminder turn');
+  check(sum.body.kind === 'progress' && !(sum.to || []).length, 'its final reply after the refusal reaches the feed as progress, without waking the coordinator', sum);
+}
+
 async function midTurnSeen() {
   console.log('Mid-turn messages: seen line, asked to answer, Working beats Snoozed');
   const { project: r } = await api('/api/cprojects', { method: 'POST', body: { name: 'Seen', folders: [repo] } });
