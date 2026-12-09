@@ -1834,13 +1834,18 @@ app.post(
  * Returns { chats, deferred }: how many chats took it, and how many wait for their turn to end.
  */
 /** Plugins or skills changed in Settings: every running chat reloads its plugins and skills (reload_plugins, no reconnects). */
-async function applyPluginChange(why = 'plugins') {
+/** applyPluginChange in the background (Settings answers at once; each chat notes the result). */
+function applyPluginChangeSoon(why, reconnect = false) {
+  applyPluginChange(why, reconnect).catch((e) => console.error('plugin reload failed:', e.message));
+}
+
+async function applyPluginChange(why = 'plugins', reconnect = false) {
   const chats = [...store.sessions.values()].filter((s) => s.meta.kind === 'chat' && s.proc && !s.meta.diagnose && !s.meta.assistant);
   const out = { chats: 0, deferred: 0, failed: 0 };
   await Promise.all(
     chats.map(async (s) => {
       try {
-        const r = await s.reloadMcp(null, { reconnect: false, why });
+        const r = await s.reloadMcp(null, { reconnect, why });
         if (r?.running) r.deferred ? out.deferred++ : out.chats++;
       } catch (e) {
         out.failed++;
@@ -1849,7 +1854,7 @@ async function applyPluginChange(why = 'plugins') {
     })
   );
   // The Settings page's background Claude lists plugin MCP servers too.
-  await Promise.all(McpAdmin.all().filter((a) => a.proc).map((a) => a.mcpReload(null, { reconnect: false }).catch(() => {})));
+  await Promise.all(McpAdmin.all().filter((a) => a.proc).map((a) => a.mcpReload(null, { reconnect }).catch(() => {})));
   return out;
 }
 
@@ -1884,17 +1889,28 @@ async function applyMcpChange({ action, name, enabled, cwd }) {
 }
 app.get('/api/claude/plugins-full', wrap(async (req, res) => res.json(await admin.plugins())));
 app.post('/api/claude/plugins/config', wrap(async (req, res) => res.json(await admin.pluginConfigGet(req.body || {}))));
-app.post('/api/claude/plugins/config/save', wrap(async (req, res) => res.json(await admin.pluginConfigSet(req.body || {}))));
+app.post(
+  '/api/claude/plugins/config/save',
+  wrap(async (req, res) => {
+    const r = await admin.pluginConfigSet(req.body || {});
+    // Plugin options feed its MCP servers (${user_config.KEY}): open chats reconnect plugin servers.
+    applyPluginChangeSoon('plugins', 'plugins');
+    res.json(r);
+  })
+);
 app.post(
   '/api/claude/plugins/action',
   wrap(async (req, res) => {
-    const r = await admin.pluginAction(req.body || {});
+    const b = req.body || {};
+    const r = await admin.pluginAction(b);
     // Installing, removing, turning on/off or updating a plugin changes skills, commands and maybe
     // MCP servers: open chats and threads reload their plugins now (the conversation goes on), so
-    // the plugin's skills show in their / menu without a new chat.
+    // the plugin's skills show in their / menu without a new chat. An update or re-enable also
+    // reconnects plugin servers they already had, so new files apply. Runs after the answer: a
+    // busy or slow chat must not hold up Settings.
     forgetFolderCommands();
-    const applied = await applyPluginChange().catch(() => null);
-    res.json({ ...r, applied });
+    applyPluginChangeSoon('plugins', ['update', 'enable'].includes(b.action) ? 'plugins' : false);
+    res.json(r);
   })
 );
 app.post('/api/claude/marketplaces/action', wrap(async (req, res) => res.json(await admin.marketplaceAction(req.body || {}))));
@@ -1910,7 +1926,8 @@ app.post(
     // The CLI doesn't notice every skill change by itself (a skills folder made after it started):
     // open chats reload so the / menu and Claude's skill list match Settings.
     forgetFolderCommands();
-    res.json({ ...r, applied: await applyPluginChange('skills').catch(() => null) });
+    applyPluginChangeSoon('skills');
+    res.json(r);
   })
 );
 

@@ -901,6 +901,11 @@ const THREAD_HIDDEN_COMMANDS = new Set(['btw', 'clear']);
  */
 function useThreadCommands(projectId, threadId, status, asking) {
   const [list, setList] = useState([]);
+  // Counts each time the menu opens: fetched then, not when it closes.
+  const [opened, setOpened] = useState(0);
+  useEffect(() => {
+    if (asking) setOpened((n) => n + 1);
+  }, [asking]);
   useEffect(() => {
     let stop = false;
     api(`/api/cprojects/${projectId}/threads/${threadId}/commands`)
@@ -909,7 +914,7 @@ function useThreadCommands(projectId, threadId, status, asking) {
     return () => {
       stop = true;
     };
-  }, [projectId, threadId, status, asking]);
+  }, [projectId, threadId, status, opened]);
   return useMemo(() => {
     // A /teams or /reload-mcp of the thread's own wins; ours is then /claude-ui:<name> (as in a chat).
     const own = new Set(list.filter((c) => c.name === 'teams' || c.name === 'reload-mcp').map((c) => c.name));

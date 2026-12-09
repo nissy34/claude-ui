@@ -54,6 +54,9 @@ const commandProbes = new Map(); // folder (+ extra folders) -> { at, pending, p
  */
 export function forgetFolderCommands() {
   commandProbes.clear();
+  // Also the lists chats left behind: a stopped chat's list may still name a removed plugin's skills.
+  // Running chats put theirs back when their CLI reports the change.
+  commandCache.clear();
 }
 let probesRunning = 0;
 const probeQueue = [];
@@ -563,7 +566,7 @@ export class ChatSession {
       // The CLI watches the user's skill folder for new skills only when it exists at launch
       // (verified with CLI 2.1.340): make sure it does, so a skill added later shows without a reload.
       try {
-        fs.mkdirSync(path.join(config.claudeConfigDir, 'skills'), { recursive: true });
+        fs.mkdirSync(path.join(env.CLAUDE_CONFIG_DIR || config.claudeConfigDir, 'skills'), { recursive: true });
       } catch {}
       proc = openPipe({ id: m.id, file: cmd.file, args: cmd.args, cwd: m.cwd, env, meta: { name: m.name } });
     } catch (e) {
@@ -578,6 +581,7 @@ export class ChatSession {
       .then((r) => {
         if (!Array.isArray(r?.commands)) return;
         if (Array.isArray(r.models)) setModels(r.models, gen);
+        this.reloadBase = r.commands.map((c) => c.name);
         this.setCommands(r.commands);
       })
       .catch(() => {});

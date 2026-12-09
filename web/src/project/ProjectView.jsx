@@ -460,6 +460,11 @@ const HANDED_NOTE = 'Claude hands this to a thread, which runs it.';
 // Fetched again each time a "/" opens the menu, so a plugin installed meanwhile shows.
 function useCoordinatorCommands(projectId, threadCount, asking) {
   const [list, setList] = useState([]);
+  // Counts each time the menu opens: fetched then, not when it closes.
+  const [opened, setOpened] = useState(0);
+  useEffect(() => {
+    if (asking) setOpened((n) => n + 1);
+  }, [asking]);
   useEffect(() => {
     let stop = false;
     api(`/api/cprojects/${projectId}/commands`)
@@ -468,7 +473,7 @@ function useCoordinatorCommands(projectId, threadCount, asking) {
     return () => {
       stop = true;
     };
-  }, [projectId, threadCount, asking]);
+  }, [projectId, threadCount, opened]);
   return useMemo(() => {
     // A /teams skill of the user's own wins; ours is then /claude-ui:teams (as in a chat).
     const local = list.some((c) => c.name === 'teams') ? COORDINATOR_LOCAL_COMMANDS.map((l) => (l.name === 'teams' ? { ...l, name: 'claude-ui:teams' } : l)) : COORDINATOR_LOCAL_COMMANDS;

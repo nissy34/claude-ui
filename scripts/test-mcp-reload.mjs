@@ -220,7 +220,7 @@ try {
   };
   check(!(await menuNames('/hello')).includes('hello:hello-skill'), 'before: no hello skill in the / menu');
   r = await api('/api/claude/plugins/action', { method: 'POST', body: { action: 'install', id: 'hello@testmkt', scope: 'user' } });
-  check(r.applied?.chats === 1, 'installing a plugin in Settings reloads plugins in the open chat', r.applied);
+  check(!!r.out, 'installing a plugin in Settings answers at once (open chats reload in the background)', r);
   await page.locator('.notice', { hasText: /Plugins updated from Settings\. New in the \/ menu: .*\/hello:hello-skill/ }).waitFor({ timeout: 15_000 });
   check(true, 'the chat says which skills and commands are new');
   const after = await menuNames('/hello');
@@ -245,11 +245,13 @@ try {
   // A skill made in Settings > Skills: open chats reload and list it.
   r = await api('/api/claude/skills/save', { method: 'POST', body: { cwd: repo, scope: 'user', id: 'settings-skill', create: true, content: '---\nname: settings-skill\ndescription: made in Settings\n---\nhi\n' } });
   const made = await until(async () => ((await menuNames('/settings')).includes('settings-skill') ? true : null), 15_000, 'settings-skill in the menu').catch(() => false);
-  check(r.applied?.chats === 1 && made, 'a skill saved in Settings shows in the / menu', r.applied);
+  check(made, 'a skill saved in Settings shows in the / menu');
 
   r = await api('/api/claude/plugins/action', { method: 'POST', body: { action: 'uninstall', id: 'hello@testmkt', scope: 'user' } });
   const gone = await until(async () => (!(await menuNames('/hello')).includes('hello:hello-skill') ? true : null), 10_000, 'hello gone').catch(() => false);
-  check(r.applied?.chats === 1 && gone, 'uninstalling it in Settings takes it out of the / menu', r.applied);
+  check(gone, 'uninstalling it in Settings takes it out of the / menu');
+  const fresh = await api(`/api/commands?cwd=${encodeURIComponent(repo)}`).catch(() => null);
+  check(!fresh || !(fresh.commands || []).some((x) => x.name === 'hello:hello-skill'), 'the New chat page list forgets it too', fresh?.commands?.map((x) => x.name));
   const still = (await api('/api/sessions')).sessions.find((x) => x.id === c.id);
   check(still.claudeSessionId === pid.claudeSessionId, 'still the same Claude session', still.claudeSessionId);
 
