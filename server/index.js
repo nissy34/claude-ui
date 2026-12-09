@@ -1076,7 +1076,8 @@ app.post(
         .slice(0, 10)
         .map(({ media_type, data }) => ({ media_type, data }));
       const files = takeDraftUploads(req.body?.uploadDraft, req.body?.uploadNames, s.id);
-      const text = (typeof prompt === 'string' ? prompt.trim() : '') + (files.length ? `${prompt?.trim() ? '\n\n' : ''}Attached files:\n${files.map((f) => `- ${f}`).join('\n')}` : '');
+      const typed = typeof prompt === 'string' ? prompt.trim() : '';
+      const text = typed + (files.length ? `${typed ? '\n\n' : ''}Attached files:\n${files.map((f) => `- ${f}`).join('\n')}` : '');
       if (text || images.length) s.submit({ text, images });
     }
     store.save();
@@ -1901,7 +1902,15 @@ function takeDraftUploads(id, names, sid) {
     if (!from || !fs.existsSync(from)) continue;
     let to = path.join(dest, name);
     for (let i = 1; fs.existsSync(to); i++) to = path.join(dest, `${i}-${name}`);
-    fs.renameSync(from, to);
+    try {
+      fs.renameSync(from, to);
+    } catch {
+      try {
+        fs.copyFileSync(from, to); // another device or a held file: copy it instead
+      } catch {
+        continue;
+      }
+    }
     out.push(to);
   }
   fs.rmSync(dir, { recursive: true, force: true });

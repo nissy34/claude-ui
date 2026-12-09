@@ -152,14 +152,22 @@ async function main() {
     // Model chip.
     const modelChip = bar.locator('button[title="Model"]');
     await until(() => modelChip.count(), 5000, 'model chip');
+    const effortChip = bar.locator('button[title^="Effort"]');
+    if (!vp.hasTouch) {
+      // Max effort on the default model, then a model without Max: effort goes back to its default.
+      await effortChip.click();
+      await page.locator('.nc-compose .pop button', { hasText: 'Max' }).click();
+      check(/Max effort/.test(await effortChip.innerText()), 'Max effort can be picked on the default model', await effortChip.innerText());
+    }
     await click(modelChip);
     await page.locator('.nc-compose .pop button', { hasText: 'Sonnet' }).first().waitFor({ timeout: 5000 });
     await shot(page, `${vp.name}-model-menu`);
     await click(page.locator('.nc-compose .pop button', { hasText: 'Sonnet' }).first());
     check(/Sonnet/.test(await modelChip.innerText()), 'picking Sonnet shows on the model chip', await modelChip.innerText());
+    if (!vp.hasTouch) await until(async () => (await effortChip.innerText()).trim().startsWith('Effort'), 3000, 'effort reset').catch(() => {});
+    if (!vp.hasTouch) check((await effortChip.innerText()).trim().startsWith('Effort'), "an effort Sonnet doesn't support goes back to the default", await effortChip.innerText());
 
     // Effort chip (only the levels the model supports).
-    const effortChip = bar.locator('button[title^="Effort"]');
     check(await effortChip.isVisible(), 'the effort chip is shown');
     await click(effortChip);
     const levels = await page.locator('.nc-compose .pop button').allInnerTexts();

@@ -25,6 +25,8 @@ const NEEDS_HISTORY = new Set(['clear', 'compact', 'recap', 'rename', 'rewind', 
 // crypto.randomUUID needs a secure context (https or localhost); plain http on a LAN has none.
 const uuid = () => '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, (c) => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16));
 
+const MAX_INLINE = 30 * 1024 * 1024; // base64 picture bytes sent with the first message
+
 const read = (k) => {
   try {
     return localStorage.getItem(k);
@@ -200,6 +202,10 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
   const choose = (fn) => (v) => (fn(v), setMenu(null), ta.current?.focus());
   // Picks here are remembered as the defaults for new chats (the same ones as in Settings).
   const pickModel = (id) => (setModel(id), setPref('newModel', id), ta.current?.focus());
+  // An effort the picked model doesn't support goes back to its default.
+  useEffect(() => {
+    if (effort && modelEfforts?.length && !modelEfforts.includes(effort)) (setEffort(''), setPref('newEffort', ''));
+  }, [effort, modelEfforts?.join()]); // eslint-disable-line react-hooks/exhaustive-deps
   const pickEffort = (id) => (setEffort(id), setPref('newEffort', id));
 
   // Pictures go to Claude inline; other files are uploaded now and moved into the chat's folder.
@@ -231,6 +237,7 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
     }
   };
   const addFiles = async (list) => {
+    if (busy) return;
     const all = [...list];
     const ready = await Promise.all(all.map((f) => (f.type.startsWith('image/') ? sendableImage(f) : null)));
     const others = all.filter((f, i) => !ready[i]);
@@ -239,7 +246,16 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
     const imgs = ready.filter(Boolean);
     if (imgs.length) {
       const read = await Promise.all(imgs.map(readFile));
-      setImages((im) => [...im, ...read].slice(0, 10));
+      // Pictures travel inside the start request (40 MB at most): past ~30 MB they go up as files.
+      setImages((im) => {
+        const next = [...im];
+        let size = next.reduce((n, x) => n + x.data.length, 0);
+        read.forEach((r, i) => {
+          if (next.length < 10 && size + r.data.length <= MAX_INLINE) (next.push(r), (size += r.data.length));
+          else upload(imgs[i]);
+        });
+        return next;
+      });
     }
   };
 
@@ -265,13 +281,22 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
     setListening(true);
   };
 
+  const stopDictation = () => {
+    const rec = recRef.current;
+    if (!rec) return;
+    rec.onresult = null;
+    rec.abort();
+    recRef.current = null;
+  };
+  useEffect(() => stopDictation, []);
+
   // Shift+Tab cycles the mode; Ctrl/Cmd+Shift+M, I and E open the mode, model and effort menus.
   useEffect(() => {
     const onKey = (e) => {
       if (!(e.ctrlKey || e.metaKey) || !e.shiftKey) return;
       const k = e.key.toLowerCase();
       const m = { m: 'mode', i: 'model', e: 'effort' }[k];
-      if (m) (e.preventDefault(), setMenu((x) => (x === m ? null : m)));
+      if (m && !document.querySelector('[aria-modal="true"]')) (e.preventDefault(), setMenu((x) => (x === m ? null : m)));
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -284,7 +309,7 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
     if ((!prompt && !images.length && !readyFiles.length) || busy || uploading || (sel.startsWith(ENV) && !envs)) return;
     setBusy(true);
     slash.close();
-    recRef.current?.stop();
+    stopDictation();
     // A folder from the sidebar's + can be outside the projects list; it still starts there.
     const target = selEnv ? { envId: selEnv.id } : sel === NO_FOLDER || sel.startsWith(ENV) ? { noFolder: true } : { cwd: sel };
     const s = await onCreate({
