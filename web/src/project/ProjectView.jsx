@@ -273,7 +273,7 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
   const [quote, setQuote] = useState([]); // passages picked with select-to-reply, one card each
   const taRef = useRef(null);
   const post = (t) => api(`/api/cprojects/${project.id}/messages`, { method: 'POST', body: { text: t } });
-  const commands = useCoordinatorCommands(project.id, project.threads.length);
+  const commands = useCoordinatorCommands(project.id, project.threads.length, /^\s*\//.test(text));
   const slash = useSlashMenu({ commands, text, setText: saveDraft, taRef });
   // /claude-ui:why and /model run here; a skill goes to Claude, who hands it to a thread to run.
   const runLocal = async (v) => {
@@ -457,7 +457,8 @@ const COORDINATOR_LOCAL_COMMANDS = [
 ];
 const HANDED_NOTE = 'Claude hands this to a thread, which runs it.';
 
-function useCoordinatorCommands(projectId, threadCount) {
+// Fetched again each time a "/" opens the menu, so a plugin installed meanwhile shows.
+function useCoordinatorCommands(projectId, threadCount, asking) {
   const [list, setList] = useState([]);
   useEffect(() => {
     let stop = false;
@@ -467,7 +468,7 @@ function useCoordinatorCommands(projectId, threadCount) {
     return () => {
       stop = true;
     };
-  }, [projectId, threadCount]);
+  }, [projectId, threadCount, asking]);
   return useMemo(() => {
     // A /teams skill of the user's own wins; ours is then /claude-ui:teams (as in a chat).
     const local = list.some((c) => c.name === 'teams') ? COORDINATOR_LOCAL_COMMANDS.map((l) => (l.name === 'teams' ? { ...l, name: 'claude-ui:teams' } : l)) : COORDINATOR_LOCAL_COMMANDS;

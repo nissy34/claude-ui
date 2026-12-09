@@ -4,7 +4,6 @@ import { McpLogins, PasteCallback } from './chat/McpAuth.jsx';
 import { Button, IconButton, Segmented, Toggle } from './ui/index.jsx';
 import { confirmDialog } from './ui/dialogs.jsx';
 
-const RESTART_NOTE = 'Changes apply to new chats, and to open chats after their next restart.';
 
 export function ProjectPicker({ projects, value, onChange, allowNone = true }) {
   const options = [...new Set([value, ...projects.projects.map((p) => p.path)].filter(Boolean))];
@@ -510,7 +509,7 @@ export function PluginsTab({ onError }) {
         />
         {view !== 'marketplaces' && <input className="field sm search-in" placeholder="Search plugins" value={q} onChange={(e) => setQ(e.target.value)} />}
       </div>
-      <p className="muted set-note">{RESTART_NOTE}</p>
+      <p className="muted set-note">Changes apply to new chats, and to open chats and threads right away: they reload their plugins, the plugin's skills show in their / menu, and the conversation goes on.</p>
       {!data && <div className="muted">Loading plugins…</div>}
       {data?.error && <pre className="set-pre">{data.error}</pre>}
       {view === 'marketplaces' ? (
@@ -722,7 +721,7 @@ export function SkillsTab({ projects, activeCwd, onError }) {
           + New skill
         </Button>
       </div>
-      <p className="muted set-note">Skills are folders with a SKILL.md in ~/.claude/skills (all projects) or .claude/skills (one project). Plugin skills are managed under Plugins. {RESTART_NOTE}</p>
+      <p className="muted set-note">Skills are folders with a SKILL.md in ~/.claude/skills (all projects) or .claude/skills (one project). Plugin skills are managed under Plugins. Open chats pick up added, changed or removed skills on their own; /reload-mcp reloads plugins and skills by hand.</p>
       {!list && <div className="muted">Loading…</div>}
       {list?.length === 0 && <div className="empty-box">No skills yet.</div>}
       <div className="item-list">

@@ -171,7 +171,7 @@ export const mcpAuthMethods = {
    *  - name: reconnect that server, or load it if this Claude doesn't have it yet.
    *  - no name: reload_plugins, then reconnect every server it already had (reconnect: false skips that).
    * reload_plugins changes the tool list, so mid-turn it waits for the turn to end (mcpReloadPending).
-   * Returns { running, deferred, servers }.
+   * Returns { running, deferred, servers, added, removed, newCommands }.
    */
   async mcpReload(name, opts = {}) {
     try {
@@ -199,7 +199,16 @@ export const mcpAuthMethods = {
       return { running: true, deferred: true };
     }
     this.mcpReloadPending = null;
-    await this.control({ subtype: 'reload_plugins' }, 120_000);
+    // reload_plugins also re-reads plugins (their skills, commands, agents, hooks) and answers with
+    // the new command list (verified with CLI 2.1.340): a chat keeps its / menu in step from it.
+    const commandsBefore = this.meta?.commandInfo?.map((c) => c.name);
+    const rp = await this.control({ subtype: 'reload_plugins' }, 120_000);
+    let newCommands = [];
+    if (Array.isArray(rp?.commands) && this.setCommands) {
+      this.setCommands(rp.commands);
+      const had = new Set(commandsBefore || []);
+      if (commandsBefore) newCommands = rp.commands.map((c) => c.name).filter((n) => !had.has(n));
+    }
     let servers = await this.mcpStatus().catch(() => this.mcpServerList());
     if (!name && reconnect) {
       const had = new Set(before.map((s) => s.name));
@@ -210,7 +219,7 @@ export const mcpAuthMethods = {
     servers = await this.settleMcp(servers);
     const was = new Set(before.map((s) => s.name));
     const now = new Set(servers.map((s) => s.name));
-    return { running: true, servers, added: [...now].filter((n) => !was.has(n)), removed: [...was].filter((n) => !now.has(n)) };
+    return { running: true, servers, added: [...now].filter((n) => !was.has(n)), removed: [...was].filter((n) => !now.has(n)), newCommands };
   },
 
   /** Servers just added connect in the background: wait a little (8 s at most) so the answer says how it went. */
