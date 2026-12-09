@@ -388,6 +388,7 @@ export default function App() {
             focusKey={newKey}
             preset={newPreset}
             onManageEnvs={() => setDialog({ type: 'settings', tab: 'environments' })}
+            onSettings={(tab) => setDialog({ type: 'settings', tab })}
           />
         )}
       </main>

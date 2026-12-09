@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api.js';
-import { getPrefs } from './prefs.js';
+import { folderMode, getPrefs, setPref } from './prefs.js';
 import { Button, Checkbox, IconButton, Menu, Modal, ModalHead, useDismiss } from './ui/index.jsx';
 import { promptDialog } from './ui/dialogs.jsx';
 import BranchPicker from './BranchPicker.jsx';
 import { useSlashMenu } from './chat/SlashMenu.jsx';
+import ModelMenu from './chat/ModelMenu.jsx';
+import { AttachChip, EFFORTS, MODES, SpeechRec, fmtSize, readFile, sendableImage } from './chat/Composer.jsx';
+import { findModel, useModels } from './models.js';
 import { EnvironmentDialog, ClonePanel, FolderIcon, EnvIcon, GitIcon, envSummary } from './Environments.jsx';
 
 // What a new chat starts in: "No folder", a folder path, or "env:<id>". Remembered per browser.
@@ -18,6 +21,11 @@ const DRAFT_KEY = 'cw.draft.new';
 const SHOWN = 4; // entries in the Local group before "More"
 // CLI commands that only act on a conversation that already has messages.
 const NEEDS_HISTORY = new Set(['clear', 'compact', 'recap', 'rename', 'rewind', 'resume']);
+
+// crypto.randomUUID needs a secure context (https or localhost); plain http on a LAN has none.
+const uuid = () => '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, (c) => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16));
+
+const MAX_INLINE = 30 * 1024 * 1024; // base64 picture bytes sent with the first message
 
 const read = (k) => {
   try {
@@ -77,7 +85,7 @@ const greeting = () => {
  * The New chat page, like Claude Desktop: type the first message, pick where Claude works under
  * the composer (folder or environment) and whether it gets its own git worktree.
  */
-export default function NewChat({ projects, sessions, onCreate, onReloadProjects, onError, onHistory, onMenu, missing, focusKey, preset, onManageEnvs }) {
+export default function NewChat({ projects, sessions, onCreate, onReloadProjects, onError, onHistory, onMenu, missing, focusKey, preset, onManageEnvs, onSettings }) {
   const all = projects.projects || [];
   const [envs, setEnvs] = useState(null);
   const [favorites, setFavorites] = useState([]);
@@ -177,21 +185,173 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
     };
   }, [mainPath, mainGit]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Like a chat's composer: permission mode, model and effort apply from the first message.
+  // Mode starts as the one last used in this folder (else the Settings default) until you pick one.
+  const modeFolder = selEnv ? selEnv.folders[0]?.path : sel === NO_FOLDER ? projects.scratch : sel;
+  const [modePicked, setModePicked] = useState(null);
+  const mode = modePicked || folderMode(modeFolder) || getPrefs().newMode || 'auto';
+  useEffect(() => setModePicked(null), [modeFolder]);
+  const [model, setModel] = useState(() => getPrefs().newModel || '');
+  const [effort, setEffort] = useState(() => getPrefs().newEffort || '');
+  const models = useModels();
+  const modelEfforts = findModel(models, model)?.efforts;
+  const efforts = modelEfforts?.length ? EFFORTS.filter((x) => !x.id || modelEfforts.includes(x.id)) : EFFORTS;
+  const [menu, setMenu] = useState(null); // 'plus' | 'skills' | 'mode' | 'model' | 'effort'
+  const barRef = useRef(null);
+  useDismiss(!!menu, () => setMenu(null), barRef);
+  const choose = (fn) => (v) => (fn(v), setMenu(null), ta.current?.focus());
+  // Picks here are remembered as the defaults for new chats (the same ones as in Settings).
+  const pickModel = (id) => (setModel(id), setPref('newModel', id), ta.current?.focus());
+  // An effort the picked model doesn't support goes back to its default.
+  useEffect(() => {
+    if (effort && modelEfforts?.length && !modelEfforts.includes(effort)) (setEffort(''), setPref('newEffort', ''));
+  }, [effort, modelEfforts?.join()]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pickEffort = (id) => (setEffort(id), setPref('newEffort', id));
+
+  // Pictures go to Claude inline; other files are uploaded now and moved into the chat's folder.
+  const [images, setImages] = useState([]);
+  const [attachments, setAttachments] = useState([]);
+  const draftId = useRef(crypto.randomUUID?.() || uuid());
+  const fileRef = useRef(null);
+  const readyFiles = attachments.filter((a) => a.path);
+  const uploading = attachments.some((a) => a.uploading);
+  const upload = async (file) => {
+    const tmp = { name: file.name, uploading: true, key: Math.random() };
+    setAttachments((a) => [...a, tmp]);
+    try {
+      const res = await fetch(`/api/uploads/draft/${draftId.current}`, {
+        method: 'POST',
+        headers: {
+          'x-filename': encodeURIComponent(file.name),
+          'content-type': 'application/octet-stream',
+        },
+        body: file,
+        credentials: 'same-origin',
+      });
+      const j = await res.json();
+      if (!res.ok) throw new Error(j.error || `Upload failed (${res.status})`);
+      setAttachments((a) => a.map((x) => (x === tmp ? { ...j, key: tmp.key } : x)));
+    } catch (e) {
+      setAttachments((a) => a.filter((x) => x !== tmp));
+      onError(e);
+    }
+  };
+  const addFiles = async (list) => {
+    if (busy) return;
+    const all = [...list];
+    const ready = await Promise.all(all.map((f) => (f.type.startsWith('image/') ? sendableImage(f) : null)));
+    const others = all.filter((f, i) => !ready[i]);
+    if (others.some((f) => f.size > 50 * 1024 * 1024)) return onError(new Error('Files must be under 50 MB each'));
+    others.forEach(upload);
+    const imgs = ready.filter(Boolean);
+    if (imgs.length) {
+      const read = await Promise.all(imgs.map(readFile));
+      // Pictures travel inside the start request (40 MB at most): past ~30 MB they go up as files.
+      setImages((im) => {
+        const next = [...im];
+        let size = next.reduce((n, x) => n + x.data.length, 0);
+        read.forEach((r, i) => {
+          if (next.length < 10 && size + r.data.length <= MAX_INLINE) (next.push(r), (size += r.data.length));
+          else upload(imgs[i]);
+        });
+        return next;
+      });
+    }
+  };
+
+  // Dictation, like a chat's composer.
+  const [listening, setListening] = useState(false);
+  const recRef = useRef(null);
+  const toggleDictation = () => {
+    if (listening) return recRef.current?.stop();
+    const rec = new SpeechRec();
+    rec.continuous = true;
+    rec.interimResults = false;
+    rec.lang = navigator.language || 'en-US';
+    const base = text ? text.replace(/\s*$/, ' ') : '';
+    let heard = '';
+    rec.onresult = (e) => {
+      for (let i = e.resultIndex; i < e.results.length; i++) if (e.results[i].isFinal) heard += e.results[i][0].transcript;
+      setText(base + heard.trim());
+    };
+    rec.onend = () => setListening(false);
+    rec.onerror = (e) => (e.error !== 'aborted' && e.error !== 'no-speech' ? onError(new Error(`Dictation: ${e.error}`)) : null);
+    recRef.current = rec;
+    rec.start();
+    setListening(true);
+  };
+
+  const stopDictation = () => {
+    const rec = recRef.current;
+    if (!rec) return;
+    rec.onresult = null;
+    rec.abort();
+    recRef.current = null;
+  };
+  useEffect(() => stopDictation, []);
+
+  // Shift+Tab cycles the mode; Ctrl/Cmd+Shift+M, I and E open the mode, model and effort menus.
+  useEffect(() => {
+    const onKey = (e) => {
+      if (!(e.ctrlKey || e.metaKey) || !e.shiftKey) return;
+      const k = e.key.toLowerCase();
+      const m = { m: 'mode', i: 'model', e: 'effort' }[k];
+      if (m && !document.querySelector('[aria-modal="true"]')) (e.preventDefault(), setMenu((x) => (x === m ? null : m)));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const folderLabel = folder === NO_FOLDER ? 'No folder' : folderProject ? folderProject.name : folder.split(/[\\/]/).filter(Boolean).pop() || folder;
 
   const send = async () => {
     const prompt = text.trim();
-    if (!prompt || busy || (sel.startsWith(ENV) && !envs)) return;
+    if ((!prompt && !images.length && !readyFiles.length) || busy || uploading || (sel.startsWith(ENV) && !envs)) return;
     setBusy(true);
     slash.close();
+    stopDictation();
     // A folder from the sidebar's + can be outside the projects list; it still starts there.
     const target = selEnv ? { envId: selEnv.id } : sel === NO_FOLDER || sel.startsWith(ENV) ? { noFolder: true } : { cwd: sel };
-    const s = await onCreate({ ...target, kind: 'chat', worktree: mainGit && worktree, ...(wtOn && baseBranch ? { branch: baseBranch } : {}), prompt });
+    const s = await onCreate({
+      ...target,
+      kind: 'chat',
+      worktree: mainGit && worktree,
+      ...(wtOn && baseBranch ? { branch: baseBranch } : {}),
+      prompt,
+      permissionMode: mode,
+      model: model || undefined,
+      effort: effort || undefined,
+      ...(images.length
+        ? {
+            images: images.map(({ media_type, data }) => ({
+              media_type,
+              data,
+            })),
+          }
+        : {}),
+      ...(readyFiles.length
+        ? {
+            uploadDraft: draftId.current,
+            uploadNames: readyFiles.map((a) => a.name),
+          }
+        : {}),
+    });
     setBusy(false);
-    if (s) setText('');
+    if (s) {
+      setText('');
+      setImages([]);
+      setAttachments([]);
+      draftId.current = crypto.randomUUID?.() || uuid();
+    }
   };
 
   const onKey = (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'u') return (e.preventDefault(), fileRef.current?.click());
+    if (e.key === 'Tab' && e.shiftKey) {
+      e.preventDefault();
+      const cycle = ['default', 'auto', 'acceptEdits', 'plan'];
+      return setModePicked(cycle[(cycle.indexOf(mode) + 1) % cycle.length]);
+    }
     if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
     const touch = window.matchMedia('(pointer: coarse)').matches;
     const enterSends = getPrefs().sendOnEnter ? !e.shiftKey && !touch : e.ctrlKey || e.metaKey;
@@ -201,17 +361,30 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
   const star = async (key, on) => {
     setFavorites((f) => (on ? [key, ...f.filter((k) => k !== key)] : f.filter((k) => k !== key)));
     try {
-      setFavorites((await api('/api/environments-favorites', { method: 'PUT', body: { key, on } })).favorites);
+      setFavorites(
+        (
+          await api('/api/environments-favorites', {
+            method: 'PUT',
+            body: { key, on },
+          })
+        ).favorites,
+      );
     } catch (e) {
       onError(e);
     }
   };
 
   const newFolder = async () => {
-    const name = await promptDialog('New folder', '', { placeholder: 'new-project', ok: 'Create' });
+    const name = await promptDialog('New folder', '', {
+      placeholder: 'new-project',
+      ok: 'Create',
+    });
     if (!name) return;
     try {
-      const { path } = await api('/api/projects', { method: 'POST', body: { name } });
+      const { path } = await api('/api/projects', {
+        method: 'POST',
+        body: { name },
+      });
       await onReloadProjects();
       pick(path);
     } catch (e) {
@@ -250,6 +423,12 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
     });
   };
 
+  const modeInfo = MODES.find((m) => m.id === mode) || {
+    label: mode,
+    short: mode,
+  };
+  const touch = window.matchMedia('(pointer: coarse)').matches;
+
   const historyDir = sel === NO_FOLDER ? projects.scratch : selEnv ? selEnv.folders[0]?.path || projects.scratch : selProject ? sel : null;
 
   return (
@@ -265,8 +444,42 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
           <h2>{missing ? 'That chat no longer exists' : greeting()}</h2>
         </div>
         <div className="nc-compose">
-          <div className="composer">
+          <div
+            className="composer"
+            ref={barRef}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              addFiles(e.dataTransfer.files);
+            }}
+          >
             {slash.menu}
+            {attachments.length > 0 && (
+              <div className="attach-row">
+                {attachments.map((a) => (
+                  <AttachChip
+                    key={a.key || a.path}
+                    name={a.name}
+                    detail={a.uploading ? 'uploading…' : a.size != null ? fmtSize(a.size) : ''}
+                    title={a.path ? a.name : 'Uploading…'}
+                    loading={a.uploading}
+                    onRemove={() => setAttachments((x) => x.filter((y) => y !== a))}
+                  />
+                ))}
+              </div>
+            )}
+            {images.length > 0 && (
+              <div className="thumbs">
+                {images.map((im, i) => (
+                  <div key={i} className="thumb">
+                    <img src={im.url} alt={im.name} />
+                    <button type="button" onClick={() => setImages((x) => x.filter((_, j) => j !== i))} aria-label={`Remove ${im.name || 'image'}`} title="Remove">
+                      ✕
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             <textarea
               ref={ta}
               rows={2}
@@ -277,16 +490,121 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
               }}
               onKeyDown={(e) => slash.onKeyDown(e) || onKey(e)}
               onBlur={() => slash.close()}
+              onPaste={(e) => {
+                if (e.clipboardData?.files?.length) {
+                  e.preventDefault();
+                  addFiles(e.clipboardData.files);
+                }
+              }}
               placeholder={commands.length ? 'Describe a task or ask a question  (/ for commands and skills)' : 'Describe a task or ask a question'}
               aria-label="First message"
               disabled={busy}
             />
             <div className="composer-bar">
+              <div className="menu-wrap">
+                <button
+                  className="chip icon"
+                  title="Add files, skills and more"
+                  aria-label="Add files, skills and more"
+                  aria-haspopup="menu"
+                  aria-expanded={menu === 'plus' || menu === 'skills'}
+                  disabled={busy}
+                  onClick={() => setMenu(menu === 'plus' || menu === 'skills' ? null : 'plus')}
+                >
+                  +
+                </button>
+                {(menu === 'plus' || menu === 'skills') && (
+                  <Menu place="up" className="plus-pop">
+                    <button onClick={() => (setMenu(null), fileRef.current?.click())}>
+                      <span className="check">⎙</span> Upload or add files <kbd>Ctrl U</kbd>
+                    </button>
+                    <div className="sep" />
+                    <button className={menu === 'skills' ? 'on' : ''} onMouseEnter={() => setMenu('skills')} onClick={() => setMenu(menu === 'skills' ? 'plus' : 'skills')}>
+                      <span className="check">✦</span> Skills and commands <span className="chev-r">›</span>
+                    </button>
+                    {onSettings && (
+                      <button onMouseEnter={() => setMenu('plus')} onClick={() => (setMenu(null), onSettings('mcp'))}>
+                        <span className="check">⌗</span> Connectors
+                      </button>
+                    )}
+                    {onSettings && (
+                      <button onMouseEnter={() => setMenu('plus')} onClick={() => (setMenu(null), onSettings('plugins'))}>
+                        <span className="check">⚒</span> Add plugins
+                      </button>
+                    )}
+                    {menu === 'skills' && (
+                      <Menu place="sub">
+                        {commands.length === 0 && <span className="pad muted">Loading…</span>}
+                        {commands.slice(0, 40).map(({ name: c, description }) => (
+                          <button
+                            key={c}
+                            title={description || ''}
+                            onClick={() => {
+                              setMenu(null);
+                              setText((t) => `/${c} ${t.startsWith('/') ? t.replace(/^\/\S*\s?/, '') : t}`);
+                              requestAnimationFrame(() => ta.current?.focus());
+                            }}
+                          >
+                            /{c}
+                          </button>
+                        ))}
+                        {onSettings && (
+                          <>
+                            <div className="sep" />
+                            <button onClick={() => (setMenu(null), onSettings('skills'))}>Manage skills…</button>
+                          </>
+                        )}
+                      </Menu>
+                    )}
+                  </Menu>
+                )}
+              </div>
+              <input ref={fileRef} type="file" multiple hidden onChange={(e) => (addFiles(e.target.files), (e.target.value = ''))} />
               <button className="chip icon" title="Commands and skills" aria-label="Commands and skills" disabled={busy || !commands.length} onMouseDown={(e) => e.preventDefault()} onClick={openCommands}>
                 /
               </button>
+              <div className="menu-wrap">
+                <button className={`chip mode-${mode}`} onClick={() => setMenu(menu === 'mode' ? null : 'mode')} title="Permission mode (Shift+Tab)" aria-haspopup="menu" aria-expanded={menu === 'mode'}>
+                  {touch ? modeInfo.short : modeInfo.label} <span className="chev">▾</span>
+                </button>
+                {menu === 'mode' && (
+                  <Menu place="up">
+                    {MODES.map((m) => (
+                      <button key={m.id} className={m.id === mode ? 'on' : ''} onClick={() => choose(setModePicked)(m.id)}>
+                        <span className="check">{m.id === mode ? '✓' : ''}</span>
+                        <span>
+                          {m.label}
+                          <span className="desc">{m.desc}</span>
+                        </span>
+                      </button>
+                    ))}
+                  </Menu>
+                )}
+              </div>
+              <ModelMenu value={model} onPick={pickModel} open={menu === 'model'} onOpen={(o) => setMenu(o ? 'model' : null)} align={touch ? 'right' : undefined} title="Model" />
+              <div className="menu-wrap">
+                <button className="chip" onClick={() => setMenu(menu === 'effort' ? null : 'effort')} title="Effort (how hard Claude thinks)" aria-haspopup="menu" aria-expanded={menu === 'effort'}>
+                  {effort ? `${EFFORTS.find((x) => x.id === effort)?.label || effort}${touch ? '' : ' effort'}` : 'Effort'} <span className="chev">▾</span>
+                </button>
+                {menu === 'effort' && (
+                  <Menu place="up">
+                    {efforts.map((x) => (
+                      <button key={x.id} className={x.id === effort ? 'on' : ''} onClick={() => choose(pickEffort)(x.id)}>
+                        <span className="check">{x.id === effort ? '✓' : ''}</span>
+                        {x.label}
+                      </button>
+                    ))}
+                  </Menu>
+                )}
+              </div>
               <span className="spacer" />
-              <button className="send" disabled={!text.trim() || busy} onClick={send} title="Start chat (Enter)" aria-label="Start chat">
+              {/* Phones have dictation on the keyboard; the room goes to the effort chip. */}
+              {SpeechRec && (
+                <button className={`chip icon hide-mobile ${listening ? 'rec' : ''}`} title={listening ? 'Stop dictation' : 'Dictate'} onClick={toggleDictation} disabled={busy}>
+                  {listening ? '●' : '🎙'}
+                </button>
+              )}
+              <button className="send" disabled={(!text.trim() && !images.length && !readyFiles.length) || uploading || busy} onClick={send} title="Start chat (Enter)" aria-label="Start chat">
                 {busy ? <span className="spinner" /> : '↑'}
               </button>
             </div>
@@ -302,7 +620,12 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
                 favorites={favorites}
                 onPick={pick}
                 onStar={star}
-                onFolderSettings={(p) => setEditEnv({ folders: [{ path: p.path, git: p.git, exists: true }], name: p.name })}
+                onFolderSettings={(p) =>
+                  setEditEnv({
+                    folders: [{ path: p.path, git: p.git, exists: true }],
+                    name: p.name,
+                  })
+                }
                 onNewFolder={newFolder}
                 onClone={() => setCloning(true)}
               />
@@ -329,11 +652,19 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
                 label="Branch the worktree starts from"
                 title="The worktree's new branch starts from this branch, fetched from the remote first"
                 options={[
-                  { value: '', label: branches?.defaultBranch || 'Default branch', hint: branches?.defaultBranch ? 'Default branch' : "The remote's default branch" },
+                  {
+                    value: '',
+                    label: branches?.defaultBranch || 'Default branch',
+                    hint: branches?.defaultBranch ? 'Default branch' : "The remote's default branch",
+                  },
                   ...(baseBranch && !(branches?.branches || []).includes(baseBranch) ? [{ value: baseBranch, label: baseBranch }] : []),
                   ...(branches?.branches || [])
                     .filter((b) => b !== branches?.defaultBranch)
-                    .map((b) => ({ value: b, label: b, hint: b === branches?.current ? 'Checked out' : undefined })),
+                    .map((b) => ({
+                      value: b,
+                      label: b,
+                      hint: b === branches?.current ? 'Checked out' : undefined,
+                    })),
                 ]}
               >
                 <BranchIcon />
@@ -350,8 +681,8 @@ export default function NewChat({ projects, sessions, onCreate, onReloadProjects
           </div>
           {projects.rootCaseHint && (
             <div className="pl-warn">
-              The projects folder is set as <code>{projects.root}</code>, but your home folder is spelled with different capitals. Set <code>CW_PROJECTS_ROOT={projects.rootCaseHint}</code> in <code>.env</code> and restart, so these chats line up
-              with Claude on your computer.
+              The projects folder is set as <code>{projects.root}</code>, but your home folder is spelled with different capitals. Set <code>CW_PROJECTS_ROOT={projects.rootCaseHint}</code> in <code>.env</code> and
+              restart, so these chats line up with Claude on your computer.
             </div>
           )}
         </div>
@@ -464,8 +795,22 @@ function EnvPicker({ label, sel, projects, envs, sessions, favorites, onPick, on
     const envUsed = {};
     for (const s of sessions || []) if (s.envId) envUsed[s.envId] = Math.max(envUsed[s.envId] || 0, s.lastActivity || s.createdAt || 0);
     const list = [
-      ...(envs || []).map((e) => ({ key: ENV + e.id, kind: 'env', name: e.name, sub: envSummary(e), env: e, used: envUsed[e.id] || e.updatedAt || e.createdAt || 0 })),
-      ...projects.map((p) => ({ key: p.path, kind: 'folder', name: p.name, git: p.git, project: p, used: p.lastUsed || 0 })),
+      ...(envs || []).map((e) => ({
+        key: ENV + e.id,
+        kind: 'env',
+        name: e.name,
+        sub: envSummary(e),
+        env: e,
+        used: envUsed[e.id] || e.updatedAt || e.createdAt || 0,
+      })),
+      ...projects.map((p) => ({
+        key: p.path,
+        kind: 'folder',
+        name: p.name,
+        git: p.git,
+        project: p,
+        used: p.lastUsed || 0,
+      })),
     ];
     const fav = (k) => favorites.indexOf(k);
     return list.sort((a, b) => {
@@ -501,10 +846,25 @@ function EnvPicker({ label, sel, projects, envs, sessions, favorites, onPick, on
           {on && <span className="check">✓</span>}
         </button>
         <span className="np-acts">
-          <IconButton size="sm" type="button" title={i.kind === 'env' ? 'Edit environment' : 'Make an environment from this folder'} aria-label={`Settings for ${i.name}`} onClick={() => (close(), i.kind === 'env' ? onEditEnv(i.env) : onFolderSettings(i.project))}>
+          <IconButton
+            size="sm"
+            type="button"
+            title={i.kind === 'env' ? 'Edit environment' : 'Make an environment from this folder'}
+            aria-label={`Settings for ${i.name}`}
+            onClick={() => (close(), i.kind === 'env' ? onEditEnv(i.env) : onFolderSettings(i.project))}
+          >
             <GearIcon />
           </IconButton>
-          <IconButton size="sm" type="button" on={starred} className={starred ? 'starred' : ''} title={starred ? 'Unstar' : 'Star, to keep it at the top'} aria-label={starred ? `Unstar ${i.name}` : `Star ${i.name}`} aria-pressed={starred} onClick={() => onStar(i.key, !starred)}>
+          <IconButton
+            size="sm"
+            type="button"
+            on={starred}
+            className={starred ? 'starred' : ''}
+            title={starred ? 'Unstar' : 'Star, to keep it at the top'}
+            aria-label={starred ? `Unstar ${i.name}` : `Star ${i.name}`}
+            aria-pressed={starred}
+            onClick={() => onStar(i.key, !starred)}
+          >
             <StarIcon on={starred} />
           </IconButton>
         </span>

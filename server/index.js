@@ -77,11 +77,11 @@ const distDir = path.resolve(__dirname, '..', 'dist');
 const app = express();
 if (config.trustProxy) app.set('trust proxy', 'loopback, linklocal, uniquelocal');
 app.disable('x-powered-by');
-// Library uploads (base64 in JSON) and the edit hook (a Write's whole file) may be bigger than everything else.
+// Library uploads (base64 in JSON), a new chat's first pictures and the edit hook (a Write's whole file) may be bigger than everything else.
 const jsonSmall = express.json({ limit: '1mb' });
 const jsonBig = express.json({ limit: '40mb' });
 // The project hook (after every tool call of a thread) needs no body, which can be a large tool result.
-app.use((req, res, next) => (req.path === '/internal/cproject/hook' || req.path === '/internal/chat/hook' ? next() : (req.method === 'POST' && (/^\/api\/cprojects\/[^/]+\/library$/.test(req.path) || req.path === '/internal/cproject/edit')) || (req.method === 'PUT' && req.path === '/api/file') ? jsonBig(req, res, next) : jsonSmall(req, res, next)));
+app.use((req, res, next) => (req.path === '/internal/cproject/hook' || req.path === '/internal/chat/hook' ? next() : (req.method === 'POST' && (/^\/api\/cprojects\/[^/]+\/library$/.test(req.path) || req.path === '/internal/cproject/edit' || req.path === '/api/sessions')) || (req.method === 'PUT' && req.path === '/api/file') ? jsonBig(req, res, next) : jsonSmall(req, res, next)));
 app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -1069,9 +1069,16 @@ app.post(
     if (parentId && store.get(parentId)) s.meta.parentId = parentId;
     // An environment's setup script runs in the chat's folder first; messages wait in the queue.
     if (environment?.setupScript?.trim() && s.meta.kind === 'chat' && !resume && !noFolder) runEnvSetup(s, environment);
-    // The first message, typed in the New chat composer.
-    if (typeof prompt === 'string' && prompt.trim() && s.meta.kind === 'chat') {
-      s.submit({ text: prompt });
+    // The first message, typed in the New chat composer, with its pictures and files.
+    if (s.meta.kind === 'chat') {
+      const images = (Array.isArray(req.body?.images) ? req.body.images : [])
+        .filter((im) => im && /^image\/(png|jpeg|gif|webp)$/.test(im.media_type) && typeof im.data === 'string')
+        .slice(0, 10)
+        .map(({ media_type, data }) => ({ media_type, data }));
+      const files = takeDraftUploads(req.body?.uploadDraft, req.body?.uploadNames, s.id);
+      const typed = typeof prompt === 'string' ? prompt.trim() : '';
+      const text = typed + (files.length ? `${typed ? '\n\n' : ''}Attached files:\n${files.map((f) => `- ${f}`).join('\n')}` : '');
+      if (text || images.length) s.submit({ text, images });
     }
     store.save();
     res.json({ session: s.toJSON() });
@@ -1871,23 +1878,64 @@ app.post(
   })
 );
 
+// Files added on the New chat page before the chat exists wait in uploads/draft-<id>/; creating
+// the chat moves the ones still attached into its own uploads folder.
+const draftDir = (id) => (typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id) ? path.join(config.dataDir, 'uploads', `draft-${id}`) : null);
+app.post(
+  '/api/uploads/draft/:id',
+  express.raw({ type: () => true, limit: '50mb' }),
+  wrap(async (req, res) => {
+    const dir = draftDir(req.params.id);
+    if (!dir) throw new Error('Bad draft id');
+    res.json(saveUpload(dir, req.headers['x-filename'], req.body));
+  })
+);
+function takeDraftUploads(id, names, sid) {
+  const dir = draftDir(id);
+  if (!dir || !Array.isArray(names) || !fs.existsSync(dir)) return [];
+  const dest = path.join(config.dataDir, 'uploads', sid);
+  fs.mkdirSync(dest, { recursive: true });
+  const out = [];
+  for (const n of names) {
+    const name = typeof n === 'string' ? path.basename(n) : '';
+    const from = name && path.join(dir, name);
+    if (!from || !fs.existsSync(from)) continue;
+    let to = path.join(dest, name);
+    for (let i = 1; fs.existsSync(to); i++) to = path.join(dest, `${i}-${name}`);
+    try {
+      fs.renameSync(from, to);
+    } catch {
+      try {
+        fs.copyFileSync(from, to); // another device or a held file: copy it instead
+      } catch {
+        continue;
+      }
+    }
+    out.push(to);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+  return out;
+}
+function saveUpload(dir, rawName, body) {
+  let raw = String(rawName || 'file');
+  try {
+    raw = decodeURIComponent(raw);
+  } catch {}
+  const name = path.basename(raw).replace(/[^\w.\- ]/g, '_').slice(0, 120) || 'file';
+  fs.mkdirSync(dir, { recursive: true });
+  let target = path.join(dir, name);
+  for (let i = 1; fs.existsSync(target); i++) target = path.join(dir, `${i}-${name}`);
+  fs.writeFileSync(target, body);
+  return { path: target, name: path.basename(target), size: body.length };
+}
+
 // Attachments: stored outside the project and exposed to Claude with --add-dir.
 app.post(
   '/api/sessions/:id/upload',
   express.raw({ type: () => true, limit: '50mb' }),
   wrap(async (req, res) => {
     const s = getSession(req);
-    let raw = String(req.headers['x-filename'] || 'file');
-    try {
-      raw = decodeURIComponent(raw);
-    } catch {}
-    const name = path.basename(raw).replace(/[^\w.\- ]/g, '_').slice(0, 120) || 'file';
-    const dir = path.join(config.dataDir, 'uploads', s.id);
-    fs.mkdirSync(dir, { recursive: true });
-    let target = path.join(dir, name);
-    for (let i = 1; fs.existsSync(target); i++) target = path.join(dir, `${i}-${name}`);
-    fs.writeFileSync(target, req.body);
-    res.json({ path: target, name: path.basename(target), size: req.body.length });
+    res.json(saveUpload(path.join(config.dataDir, 'uploads', s.id), req.headers['x-filename'], req.body));
   })
 );
 

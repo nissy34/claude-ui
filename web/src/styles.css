@@ -970,6 +970,7 @@ a.autolink:hover { text-decoration-color: currentColor; }
 .nc-hero h2 { margin: 14px 0 0; font: 400 var(--fs-display)/1.25 var(--serif); }
 .nc-compose { width: 100%; max-width: 768px; margin: 0 auto; display: flex; flex-direction: column; gap: var(--sp-2h); }
 .nc-compose .composer { width: 100%; }
+.nc-compose .composer-bar > * { flex-shrink: 0; }
 .nc-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1h) var(--sp-3); padding: 0 var(--sp-1); min-width: 0; }
 .nc-bar .nc-resume { align-self: auto; }
 .np { min-width: 0; }
