@@ -3,7 +3,7 @@
 // on. Handled by the web UI, never sent to Claude. The server side is mcpReload in server/mcp-admin.js.
 import { api } from '../api.js';
 
-export const RELOAD_MCP_COMMAND = { name: 'reload-mcp', description: 'Reload MCP servers without restarting: picks up servers added, removed or changed since this chat started', argumentHint: '[server]' };
+export const RELOAD_MCP_COMMAND = { name: 'reload-mcp', description: 'Reload plugins, skills and MCP servers without restarting: picks up what was added, removed or changed since this chat started', argumentHint: '[server]' };
 
 /** The server name ('' for all) for "/reload-mcp [server]", null for anything else. */
 export function reloadMcpCommand(text, own = false) {

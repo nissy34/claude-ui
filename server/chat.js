@@ -48,6 +48,16 @@ export function cachedCommands(cwd) {
 }
 const commandInfo = (list) => list.map((c) => ({ name: c.name, description: (c.description || '').slice(0, 300), argumentHint: c.argumentHint || '', builtin: !!c.builtin, aliases: c.aliases || [] }));
 const commandProbes = new Map(); // folder (+ extra folders) -> { at, pending, promise } for folderCommands
+/**
+ * Plugins or skills changed (Settings > Plugins): forget the lists probed for the New chat page, so
+ * the next one asks a CLI again. A running chat's own list is kept: its CLI reports the change.
+ */
+export function forgetFolderCommands() {
+  commandProbes.clear();
+  // Also the lists chats left behind: a stopped chat's list may still name a removed plugin's skills.
+  // Running chats put theirs back when their CLI reports the change.
+  commandCache.clear();
+}
 let probesRunning = 0;
 const probeQueue = [];
 // At most two probe CLIs at once (clicking through folders on the New chat page asks for each).
@@ -553,6 +563,11 @@ export class ChatSession {
       const env = childEnv(m.id, envx.env);
       // Our own switch decides; an inherited CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=0 would silence them.
       if (config.promptSuggestions) delete env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION;
+      // The CLI watches the user's skill folder for new skills only when it exists at launch
+      // (verified with CLI 2.1.340): make sure it does, so a skill added later shows without a reload.
+      try {
+        fs.mkdirSync(path.join(env.CLAUDE_CONFIG_DIR || config.claudeConfigDir, 'skills'), { recursive: true });
+      } catch {}
       proc = openPipe({ id: m.id, file: cmd.file, args: cmd.args, cwd: m.cwd, env, meta: { name: m.name } });
     } catch (e) {
       this.record({ k: 'error', text: `Could not start ${config.claudeBin}: ${e.message}` });
@@ -565,10 +580,9 @@ export class ChatSession {
     this.control({ subtype: 'initialize' })
       .then((r) => {
         if (!Array.isArray(r?.commands)) return;
-        m.commandInfo = commandInfo(r.commands);
-        commandCache.set(m.cwd, m.commandInfo);
         if (Array.isArray(r.models)) setModels(r.models, gen);
-        this.broadcastState();
+        this.reloadBase = r.commands.map((c) => c.name);
+        this.setCommands(r.commands);
       })
       .catch(() => {});
     this.store.save();
@@ -779,6 +793,11 @@ export class ChatSession {
           // false when the CLI talks to a gateway (ANTHROPIC_BASE_URL), true for the Claude login / API.
           m.servedByAnthropic = typeof msg.served_by_anthropic === 'boolean' ? msg.served_by_anthropic : null;
           this.broadcastState();
+        } else if (msg.subtype === 'commands_changed' && Array.isArray(msg.commands)) {
+          // The CLI's command list changed: a skill file added or removed (it watches the skill
+          // folders), or plugins reloaded (/reload-plugins, /reload-mcp, a plugin installed in
+          // Settings). Keep the / menu in step without a restart.
+          this.setCommands(msg.commands);
         } else if (msg.subtype === 'status') {
           this.broadcast({ t: 'status', status: msg.status });
         } else if (msg.subtype === 'compact_boundary') {
@@ -1388,10 +1407,16 @@ export class ChatSession {
     const bad = mine.filter((s) => !['connected', 'disabled'].includes(s.status));
     const tail = bad.length ? ` Not connected: ${bad.map((s) => `${s.name} (${s.status})`).join(', ')}.` : '';
     const changes = [r.added?.length && `added ${r.added.join(', ')}`, r.removed?.length && `removed ${r.removed.join(', ')}`].filter(Boolean).join('; ');
+    // Skills and commands that plugins (or skill folders) added since the last list, for the / menu.
+    const fresh = (r.newCommands || []).filter((n) => !n.startsWith('mcp__'));
+    const more = fresh.length > 6 ? ` and ${fresh.length - 6} more` : '';
+    const newCmds = fresh.length ? ` New in the / menu: ${fresh.slice(0, 6).map((n) => `/${n}`).join(', ')}${more}.` : '';
     let text;
-    if (name && !mine.length) text = fromSettings ? '' : `MCP server ${name} isn't set up for this chat, so there was nothing to reload.`;
+    if (why === 'plugins' || why === 'skills') text = changes || fresh.length || bad.length ? `${why === 'plugins' ? 'Plugins' : 'Skills'} updated from Settings${changes ? `; MCP servers ${changes}` : ''}.${newCmds}${tail}` : '';
+    else if (name && !mine.length) text = fromSettings ? '' : `MCP server ${name} isn't set up for this chat, so there was nothing to reload.`;
     else if (fromSettings) text = name ? `MCP server ${name} updated from Settings.${tail}` : changes ? `MCP servers updated from Settings: ${changes}.${tail}` : bad.length ? `MCP servers reloaded from Settings.${tail}` : '';
-    else text = `Reloaded ${name ? `MCP server ${name}` : `${mine.length} MCP server${mine.length === 1 ? '' : 's'}`} (the conversation continues)${changes ? `: ${changes}` : ''}.${tail}`;
+    else text = `Reloaded ${name ? `MCP server ${name}` : `plugins, skills and ${mine.length} MCP server${mine.length === 1 ? '' : 's'}`} (the conversation continues)${changes ? `: ${changes}` : ''}.${name ? '' : newCmds}${tail}`;
+    if (fromSettings && !name && newCmds && !text.includes(newCmds)) text = `${text ? `${text} ` : ''}${newCmds.trim()}`;
     if (text) this.mcpNotice(text);
     return r;
   }
@@ -1485,6 +1510,15 @@ export class ChatSession {
     if (this.proc && this.state === 'idle') await this.stopAndWait();
     else if (this.proc) this.effortPending = true;
     this.store.save();
+    this.broadcastState();
+  }
+
+  /** A full command list from the CLI (initialize, reload_plugins, commands_changed): the / menu from now on. */
+  setCommands(list) {
+    const m = this.meta;
+    m.commandInfo = commandInfo(list);
+    m.commands = list.map((c) => c.name);
+    commandCache.set(m.cwd, m.commandInfo);
     this.broadcastState();
   }
 

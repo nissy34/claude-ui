@@ -39,7 +39,7 @@ import { identifyLocalPage, isLocalPage } from './local-signin.js';
 import { adopt, localOrigin, tidyLocal, unusedIds, withMcp } from './local-logins.js';
 import { gatewayStatus, setGateway, gatewayModels, fixSettingsConflicts, importFromSettings, onGatewayChange, endFailover, startFailoverTimer, tokenStatus, setToken } from './gateway.js';
 import { getModels } from './models.js';
-import { folderCommands } from './chat.js';
+import { folderCommands, forgetFolderCommands } from './chat.js';
 import { applyGitIdentity, gitIdentityStatus, setGitIdentity, onCoauthorChange } from './git-identity.js';
 import { sideChat } from './side-chat.js';
 import { openDiagnosis, diagnoseTool } from './diagnose.js';
@@ -1833,6 +1833,31 @@ app.post(
  *  reload: the Reload buttons: one server, or reload + reconnect all
  * Returns { chats, deferred }: how many chats took it, and how many wait for their turn to end.
  */
+/** Plugins or skills changed in Settings: every running chat reloads its plugins and skills (reload_plugins, no reconnects). */
+/** applyPluginChange in the background (Settings answers at once; each chat notes the result). */
+function applyPluginChangeSoon(why, reconnect = false) {
+  applyPluginChange(why, reconnect).catch((e) => console.error('plugin reload failed:', e.message));
+}
+
+async function applyPluginChange(why = 'plugins', reconnect = false) {
+  const chats = [...store.sessions.values()].filter((s) => s.meta.kind === 'chat' && s.proc && !s.meta.diagnose && !s.meta.assistant);
+  const out = { chats: 0, deferred: 0, failed: 0 };
+  await Promise.all(
+    chats.map(async (s) => {
+      try {
+        const r = await s.reloadMcp(null, { reconnect, why });
+        if (r?.running) r.deferred ? out.deferred++ : out.chats++;
+      } catch (e) {
+        out.failed++;
+        s.mcpNotice(`Could not reload plugins: ${e.message}`, 'error');
+      }
+    })
+  );
+  // The Settings page's background Claude lists plugin MCP servers too.
+  await Promise.all(McpAdmin.all().filter((a) => a.proc).map((a) => a.mcpReload(null, { reconnect }).catch(() => {})));
+  return out;
+}
+
 async function applyMcpChange({ action, name, enabled, cwd }) {
   const chats = [...store.sessions.values()].filter((s) => s.meta.kind === 'chat' && s.proc && !s.meta.diagnose && !s.meta.assistant);
   const hosts = [...chats, ...McpAdmin.all().filter((a) => a.proc)];
@@ -1864,8 +1889,30 @@ async function applyMcpChange({ action, name, enabled, cwd }) {
 }
 app.get('/api/claude/plugins-full', wrap(async (req, res) => res.json(await admin.plugins())));
 app.post('/api/claude/plugins/config', wrap(async (req, res) => res.json(await admin.pluginConfigGet(req.body || {}))));
-app.post('/api/claude/plugins/config/save', wrap(async (req, res) => res.json(await admin.pluginConfigSet(req.body || {}))));
-app.post('/api/claude/plugins/action', wrap(async (req, res) => res.json(await admin.pluginAction(req.body || {}))));
+app.post(
+  '/api/claude/plugins/config/save',
+  wrap(async (req, res) => {
+    const r = await admin.pluginConfigSet(req.body || {});
+    // Plugin options feed its MCP servers (${user_config.KEY}): open chats reconnect plugin servers.
+    applyPluginChangeSoon('plugins', 'plugins');
+    res.json(r);
+  })
+);
+app.post(
+  '/api/claude/plugins/action',
+  wrap(async (req, res) => {
+    const b = req.body || {};
+    const r = await admin.pluginAction(b);
+    // Installing, removing, turning on/off or updating a plugin changes skills, commands and maybe
+    // MCP servers: open chats and threads reload their plugins now (the conversation goes on), so
+    // the plugin's skills show in their / menu without a new chat. An update or re-enable also
+    // reconnects plugin servers they already had, so new files apply. Runs after the answer: a
+    // busy or slow chat must not hold up Settings.
+    forgetFolderCommands();
+    applyPluginChangeSoon('plugins', ['update', 'enable'].includes(b.action) ? 'plugins' : false);
+    res.json(r);
+  })
+);
 app.post('/api/claude/marketplaces/action', wrap(async (req, res) => res.json(await admin.marketplaceAction(req.body || {}))));
 app.get('/api/claude/skills', wrap(async (req, res) => res.json({ skills: admin.skills(optCwd(req.query.cwd)) })));
 app.post(
@@ -1874,7 +1921,13 @@ app.post(
     const b = req.body || {};
     const fn = { get: admin.skillGet, save: admin.skillSave, toggle: admin.skillToggle, delete: admin.skillDelete }[req.params.action];
     if (!fn) throw new Error('Unknown action');
-    res.json(fn(optCwd(b.cwd), b));
+    const r = fn(optCwd(b.cwd), b);
+    if (req.params.action === 'get') return res.json(r);
+    // The CLI doesn't notice every skill change by itself (a skills folder made after it started):
+    // open chats reload so the / menu and Claude's skill list match Settings.
+    forgetFolderCommands();
+    applyPluginChangeSoon('skills');
+    res.json(r);
   })
 );
 

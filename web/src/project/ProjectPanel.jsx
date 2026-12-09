@@ -466,7 +466,7 @@ function ThreadPane({ project, threadId, backLabel = 'Threads', onBack, onSelect
   const taRef = useRef(null);
   useEffect(() => (images.clear(), setQuote([])), [threadId]); // eslint-disable-line react-hooks/exhaustive-deps
   const post = (v) => api(`/api/cprojects/${project.id}/threads/${threadId}/message`, { method: 'POST', body: { text: v } });
-  const commands = useThreadCommands(project.id, threadId, t?.status);
+  const commands = useThreadCommands(project.id, threadId, t?.status, /^\s*\//.test(text));
   const slash = useSlashMenu({ commands, text, setText, taRef });
   // /btw and /claude-ui:why open here, like in a chat; every other command goes to the thread.
   const runLocal = async (v) => {
@@ -895,9 +895,17 @@ const THREAD_LOCAL_COMMANDS = [
 // /clear would wipe the thread's brief and context without the project knowing: open the thread as a full chat for that.
 const THREAD_HIDDEN_COMMANDS = new Set(['btw', 'clear']);
 
-/** The thread's slash commands (the same list as its own chat), fetched again when it starts or stops working. */
-function useThreadCommands(projectId, threadId, status) {
+/**
+ * The thread's slash commands (the same list as its own chat), fetched again when it starts or stops
+ * working, and each time a "/" opens the menu (a plugin installed or a skill added meanwhile shows).
+ */
+function useThreadCommands(projectId, threadId, status, asking) {
   const [list, setList] = useState([]);
+  // Counts each time the menu opens: fetched then, not when it closes.
+  const [opened, setOpened] = useState(0);
+  useEffect(() => {
+    if (asking) setOpened((n) => n + 1);
+  }, [asking]);
   useEffect(() => {
     let stop = false;
     api(`/api/cprojects/${projectId}/threads/${threadId}/commands`)
@@ -906,7 +914,7 @@ function useThreadCommands(projectId, threadId, status) {
     return () => {
       stop = true;
     };
-  }, [projectId, threadId, status]);
+  }, [projectId, threadId, status, opened]);
   return useMemo(() => {
     // A /teams or /reload-mcp of the thread's own wins; ours is then /claude-ui:<name> (as in a chat).
     const own = new Set(list.filter((c) => c.name === 'teams' || c.name === 'reload-mcp').map((c) => c.name));
