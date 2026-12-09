@@ -339,6 +339,13 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   }
   if (m.type === 'control_request') {
     const sub = m.request?.subtype;
+    // Like the real CLI: bypass mid-session only if launched able to (FAKE_CLAUDE_NO_BYPASS: launched before the allow flag).
+    const canBypass = (!process.env.FAKE_CLAUDE_NO_BYPASS && argv.includes('--allow-dangerously-skip-permissions')) || argv.includes('--dangerously-skip-permissions') || arg('--permission-mode') === 'bypassPermissions';
+    if (sub === 'set_permission_mode') note({ sessionId, setMode: m.request.mode, ok: m.request.mode !== 'bypassPermissions' || canBypass });
+    if (sub === 'set_permission_mode' && m.request.mode === 'bypassPermissions' && !canBypass) {
+      out({ type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions' } });
+      return;
+    }
     out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: sub === 'initialize' ? { commands: fakeCommands, models: process.env.FAKE_CLAUDE_MODELS ? JSON.parse(process.env.FAKE_CLAUDE_MODELS) : [] } : sub === 'get_context_usage' ? FAKE_CONTEXT : {} } });
     if (sub === 'interrupt') queue.length = 0;
     if (sub === 'stop_task' && bgTimers.has(m.request.task_id)) {
