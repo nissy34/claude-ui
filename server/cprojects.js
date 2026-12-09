@@ -2148,6 +2148,12 @@ export class Project {
     if ((info.engine || info.direct) && (!info.posted || afterAck) && !info.silent && !info.resolved && (info.types || []).some((x) => TASK_WAKES.includes(x))) {
       const text = (afterAck ? s.replySince(info.ackAt) : s.lastReply()).trim();
       if (text) this.append({ type: 'thread.post', from: { kind: 'thread', id: sid }, trust: 'relay', thread: sid, body: { kind: 'result', text: clipText(text, 8000), auto: true, ...seenBody(info), ...(info.awaiting?.length ? { replyTo: info.awaiting } : {}) } });
+    } else if (info.progressRefused && !info.silent && !info.resolved) {
+      // Its last post this turn was a progress update refused by the limit (often a reminder or scheduled check)
+      // and nothing was posted after it: its final reply is that update, so it reaches the feed as progress
+      // (the coordinator is not pinged).
+      const text = s.lastReply().trim();
+      if (text) this.append({ type: 'thread.post', from: { kind: 'thread', id: sid }, trust: 'relay', thread: sid, body: { kind: 'progress', text: clipText(text, 8000), auto: true, ...seenBody(info) } });
     }
   }
 
@@ -3505,6 +3511,7 @@ export class ProjectEngine {
         if (!text) throw new Error('text is required');
         // Checked (and copied) before the post counts: a bad attachment fails the call, not the reply.
         const attachments = p.attachOutputs(s, a.attachments);
+        const postedBefore = info.posted;
         info.posted = true;
         if (isCoord) {
           // Which thread the post is about: named by the coordinator, the one thread it handed work to this turn
@@ -3530,10 +3537,17 @@ export class ProjectEngine {
         }
         const kind = ['result', 'blocker', 'question', 'progress'].includes(a.kind) ? a.kind : 'result';
         const t = p.state.threads[s.id];
-        if (kind === 'progress' && t.progressPosts >= MAX_PROGRESS_POSTS) {
-          info.posted = false;
-          throw new Error(`Not posted: ${MAX_PROGRESS_POSTS} progress posts since the user last wrote is the limit. Update your checklist instead (update_checklist), and post when you have a result, a blocker or a question.`);
+        // The limit stops a chatty thread, not a check the thread runs on a reminder: a turn its reminder woke
+        // (a scheduled check, an hourly summary) may always post one progress update.
+        const reminderPost = kind === 'progress' && (info.types || []).includes('reminder.due') && !info.reminderPosted;
+        if (kind === 'progress' && t.progressPosts >= MAX_PROGRESS_POSTS && !reminderPost) {
+          info.posted = postedBefore;
+          // Unless it posts after this, its final reply goes to the feed instead (afterTurn), so the update is not lost.
+          info.progressRefused = true;
+          throw new Error(`Not posted: ${MAX_PROGRESS_POSTS} progress posts since the user last wrote is the limit. Update your checklist instead (update_checklist). If this is a summary or report the user asked for (a scheduled check, a periodic summary), post it now with kind "result", which is not limited. Otherwise post when you have a result, a blocker or a question.`);
         }
+        if (reminderPost) info.reminderPosted = true;
+        info.progressRefused = false;
         // It answers the user's mid-turn message itself: that message has its reply.
         const replyTo = info.awaiting?.length ? info.awaiting : null;
         info.awaiting = null;
