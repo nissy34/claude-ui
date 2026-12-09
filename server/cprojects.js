@@ -3702,7 +3702,6 @@ export class ProjectEngine {
       case 'message_thread': {
         const to = threadArg(a.thread_id ?? a.id);
         if (!isCoord) {
-          const t = p.state.threads[s.id];
           const other = p.state.threads[to];
           if (to === s.id) throw new Error('That is your own thread.');
           if (other.sideOf) throw new Error('That is a side question, not a thread you can message.');
