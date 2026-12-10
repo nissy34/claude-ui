@@ -373,6 +373,7 @@ async function main() {
   await feedAnswers();
   await gaps();
   await userEdits();
+  await coordinatorRelays();
 
   await stop();
   console.log(`\n${passes} passed, ${failures} failed`);
@@ -529,6 +530,45 @@ async function gaps() {
 
 // Editing your own message: still queued, the new text is what gets delivered; already read, the
 // session gets the edit as a correction. Attachment lists stay; only your own messages can be edited.
+// What the coordinator is told matches what happened and who already has it: words the user typed to a
+// thread are not a card answer and are never handed back to it; the thread's quick reply to them waits
+// for its report; a thread's own reminder doesn't wake the coordinator; a resolve doesn't repeat a result.
+async function coordinatorRelays() {
+  console.log('Coordinator relays: said-to-thread notes, quick replies, reminders, resolves');
+  const { project: r } = await api('/api/cprojects', { method: 'POST', body: { name: 'Relays', folders: [repo] } });
+  const coordPrompts = () => fakeLog().filter((l) => l.prompt?.includes('project="Relays"') && (l.prompt.includes('board changes since your last turn') || l.prompt.includes('<project-digest>')));
+  const brief = ['Build the export', '@@sleep 2500', call('board', {}), call('post_message', { kind: 'result', text: 'ACKREPLY noted, CSV too' }), '@@sleep 6000', call('board', {}), call('post_message', { kind: 'result', text: 'EXPORT-REPORT export done with CSV' }), '@@say done'].join('\n');
+  const A = (await api(`/api/cprojects/${r.id}/threads`, { method: 'POST', body: { title: 'Export', brief } })).thread;
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === A.id)?.status === 'working', 8000, 'A working');
+  await api(`/api/cprojects/${r.id}/threads/${A.id}/message`, { method: 'POST', body: { text: 'TYPED-ONE also handle CSV' } });
+  const feedOf = async () => (await api(`/api/cprojects/${r.id}/threads/${A.id}/feed`)).feed;
+  const ack = await until(async () => (await feedOf()).find((e) => e.type === 'thread.post' && e.body.text.includes('ACKREPLY')), 10_000, 'quick reply');
+  check(ack.body.ack && ack.body.replyTo?.length, 'a reply to the mid-turn message is marked as a reply to the user', ack.body);
+  const ackCall = fakeLog().find((l) => l.call === 'project__post_message' && l.input.text?.includes('ACKREPLY'));
+  check(/Shown in your thread feed\.$/.test(JSON.parse(ackCall.result).note), 'the thread is not told the coordinator will see its quick reply', ackCall.result);
+  const report = await until(() => coordPrompts().find((l) => l.prompt.includes('EXPORT-REPORT')), 20_000, 'coordinator hears the report');
+  check(!coordPrompts().some((l) => l.prompt.includes('ACKREPLY') && !l.prompt.includes('EXPORT-REPORT')), 'the quick reply does not wake the coordinator on its own: it waits for the report', coordPrompts().map((l) => l.prompt.slice(0, 300)));
+  check(report.prompt.includes('[reply to the user in the thread]') && /don't relay it/.test(report.prompt), 'the quick reply is labelled as the user\'s conversation, not the report', report.prompt.slice(0, 2000));
+  check(report.prompt.includes('[said to a thread]') && report.prompt.includes('TYPED-ONE') && /already has it/.test(report.prompt) && /don't forward it/.test(report.prompt), 'what the user typed to the thread is labelled as already there, not to forward', report.prompt.slice(-1800));
+  check(!coordPrompts().some((l) => /answered a decision card/.test(l.prompt) && l.prompt.includes('TYPED-ONE')), 'it is never described as a card answer');
+
+  // A thread's own reminder wakes the thread, not the coordinator.
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === A.id)?.status !== 'working', 10_000, 'A idle');
+  const before = coordPrompts().length;
+  await api(`/api/cprojects/${r.id}/threads/${A.id}/remind`, { method: 'POST', body: { at: new Date(Date.now() + 300).toISOString(), note: 'REMIND-CHECK look at CI\n@@say CI fine' } });
+  await until(() => fakeLog().some((l) => l.prompt?.includes('REMIND-CHECK') && l.prompt.includes('Your reminder is due')), 45_000, 'reminder wake');
+  await sleep(2500);
+  check(!coordPrompts().slice(before).some((l) => l.prompt.includes('REMIND-CHECK')), "a thread's reminder does not wake the coordinator", coordPrompts().slice(before).map((l) => l.prompt.slice(0, 400)));
+
+  // A resolve after a result the coordinator already had does not repeat it.
+  const B = (await api(`/api/cprojects/${r.id}/threads`, { method: 'POST', body: { title: 'Docs', brief: [call('post_message', { kind: 'result', text: 'DOCS-RESULT docs written' }), '@@say posted'].join('\n') } })).thread;
+  await until(() => coordPrompts().some((l) => l.prompt.includes('DOCS-RESULT')), 15_000, 'coordinator hears the docs result');
+  await until(async () => (await detail(r.id)).threads.find((t) => t.id === B.id)?.status !== 'working', 8000, 'B idle');
+  await api(`/api/cprojects/${r.id}/messages`, { method: 'POST', body: { text: [call('message_thread', { thread_id: B.id, text: `Wrap up\n${call('resolve', { learned: [] })}` }), call('post_message', { text: 'wrapping up' })].join('\n') } });
+  const res = await until(() => coordPrompts().find((l) => l.prompt.includes('Thread "Docs" resolved itself')), 15_000, 'coordinator hears the resolve');
+  check(/which you already had/.test(res.prompt) && !res.prompt.split('Thread "Docs" resolved itself')[1].includes('DOCS-RESULT'), 'a resolve after a result it already had says so instead of repeating it', res.prompt.slice(-1500));
+}
+
 async function userEdits() {
   console.log('Edit your own messages in threads and the project chat');
   const { project: r } = await api('/api/cprojects', { method: 'POST', body: { name: 'Edits', folders: [repo] } });
@@ -1075,8 +1115,9 @@ async function coordination() {
   const dn = await until(async () => (await detail(r.id)).activity.find((a) => a.type === 'note' && a.kind === 'decision' && /payment provider/.test(a.text)), 8000, 'decision note');
   check(dn.to.includes(PK.id) && dn.to.includes(PX.id), "a card's answer goes to the thread whose brief matches and the thread linked by depends_on", dn);
   check(!dn.to.includes(PZ.id) && !dn.to.includes(U.id) && !dn.to.includes(PQ.id), "a card's answer skips unrelated threads and the asker (it gets its own wake)", dn);
-  const cw = await until(() => fakeLog().find((l) => l.sessionId && /The user answered a decision card in thread "Payment provider"/.test(l.prompt || '')), 15_000, 'coordinator hears the answer');
-  check(/already passed it to the threads it concerns/.test(cw.prompt) && !/If it changes work in other threads/.test(cw.prompt), 'the coordinator is told the engine passed the answer on, not to relay it', cw.prompt.slice(-600));
+  const cw = await until(() => fakeLog().find((l) => l.sessionId && /The user answered this thread's card "Which payment provider/.test(l.prompt || '')), 15_000, 'coordinator hears the answer');
+  check(/already have it/.test(cw.prompt), "the coordinator reads the answer with the asker's next post, told the threads already have it", cw.prompt.slice(0, 1500));
+  check(!fakeLog().some((l) => /The user answered a decision card in thread "Payment provider"/.test(l.prompt || '')), 'a card answer no longer wakes the coordinator on its own');
 
   // Threads message each other directly, without depends_on.
   await until(async () => (await detail(r.id)).threads.find((t) => t.id === PZ.id)?.status === 'idle', 8000, 'PZ idle');
