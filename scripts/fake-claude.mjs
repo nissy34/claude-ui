@@ -15,6 +15,7 @@
 //                                    and fail the turn (ignored on a gateway: ANTHROPIC_AUTH_TOKEN set)
 //   @@ask <tool> <json>              ask permission to use a tool (can_use_tool) and wait; then say the answer
 //   @@bgtask <ms> [text]             start a background agent that ends <ms> later and wakes a follow-up turn
+//                                    (text starting with @@ is that turn's script, lines split by ' ;; ')
 //   @@bash <command>                 a Bash call that succeeds (tool_use + tool_result "ok")
 //   @@approve <tool> <json>          like @@ask, without saying the answer afterwards
 //   @@elicit <server> <url> [words]  an MCP server asks the user to open a link (URL-mode elicitation); then say the answer (or words if accepted)
@@ -151,9 +152,24 @@ async function postToolUse(toolName, input, response) {
 // FAKE_CLAUDE_COMMANDS=<json list of {name, description, builtin, local}>: the slash commands it lists
 // (local: the CLI answers it itself, without echoing the prompt).
 const fakeCommands = process.env.FAKE_CLAUDE_COMMANDS ? JSON.parse(process.env.FAKE_CLAUDE_COMMANDS) : [];
+// Like the real CLI, the folder's own skills (.claude/skills/<name>/SKILL.md) are listed too.
+for (const dir of [process.cwd(), ...argv.flatMap((a, i) => (a === '--add-dir' ? [argv[i + 1]] : []))]) {
+  let names = [];
+  try {
+    names = fs.readdirSync(path.join(dir, '.claude', 'skills'));
+  } catch {}
+  for (const name of names) {
+    try {
+      const md = fs.readFileSync(path.join(dir, '.claude', 'skills', name, 'SKILL.md'), 'utf8');
+      fakeCommands.push({ name, description: /^description:\s*(.*)$/m.exec(md)?.[1] || '', builtin: false });
+    } catch {}
+  }
+}
 out({ type: 'system', subtype: 'init', session_id: sessionId, model: arg('--model') || 'fake-model', permissionMode: arg('--permission-mode') || 'default', tools: [], mcp_servers: Object.keys(servers).map((n) => ({ name: n, status: 'connected' })), slash_commands: fakeCommands.map((c) => c.name), claude_code_version: 'fake' });
 
 let msgN = 0;
+// get_context_usage: a /context breakdown like the CLI's.
+const FAKE_CONTEXT = { totalTokens: 41200, maxTokens: 200000, percentage: 21, model: 'claude-fake', categories: [{ name: 'System prompt', tokens: 3100 }, { name: 'System tools', tokens: 14800 }, { name: 'MCP tools', tokens: 6200 }, { name: 'Memory files', tokens: 1900 }, { name: 'Messages', tokens: 15200 }, { name: 'Free space', tokens: 158800 }], memoryFiles: [{ path: 'CLAUDE.md', tokens: 1900 }] };
 const asks = new Map(); // can_use_tool request id -> resolve
 const queue = [];
 let running = false;
@@ -192,7 +208,8 @@ async function runTurn(text) {
       bgTimers.set(taskId, setTimeout(() => {
         bgTimers.delete(taskId);
         out({ type: 'system', subtype: 'task_updated', task_id: taskId, patch: { status: 'completed' }, session_id: sessionId });
-        queue.push(words ? `@@say ${words}` : '@@quiet');
+        // Words that start with @@ are a script for the follow-up turn, lines split by ' ;; '.
+        queue.push(words.startsWith('@@') ? words.split(' ;; ').join('\n') : words ? `@@say ${words}` : '@@quiet');
         drain();
       }, Number(ms)));
     } else if (cmd === 'sleep') {
@@ -322,7 +339,14 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   }
   if (m.type === 'control_request') {
     const sub = m.request?.subtype;
-    out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: sub === 'initialize' ? { commands: fakeCommands, models: process.env.FAKE_CLAUDE_MODELS ? JSON.parse(process.env.FAKE_CLAUDE_MODELS) : [] } : {} } });
+    // Like the real CLI: bypass mid-session only if launched able to (FAKE_CLAUDE_NO_BYPASS: launched before the allow flag).
+    const canBypass = (!process.env.FAKE_CLAUDE_NO_BYPASS && argv.includes('--allow-dangerously-skip-permissions')) || argv.includes('--dangerously-skip-permissions') || arg('--permission-mode') === 'bypassPermissions';
+    if (sub === 'set_permission_mode') note({ sessionId, setMode: m.request.mode, ok: m.request.mode !== 'bypassPermissions' || canBypass });
+    if (sub === 'set_permission_mode' && m.request.mode === 'bypassPermissions' && !canBypass) {
+      out({ type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions' } });
+      return;
+    }
+    out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: sub === 'initialize' ? { commands: fakeCommands, models: process.env.FAKE_CLAUDE_MODELS ? JSON.parse(process.env.FAKE_CLAUDE_MODELS) : [] } : sub === 'get_context_usage' ? FAKE_CONTEXT : {} } });
     if (sub === 'interrupt') queue.length = 0;
     if (sub === 'stop_task' && bgTimers.has(m.request.task_id)) {
       clearTimeout(bgTimers.get(m.request.task_id));

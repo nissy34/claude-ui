@@ -9,10 +9,27 @@ import { artifactKind } from '../chat/ArtifactView.jsx';
 const threadPrs = (t) => (t?.prs?.length ? t.prs : t?.pr?.url ? [t.pr] : []);
 import { STATUS_LABEL, STATUS_TONE, projectAction } from './useProject.js';
 
-export function Md({ text }) {
+/** Markdown. onThread: links written [title](#thread:<id>) open that thread instead of navigating. */
+export function Md({ text, onThread }) {
   const html = useMemo(() => renderMarkdown(text || ''), [text]);
-  return <div className="md" dangerouslySetInnerHTML={{ __html: html }} />;
+  const click = onThread
+    ? (e) => {
+        const a = e.target.closest?.('a[href^="#thread:"]');
+        if (!a) return;
+        e.preventDefault();
+        onThread(decodeURIComponent(a.getAttribute('href').slice('#thread:'.length)));
+      }
+    : undefined;
+  return <div className="md" onClick={click} dangerouslySetInnerHTML={{ __html: html }} />;
 }
+
+/** The small "edited" mark on a post corrected with edit_message. */
+export const Edited = ({ at }) =>
+  at ? (
+    <span className="muted small pj-edited" title={`Edited ${new Date(at).toLocaleString()}`}>
+      (edited)
+    </span>
+  ) : null;
 
 const tasksWord = (n) => `${n} background task${n === 1 ? '' : 's'}`;
 

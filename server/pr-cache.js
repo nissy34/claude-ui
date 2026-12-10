@@ -3,6 +3,7 @@
 // is opened in the UI, shortly after a turn ends, and by a slow background sweep of recent chats.
 import { prStatus, prRefs } from './pr-status.js';
 import { sessionExtras } from './environments.js';
+import { maybeAutoArchive } from './pr-autofix.js';
 
 const SWEEP_MS = 3 * 60_000;
 const RECENT_MS = 7 * 24 * 3600_000;
@@ -38,10 +39,12 @@ export function rememberPr(s, status, store) {
   if (!s || !status?.available || status.error) return;
   const next = brief(status.pr);
   const prev = s.meta.pr || null;
-  if (JSON.stringify(prev) === JSON.stringify(next)) return;
-  if (next) s.meta.pr = next;
-  else delete s.meta.pr;
-  store.save();
+  if (JSON.stringify(prev) !== JSON.stringify(next)) {
+    if (next) s.meta.pr = next;
+    else delete s.meta.pr;
+    store.save();
+  }
+  maybeAutoArchive(s, store);
 }
 
 export async function refreshPr(s, store) {

@@ -51,6 +51,14 @@ const decision = {
   },
 };
 const react = { name: 'react', description: "React with an emoji to a message (by its event id) instead of replying, e.g. 👀 when you start on the user's message and the work comes first.", inputSchema: { type: 'object', properties: { event_id: { type: 'string' }, emoji: { type: 'string' } }, required: ['event_id', 'emoji'] } };
+const unreact = { name: 'unreact', description: 'Take back a reaction you added (e.g. the 👀 placeholder once you have replied). Without emoji, all of yours on that message.', inputSchema: { type: 'object', properties: { event_id: { type: 'string' }, emoji: { type: 'string' } }, required: ['event_id'] } };
+const noReply = { name: 'no_reply', description: 'End a turn that has nothing for anyone: e.g. a PR, reminder or note wake where nothing changed for the user. Without it, your final text may be posted for you.', inputSchema: { type: 'object', properties: { reason: { type: 'string' } } } };
+const editMessage = { name: 'edit_message', description: 'Correct one of your own earlier posts in place when leaving it would mislead (a wrong fact, a broken link). It is marked "edited" and notifies nobody, so never use it to tell something new. Give the whole corrected text.', inputSchema: { type: 'object', properties: { event_id: { type: 'string', description: 'The post\'s event id (post_message returned it).' }, text: { type: 'string' } }, required: ['event_id', 'text'] } };
+const attachments = { type: 'array', items: { anyOf: [{ type: 'string' }, { type: 'object', properties: { path: { type: 'string' }, url: { type: 'string' }, title: { type: 'string' } } }] }, description: 'Files (paths; copied into the project library if outside it) and links ({url, title}) this post delivers. They show as chips the user opens in the reader, and stay in the library.' };
+const userCite = {
+  cite_ids: { type: 'array', items: { type: 'string' }, description: "Event ids of the user's own messages (from a wake) that this passes on: the receiver gets their exact words, as the user's." },
+  quote_user: { type: 'boolean', description: "Pass on the user's latest message to this thread (typed here, where you have no event id) with their exact words." },
+};
 const search = {
   name: 'project_search',
   description: "Search the project (plain text, no model): memory, shared notes, threads' reports, the project chat and other threads' conversations. Returns snippets with their source and thread. Use it before digging into setup, a build or a strange error, and before asking the coordinator.",
@@ -99,7 +107,7 @@ const withdrawDecision = {
 };
 
 const COORDINATOR = [
-  { name: 'post_message', description: 'Post a message to the user in the project chat. This is the only way the user sees what you say. Lead with the outcome or the ask; keep it short.', inputSchema: { type: 'object', properties: { text: { type: 'string', description: 'Markdown.' }, thread_id: { type: 'string', description: 'The thread this post is about, if one: the chat labels it with that thread.' }, thread_ids: { type: 'array', items: { type: 'string' }, description: 'Several threads this post is about (a joint report): labeled "N threads".' }, cite_ids: cite }, required: ['text'] } },
+  { name: 'post_message', description: 'Post a message to the user in the project chat. This is the only way the user sees what you say. Lead with the outcome or the ask; keep it short.', inputSchema: { type: 'object', properties: { text: { type: 'string', description: 'Markdown.' }, thread_id: { type: 'string', description: 'The thread this post is about, if one: the chat labels it with that thread.' }, thread_ids: { type: 'array', items: { type: 'string' }, description: 'Several threads this post is about (a joint report): labeled "N threads".' }, cite_ids: cite, attachments }, required: ['text'] } },
   {
     name: 'start_thread',
     description:
@@ -143,6 +151,29 @@ const COORDINATOR = [
   answerDecision,
   withdrawDecision,
   react,
+  unreact,
+  noReply,
+  editMessage,
+  {
+    name: 'schedule',
+    description: "Recurring or later work the user asked for (\"every weekday at 9, check CI\", \"tomorrow at 8, remind me about the release\"): each run wakes you with the prompt, as if the user had just asked. Times are in the user's time zone. list: true lists schedules; remove: true with id removes one; id with new fields replaces it.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: 'What to do each time, as the user would ask it.' },
+        title: { type: 'string' },
+        preset: { type: 'string', enum: ['once', 'hourly', 'daily', 'weekdays', 'weekly', 'custom'] },
+        time: { type: 'string', description: 'HH:MM (minute only for hourly).' },
+        weekday: { type: 'number', description: 'weekly: 0 Sunday to 6 Saturday.' },
+        cron: { type: 'string', description: 'custom: 5-field cron, in the user\'s time zone.' },
+        at: { type: 'string', description: 'once: ISO time.' },
+        id: { type: 'string' },
+        remove: { type: 'boolean' },
+        list: { type: 'boolean' },
+      },
+    },
+  },
+  { name: 'rename_thread', description: "Rename a thread when its goal changed or narrowed: 3 to 6 words, goal first, in the user's words.", inputSchema: { type: 'object', properties: { thread_id: { type: 'string' }, title: { type: 'string' } }, required: ['thread_id', 'title'] } },
   {
     name: 'follow_up',
     description: 'Record a promise to the user ("I\'ll tell you when both are done"). The engine wakes you when those threads settle, even after your conversation is reset.',
@@ -162,15 +193,19 @@ const THREAD = [
     name: 'post_message',
     description:
       'Post to your thread feed. kind=result when the task is done (what changed, where, how you checked), blocker when you cannot continue, question for something only the user can answer: these reach the coordinator. kind=progress only for a real milestone (limited; use update_checklist for steps).',
-    inputSchema: { type: 'object', properties: { text: { type: 'string', description: 'Markdown, short and concrete.' }, kind: { type: 'string', enum: ['result', 'blocker', 'question', 'progress'] } }, required: ['text', 'kind'] },
+    inputSchema: { type: 'object', properties: { text: { type: 'string', description: 'Markdown, short and concrete.' }, kind: { type: 'string', enum: ['result', 'blocker', 'question', 'progress'] }, attachments }, required: ['text', 'kind'] },
   },
-  { name: 'update_checklist', description: 'Show your progress as a checklist on your thread card. Send every step each time; exactly one in_progress while you work.', inputSchema: { type: 'object', properties: { title: { type: 'string' }, steps }, required: ['steps'] } },
+  { name: 'update_checklist', description: 'Show your progress as a checklist on your thread card. Send every step each time; exactly one in_progress while you work. start_new: true for the first checklist of a new task in this thread (e.g. after it was reopened for other work).', inputSchema: { type: 'object', properties: { title: { type: 'string' }, steps, start_new: { type: 'boolean' } }, required: ['steps'] } },
   decision,
   answerDecision,
   withdrawDecision,
-  { name: 'message_coordinator', description: 'Message the coordinator about something it must act on (not status: it sees your posts and checklist).', inputSchema: { type: 'object', properties: { text: { type: 'string' }, urgent: { type: 'boolean' } }, required: ['text'] } },
-  { name: 'message_thread', description: 'Message another thread, only one you depend on or that depends on you.', inputSchema: { type: 'object', properties: { thread_id: { type: 'string' }, text: { type: 'string' } }, required: ['thread_id', 'text'] } },
+  { name: 'message_coordinator', description: "Message the coordinator about something it must act on (not status: it sees your posts and checklist). When the user asks you for work outside your task (a separate thread), pass their request on with quote_user or cite_ids so the coordinator gets their own words.", inputSchema: { type: 'object', properties: { text: { type: 'string' }, urgent: { type: 'boolean' }, ...userCite }, required: ['text'] } },
+  { name: 'message_thread', description: 'Message another thread in this project directly, only when your work depends on its work or its work depends on yours (a change it builds on, a question only it can answer). Delivered when that thread is idle; reopens a resolved one. Not for status, and not a way to pass on approval.', inputSchema: { type: 'object', properties: { thread_id: { type: 'string' }, text: { type: 'string' }, ...userCite }, required: ['thread_id', 'text'] } },
   react,
+  unreact,
+  noReply,
+  editMessage,
+  { name: 'rename_thread', description: "Rename this thread when its goal changed or narrowed and the title no longer says what you work on: 3 to 6 words, goal first, sentence case, in the user's words.", inputSchema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] } },
   { name: 'set_reminder', description: 'Snooze yourself until a time (e.g. waiting for CI or a person); the reminder wakes you.', inputSchema: { type: 'object', properties: { minutes: { type: 'number' }, hours: { type: 'number' }, days: { type: 'number' }, at: { type: 'string' }, note: { type: 'string' } } } },
   {
     name: 'share',
@@ -184,7 +219,7 @@ const THREAD = [
         files: { type: 'array', items: { type: 'string' }, description: 'Repo-relative paths it is about: it reaches threads that changed them or whose brief names them.' },
         repo: { type: 'string', description: 'The repository it is about, when it names no files.' },
         durable: { type: 'boolean', description: 'Also save it to project memory (it then never expires).' },
-        for_coordinator: { type: 'boolean', description: 'The coordinator should see it too (when a specific thread must hear it).' },
+        for_coordinator: { type: 'boolean', description: 'The coordinator should see it too (it must act on it). To tell one specific thread, use message_thread instead.' },
         replaces: { type: 'string', description: 'Id of an earlier note this corrects or retracts.' },
       },
       required: ['note', 'kind'],

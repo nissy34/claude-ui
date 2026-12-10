@@ -4,10 +4,11 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { api, timeAgo } from '../api.js';
 import { Button, IconButton, Input, Menu, MenuItem, MenuSeparator, Modal, ModalBody, ModalHead, Spinner, Textarea, useDismiss } from '../ui/index.jsx';
 import { confirmDialog, promptDialog } from '../ui/dialogs.jsx';
-import { DecisionCard, Md, MemoryUpdate, PublishedCard, publishedDoc } from './ProjectCards.jsx';
+import { DecisionCard, Edited, Md, MemoryUpdate, PublishedCard, publishedDoc } from './ProjectCards.jsx';
 import { ProjectMemory } from './ProjectFiles.jsx';
 import { projectAction } from './useProject.js';
-import { AttachImageButton, ImageThumbs, TextWithImages, usePastedImages } from './pastedImages.jsx';
+import { AttachImageButton, ImageThumbs, PostAttachments, TextWithImages, usePastedImages } from './pastedImages.jsx';
+import { EditableUserMessage } from './UserMessageEdit.jsx';
 import { ProjectUsageRing } from './ProjectUsage.jsx';
 import PrBar, { repoLabels } from '../chat/PrBar.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
@@ -125,6 +126,7 @@ export function threadLine(t, decisions) {
     if (t.error) return t.error;
   }
   if (t.status === 'queued') return 'Queued: waiting for a free slot';
+  if (t.status === 'snoozed' && t.reminder?.at) return `Reminder ${new Date(t.reminder.at).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}${t.reminder.note ? `: ${plain(t.reminder.note)}` : ''}`;
   if (t.backgroundOnly) return `Working in the background: ${t.background} task${t.background === 1 ? '' : 's'} running`;
   if (t.stuck) return 'No activity for a while: open it to check, or nudge it';
   return t.lastPost ? plain(t.lastPost.text) : plain(t.checklist?.steps?.find((s) => s.status === 'in_progress')?.step || '');
@@ -259,7 +261,8 @@ function PinPicker({ project, onClose, onPick, onError }) {
 const GROUPS = [
   ['waiting', 'Waiting on you', ['waiting']],
   ['working', 'Working', ['working', 'queued', 'landing']],
-  ['idle', 'Idle', ['review', 'idle', 'snoozed']],
+  ['idle', 'Idle', ['review', 'idle']],
+  ['snoozed', 'Reminder set', ['snoozed']],
 ];
 
 function ThreadsList({ project, openThread }) {
@@ -331,6 +334,25 @@ export const librarySlug = (s) =>
  * What a thread made, oldest first, as reader items: pages it published (its feed's cards) and the
  * files it left in its library folder. Each carries the whole list, so the reader can step through it.
  */
+const clock = (ts) => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+/**
+ * Under your message in a thread's Conversation: whether it reached the thread yet. A message sent
+ * while the thread works waits for its current step (a command can take minutes), then is handed over
+ * mid-turn; what the thread writes stays in its work log until the turn ends, unless it posts.
+ */
+export function seenText(seen) {
+  if (!seen) return null;
+  if (seen.seenAt) return `Seen ${clock(seen.seenAt)}${seen.midTurn && !seen.replied && seen.working ? ', still working' : ''}`;
+  if (seen.queued) return seen.working ? 'Sent. It reads it after its current step' : 'Sent';
+  return null;
+}
+
+function SeenLine({ seen }) {
+  const text = seenText(seen);
+  return text ? <div className="pjp-seen">{text}</div> : null;
+}
+
 export function threadArtifacts(feed, files) {
   const list = [
     ...(feed || []).filter((e) => e.type === 'artifact.published').map((e) => ({ ...publishedDoc(e.body), at: Date.parse(e.ts) || 0 })),
@@ -444,7 +466,7 @@ function ThreadPane({ project, threadId, backLabel = 'Threads', onBack, onSelect
   const taRef = useRef(null);
   useEffect(() => (images.clear(), setQuote([])), [threadId]); // eslint-disable-line react-hooks/exhaustive-deps
   const post = (v) => api(`/api/cprojects/${project.id}/threads/${threadId}/message`, { method: 'POST', body: { text: v } });
-  const commands = useThreadCommands(project.id, threadId, t?.status);
+  const commands = useThreadCommands(project.id, threadId, t?.status, /^\s*\//.test(text));
   const slash = useSlashMenu({ commands, text, setText, taRef });
   // /btw and /claude-ui:why open here, like in a chat; every other command goes to the thread.
   const runLocal = async (v) => {
@@ -581,6 +603,15 @@ function ThreadPane({ project, threadId, backLabel = 'Threads', onBack, onSelect
               <button disabled={!prevId} onClick={() => (setMenu(false), openThread(prevId))}>Previous thread</button>
               <button disabled={!nextId} onClick={() => (setMenu(false), openThread(nextId))}>Next thread</button>
               <MenuSeparator />
+              <button
+                onClick={async () => {
+                  setMenu(false);
+                  const title = await promptDialog('Rename thread', t.title, { ok: 'Rename' });
+                  if (title?.trim() && title.trim() !== t.title) act('rename', { title: title.trim() });
+                }}
+              >
+                Rename…
+              </button>
               <button onClick={sideQuestion}>Side question…</button>
               <button
                 onClick={async () => {
@@ -646,11 +677,12 @@ function ThreadPane({ project, threadId, backLabel = 'Threads', onBack, onSelect
               );
             case 'user.message':
               return (
-                <div key={e.id} className="pjp-msg user">
+                <EditableUserMessage key={e.id} projectId={project.id} e={e} className="pjp-msg user" who="the thread" onError={onError}>
                   <div className="pjp-bubble">
                     <TextWithImages projectId={project.id} project={project} text={b.text} onOpen={docs?.isOpen ? docs.open : undefined} />
                   </div>
-                </div>
+                  <SeenLine seen={e.seen} />
+                </EditableUserMessage>
               );
             case 'session.message':
               return e.from?.id === threadId ? (
@@ -665,7 +697,12 @@ function ThreadPane({ project, threadId, backLabel = 'Threads', onBack, onSelect
                 </div>
               );
             case 'checklist.updated':
-              return null; // pinned above the composer
+              // Pinned above the composer; a new task in the thread shows where it begins.
+              return b.startNew ? (
+                <div key={e.id} className="pjp-note">
+                  New task{b.title ? `: ${b.title}` : ''}
+                </div>
+              ) : null;
             case 'artifact.published':
               return (
                 <div key={e.id} className="pjp-msg">
@@ -675,13 +712,29 @@ function ThreadPane({ project, threadId, backLabel = 'Threads', onBack, onSelect
             case 'thread.post':
               return (
                 <div key={e.id} className="pjp-msg">
+                  {b.replyTo?.length > 0 && <div className="pjp-fwd left">↳ Answering your message</div>}
                   {b.kind !== 'result' && <span className={`pk pk-${b.kind}`}>{b.kind}</span>}
-                  <Md text={b.text} />
+                  <Md text={b.text} onThread={(id) => project.threads.some((x) => x.id === id) && openThread(id)} />
+                  <Edited at={b.edited} />
+                  <PostAttachments project={project} attachments={b.attachments} onOpen={docs?.open} />
                   <div className="pjp-time">{new Date(e.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</div>
                 </div>
               );
             case 'decision.requested':
               return <DecisionCard key={e.id} projectId={project.id} decision={decisions[b.id]} threadTitle={t.title} onError={onError} />;
+            case 'thread.renamed':
+              return (
+                <div key={e.id} className="pjp-note">
+                  Renamed to “{b.title}”{e.from?.kind === 'user' ? ' by you' : ''}
+                </div>
+              );
+            case 'pr.comments':
+              if (!b.items?.length) return null;
+              return (
+                <div key={e.id} className="pjp-note">
+                  {b.items.length === 1 ? `New on the PR from @${b.items[0].author || 'someone'}` : `${b.items.length} new comments and reviews on the PR`}
+                </div>
+              );
             case 'pr.updated':
               if (b.quiet) return null;
               return (
@@ -842,9 +895,17 @@ const THREAD_LOCAL_COMMANDS = [
 // /clear would wipe the thread's brief and context without the project knowing: open the thread as a full chat for that.
 const THREAD_HIDDEN_COMMANDS = new Set(['btw', 'clear']);
 
-/** The thread's slash commands (the same list as its own chat), fetched again when it starts or stops working. */
-function useThreadCommands(projectId, threadId, status) {
+/**
+ * The thread's slash commands (the same list as its own chat), fetched again when it starts or stops
+ * working, and each time a "/" opens the menu (a plugin installed or a skill added meanwhile shows).
+ */
+function useThreadCommands(projectId, threadId, status, asking) {
   const [list, setList] = useState([]);
+  // Counts each time the menu opens: fetched then, not when it closes.
+  const [opened, setOpened] = useState(0);
+  useEffect(() => {
+    if (asking) setOpened((n) => n + 1);
+  }, [asking]);
   useEffect(() => {
     let stop = false;
     api(`/api/cprojects/${projectId}/threads/${threadId}/commands`)
@@ -853,7 +914,7 @@ function useThreadCommands(projectId, threadId, status) {
     return () => {
       stop = true;
     };
-  }, [projectId, threadId, status]);
+  }, [projectId, threadId, status, opened]);
   return useMemo(() => {
     // A /teams or /reload-mcp of the thread's own wins; ours is then /claude-ui:<name> (as in a chat).
     const own = new Set(list.filter((c) => c.name === 'teams' || c.name === 'reload-mcp').map((c) => c.name));

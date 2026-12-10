@@ -10,7 +10,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
-import { listEnvironments, createEnvironment, updateEnvironment, deleteEnvironment, getEnvironment, listFavorites, setFavorite } from './environments.js';
+import { listEnvironments, createEnvironment, updateEnvironment, deleteEnvironment, getEnvironment, sessionExtras, listFavorites, setFavorite } from './environments.js';
 import { prepareWorkspace, worktreesOf, cleanupWorktrees } from './workspace.js';
 import { checkClone, cloneRepo } from './clone.js';
 import { config, rootCaseWarning } from './config.js';
@@ -36,13 +36,18 @@ import { McpAdmin, onSignedIn, stopAllAdmins } from './mcp-admin.js';
 import { tokenKeeper } from './token-keeper.js';
 import { vault, originOf } from './vault.js';
 import { identifyLocalPage, isLocalPage } from './local-signin.js';
+import { adopt, localOrigin, tidyLocal, unusedIds, withMcp } from './local-logins.js';
 import { gatewayStatus, setGateway, gatewayModels, fixSettingsConflicts, importFromSettings, onGatewayChange, endFailover, startFailoverTimer, tokenStatus, setToken } from './gateway.js';
 import { getModels } from './models.js';
+import { folderCommands, forgetFolderCommands } from './chat.js';
 import { applyGitIdentity, gitIdentityStatus, setGitIdentity, onCoauthorChange } from './git-identity.js';
 import { sideChat } from './side-chat.js';
 import { openDiagnosis, diagnoseTool } from './diagnose.js';
 import { prStatus, mergeWhenReady } from './pr-status.js';
 import { rememberPr, startPrSweep, prOpts } from './pr-cache.js';
+import { setAutofix, startAutofixSweep } from './pr-autofix.js';
+import { chatPrefs, setChatPrefs } from './chat-prefs.js';
+import { mountChatFiles } from './chat-files.js';
 import * as schedules from './schedules.js';
 import * as notes from './notes.js';
 import { controlSession } from './session-control.js';
@@ -72,11 +77,11 @@ const distDir = path.resolve(__dirname, '..', 'dist');
 const app = express();
 if (config.trustProxy) app.set('trust proxy', 'loopback, linklocal, uniquelocal');
 app.disable('x-powered-by');
-// Library uploads (base64 in JSON) and the edit hook (a Write's whole file) may be bigger than everything else.
+// Library uploads (base64 in JSON), a new chat's first pictures and the edit hook (a Write's whole file) may be bigger than everything else.
 const jsonSmall = express.json({ limit: '1mb' });
 const jsonBig = express.json({ limit: '40mb' });
 // The project hook (after every tool call of a thread) needs no body, which can be a large tool result.
-app.use((req, res, next) => (req.path === '/internal/cproject/hook' ? next() : req.method === 'POST' && (/^\/api\/cprojects\/[^/]+\/library$/.test(req.path) || req.path === '/internal/cproject/edit') ? jsonBig(req, res, next) : jsonSmall(req, res, next)));
+app.use((req, res, next) => (req.path === '/internal/cproject/hook' || req.path === '/internal/chat/hook' ? next() : (req.method === 'POST' && (/^\/api\/cprojects\/[^/]+\/library$/.test(req.path) || req.path === '/internal/cproject/edit' || req.path === '/api/sessions')) || (req.method === 'PUT' && req.path === '/api/file') ? jsonBig(req, res, next) : jsonSmall(req, res, next)));
 app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -622,6 +627,35 @@ mountUpdateRoutes(app, { store });
 // Projects API (behind the login check above; the internal tool route checks its own token).
 mountProjectRoutes(app, { engine, store, resolveDir: (d) => resolveDir(d), wrap });
 
+// PostToolUse hook of a regular chat: hands Claude the user's messages typed while it works (steering).
+// The body (the tool's input and result) can be large and only agent_id matters, so read a little of it.
+app.post('/internal/chat/hook', (req, res) => {
+  const parts = [];
+  let size = 0;
+  req.on('data', (d) => {
+    size += d.length;
+    if (size <= 32 * 1024 * 1024) parts.push(d);
+  });
+  req.on('end', () => {
+    let out = {};
+    try {
+      const s = store.get(req.headers['x-cw-session']);
+      // Inside a subagent the context would go to the subagent: wait for the main conversation.
+      // A body too big to read counts as a subagent's (the message waits, it is never lost).
+      let inSubagent = true;
+      if (size <= 32 * 1024 * 1024) {
+        try {
+          inSubagent = !!JSON.parse(Buffer.concat(parts).toString('utf8'))?.agent_id;
+        } catch {}
+      }
+      out = s && typeof s.takeSteer === 'function' && !inSubagent ? s.takeSteer() : {};
+    } catch (e) {
+      console.warn('chat hook:', e.message);
+    }
+    res.json(out);
+  });
+});
+
 // ---------- helpers ----------
 function resolveDir(input) {
   if (typeof input !== 'string' || !input) throw new Error('cwd is required');
@@ -1035,9 +1069,16 @@ app.post(
     if (parentId && store.get(parentId)) s.meta.parentId = parentId;
     // An environment's setup script runs in the chat's folder first; messages wait in the queue.
     if (environment?.setupScript?.trim() && s.meta.kind === 'chat' && !resume && !noFolder) runEnvSetup(s, environment);
-    // The first message, typed in the New chat composer.
-    if (typeof prompt === 'string' && prompt.trim() && s.meta.kind === 'chat') {
-      s.submit({ text: prompt });
+    // The first message, typed in the New chat composer, with its pictures and files.
+    if (s.meta.kind === 'chat') {
+      const images = (Array.isArray(req.body?.images) ? req.body.images : [])
+        .filter((im) => im && /^image\/(png|jpeg|gif|webp)$/.test(im.media_type) && typeof im.data === 'string')
+        .slice(0, 10)
+        .map(({ media_type, data }) => ({ media_type, data }));
+      const files = takeDraftUploads(req.body?.uploadDraft, req.body?.uploadNames, s.id);
+      const typed = typeof prompt === 'string' ? prompt.trim() : '';
+      const text = typed + (files.length ? `${typed ? '\n\n' : ''}Attached files:\n${files.map((f) => `- ${f}`).join('\n')}` : '');
+      if (text || images.length) s.submit({ text, images });
     }
     store.save();
     res.json({ session: s.toJSON() });
@@ -1231,6 +1272,15 @@ app.post(
     res.json({ ok: true });
   })
 );
+// The context window by category (Desktop's Context card, the CLI's /context).
+app.get(
+  '/api/sessions/:id/context',
+  wrap(async (req, res) => {
+    const s = chatSession(req);
+    if (!s.proc) return res.json({ idle: true });
+    res.json(await s.control({ subtype: 'get_context_usage', detail: 'summary' }, 10_000));
+  })
+);
 app.get('/api/sessions/:id/tasks', wrap(async (req, res) => res.json({ tasks: chatSession(req).tasksSummary() })));
 app.get('/api/sessions/:id/tasks/:task/output', wrap(async (req, res) => res.json(await chatSession(req).taskOutput(req.params.task))));
 app.post('/api/sessions/:id/tasks/:task/stop', wrap(async (req, res) => (await chatSession(req).stopTask(req.params.task), res.json({ ok: true }))));
@@ -1353,14 +1403,26 @@ async function localIdentity(url) {
 browser.setAutofill(async (url) => {
   if (!isLocalPage(url)) return vault().lookup(url);
   const who = await localIdentity(url);
-  return who ? vault().lookup(`mcp:${who.key}`) : { state: 'none' };
+  if (!who) return { state: 'none' };
+  // Saved before entries were keyed by name: the same command still runs, so it's this server's.
+  if (who.name && vault().hasSite(`mcp:${who.key}`)) {
+    const old = vault().status().sites.find((x) => x.origin === `mcp:${who.key}`);
+    adopt(vault(), old.origin, localOrigin(who), old.label === who.command ? who.name : undefined); // a label you chose stays
+  }
+  return vault().lookup(localOrigin(who));
 }, localIdentity);
 vault().onChange(() => {
   emitUi({ t: 'saved-logins' });
   browser.refillSignins();
 });
 const unlockFails = { n: 0, until: 0 };
-app.get('/api/saved-logins', (req, res) => res.json(vault().status()));
+// Local MCP entries: old ones move to their server's name, and each says if its server still exists.
+const savedStatus = () => {
+  tidyLocal(vault());
+  return withMcp(vault().status());
+};
+tidyLocal(vault());
+app.get('/api/saved-logins', (req, res) => res.json(savedStatus()));
 app.post(
   '/api/saved-logins/:action',
   wrap(async (req, res) => {
@@ -1370,7 +1432,8 @@ app.post(
     if (act === 'unlock' || act === 'passphrase') {
       if (Date.now() < unlockFails.until) throw new Error(`Too many wrong passphrases. Try again in ${Math.ceil((unlockFails.until - Date.now()) / 1000)} s.`);
       try {
-        res.json(act === 'unlock' ? v.unlock(b.passphrase) : v.changePassphrase(b.passphrase, b.newPassphrase));
+        (act === 'unlock' ? v.unlock(b.passphrase) : v.changePassphrase(b.passphrase, b.newPassphrase));
+        res.json(savedStatus());
         unlockFails.n = 0;
       } catch (e) {
         if (/Wrong passphrase/.test(e.message) && ++unlockFails.n >= 5) unlockFails.until = Date.now() + 30_000 * 2 ** Math.min(unlockFails.n - 5, 6);
@@ -1378,9 +1441,9 @@ app.post(
       }
       return;
     }
-    if (act === 'setup') return res.json(v.setup(b.passphrase, { remember: !!b.remember }));
-    if (act === 'lock') return res.json(v.lock());
-    if (act === 'remember') return res.json(v.remember(!!b.remember));
+    if (act === 'setup') return res.json((v.setup(b.passphrase, { remember: !!b.remember }), savedStatus()));
+    if (act === 'lock') return res.json((v.lock(), savedStatus()));
+    if (act === 'remember') return res.json((v.remember(!!b.remember), savedStatus()));
     if (act === 'save') {
       let origin = b.origin;
       // From the sign-in window on a local page: the server works out which MCP server it is.
@@ -1391,16 +1454,21 @@ app.post(
         if (isLocalPage(url)) {
           const who = await localIdentity(url);
           if (!who) throw new Error("Couldn't tell which MCP server shows this page, so its password can't be saved. Only pages served by an MCP server that a chat started can be.");
-          origin = `mcp:${who.key}`;
-          b.label ||= who.command;
+          origin = localOrigin(who);
+          b.label ||= who.name || who.command;
+          b.exact = !who.name;
         } else origin = url;
-      } else if (!b.id && (/^mcp:/.test(String(origin || '')) || /^(127\.0\.0\.1|localhost|\[::1\])$/.test(loopHost(origin)))) throw new Error("Save a local sign-in (127.0.0.1) from its page in the sign-in window: it is matched by the MCP server that shows it, not its address");
-      return res.json(v.save({ id: b.id ? String(b.id) : undefined, origin, label: b.label, username: b.username, password: b.password }));
+      } else if (b.id && v.status().sites.find((x) => x.id === String(b.id))?.origin.startsWith('mcp:')) origin = v.status().sites.find((x) => x.id === String(b.id)).origin; // editing keeps which MCP server it is for
+      else if (/^mcp:/.test(String(origin || '')) || /^(127\.0\.0\.1|localhost|\[::1\])$/.test(loopHost(origin))) throw new Error("Save a local sign-in (127.0.0.1) from its page in the sign-in window: it is matched by the MCP server that shows it, not its address");
+      v.save({ id: b.id ? String(b.id) : undefined, origin, label: b.label, username: b.username, password: b.password, exact: !!b.exact && !!b.tab });
+      return res.json(savedStatus());
     }
-    if (act === 'remove') return res.json(v.remove(String(b.id || '')));
+    if (act === 'remove') return res.json((v.remove(String(b.id || '')), savedStatus()));
+    // Entries for MCP servers that are no longer in any config, and old ones tied to a command no server runs.
+    if (act === 'prune') return res.json((v.removeMany(unusedIds(v.status())), savedStatus()));
     if (act === 'reset') {
       if (b.confirm !== 'forget') throw new Error('Confirm with "forget"');
-      return res.json(v.reset());
+      return res.json((v.reset(), savedStatus()));
     }
     throw new Error('Unknown action');
   })
@@ -1459,7 +1527,8 @@ app.get(
     const s = getSession(req);
     const { folders, ...st } = await prStatus(s.meta.cwd, prOpts(s, { linked: true })); // folders: server paths, server-side only
     rememberPr(s, st, store);
-    res.json(st);
+    const a = s.meta.autofix;
+    res.json({ ...st, autofix: a?.on ? { url: a.url, on: true, error: a.error || null } : null });
   })
 );
 app.post(
@@ -1470,6 +1539,20 @@ app.post(
     rememberPr(s, st, store);
     res.json(st);
   })
+);
+
+app.post(
+  '/api/sessions/:id/pr/autofix',
+  wrap(async (req, res) => {
+    const s = getSession(req);
+    res.json(await setAutofix(s, store, { url: req.body?.url, number: req.body?.number, on: !!req.body?.on }));
+  })
+);
+
+app.get('/api/chat-prefs', (req, res) => res.json(chatPrefs()));
+app.put(
+  '/api/chat-prefs',
+  wrap(async (req, res) => res.json(setChatPrefs(req.body || {})))
 );
 
 // Side chat: streams the answer as NDJSON lines ({d: text} … then {done} or {error}).
@@ -1520,6 +1603,32 @@ app.get(
   })
 );
 
+mountChatFiles(app, { wrap, getSessionById, workRoots, pickRoot });
+
+// Add (or take away) a folder in a running chat, like Desktop's "Add folder": Claude gets it with
+// --add-dir. The CLI only reads that at launch, so the process restarts when its turn ends.
+app.post(
+  '/api/sessions/:id/folders',
+  wrap(async (req, res) => {
+    const s = getSession(req);
+    if (s.meta.kind !== 'chat' || s.meta.cproject) throw new Error('Folders can be added to chats only');
+    const cur = Array.isArray(s.meta.addDirs) ? s.meta.addDirs : sessionExtras({ ...s.meta, addDirs: undefined }).addDirs;
+    let dirs = [...cur];
+    if (req.body?.add) {
+      const d = resolveDir(String(req.body.add));
+      if (!fs.existsSync(d) || !fs.statSync(d).isDirectory()) throw new Error(`No folder at ${d}`);
+      if (d !== s.meta.cwd && !dirs.includes(d)) dirs.push(d);
+    }
+    if (req.body?.remove) dirs = dirs.filter((d) => d !== req.body.remove);
+    s.meta.addDirs = dirs;
+    store.save();
+    s.restartForEnv();
+    s.record({ k: 'notice', text: req.body?.add ? `Added folder ${dirs[dirs.length - 1]}. Claude can use it from the next message.` : `Removed folder ${req.body.remove}.` });
+    s.broadcastState();
+    res.json({ folders: dirs });
+  })
+);
+
 // ---------- built-in browser (the user's view of Claude's tab) ----------
 const browserTabOf = (req) => (browser.isSigninId(req.params.id) ? req.params.id : getSession(req).id);
 app.get('/api/signin-pages', (req, res) => res.json({ pages: browser.signinList() }));
@@ -1545,7 +1654,7 @@ app.post(
   wrap(async (req, res) => {
     browserTabOf(req);
     const out = await browser.run(req.params.id, req.params.op, { ...(req.body || {}), quiet: true });
-    res.json({ ...(out.url ? { url: out.url, title: out.title } : out), state: await browser.state(req.params.id) });
+    res.json({ ...(out.url && !out.element ? { url: out.url, title: out.title } : out), state: await browser.state(req.params.id) });
   })
 );
 
@@ -1674,6 +1783,29 @@ app.post(
 // Structured management of MCP servers, plugins and skills.
 const optCwd = (v) => (v ? resolveDir(v) : null);
 app.get('/api/claude/models', wrap(async (req, res) => res.json({ models: await getModels() })));
+// The / menu on the New chat page, before a chat (and its CLI) exists: the commands and skills
+// for the folder it will start in (an environment's first folder; the scratch folder for "No folder").
+app.get(
+  '/api/commands',
+  wrap(async (req, res) => {
+    let dir;
+    let addDirs = [];
+    if (req.query.envId) {
+      // Like POST /api/sessions: an environment's folders aren't held to the projects root, and its
+      // other folders are --add-dir (their skills count too). A folder that isn't there yet: no list.
+      const env = getEnvironment(String(req.query.envId));
+      if (!env) throw new Error('That environment no longer exists');
+      const real = (p) => (p && fs.existsSync(p) ? fs.realpathSync(p) : null);
+      if (!env.folders.length) dir = fs.realpathSync(config.scratchDir);
+      else {
+        dir = real(env.folders[0].path);
+        if (!dir) return res.json({ cwd: null, commands: [] });
+        addDirs = env.folders.slice(1).map((f) => real(f.path)).filter(Boolean);
+      }
+    } else dir = req.query.cwd ? resolveDir(String(req.query.cwd)) : fs.realpathSync(config.scratchDir);
+    res.json({ cwd: dir, commands: await folderCommands(dir, addDirs) });
+  })
+);
 app.get('/api/claude/mcp-servers', wrap(async (req, res) => res.json(await admin.mcpServers(optCwd(req.query.cwd)))));
 app.post(
   '/api/claude/mcp-servers/:action',
@@ -1701,6 +1833,31 @@ app.post(
  *  reload: the Reload buttons: one server, or reload + reconnect all
  * Returns { chats, deferred }: how many chats took it, and how many wait for their turn to end.
  */
+/** Plugins or skills changed in Settings: every running chat reloads its plugins and skills (reload_plugins, no reconnects). */
+/** applyPluginChange in the background (Settings answers at once; each chat notes the result). */
+function applyPluginChangeSoon(why, reconnect = false) {
+  applyPluginChange(why, reconnect).catch((e) => console.error('plugin reload failed:', e.message));
+}
+
+async function applyPluginChange(why = 'plugins', reconnect = false) {
+  const chats = [...store.sessions.values()].filter((s) => s.meta.kind === 'chat' && s.proc && !s.meta.diagnose && !s.meta.assistant);
+  const out = { chats: 0, deferred: 0, failed: 0 };
+  await Promise.all(
+    chats.map(async (s) => {
+      try {
+        const r = await s.reloadMcp(null, { reconnect, why });
+        if (r?.running) r.deferred ? out.deferred++ : out.chats++;
+      } catch (e) {
+        out.failed++;
+        s.mcpNotice(`Could not reload plugins: ${e.message}`, 'error');
+      }
+    })
+  );
+  // The Settings page's background Claude lists plugin MCP servers too.
+  await Promise.all(McpAdmin.all().filter((a) => a.proc).map((a) => a.mcpReload(null, { reconnect }).catch(() => {})));
+  return out;
+}
+
 async function applyMcpChange({ action, name, enabled, cwd }) {
   const chats = [...store.sessions.values()].filter((s) => s.meta.kind === 'chat' && s.proc && !s.meta.diagnose && !s.meta.assistant);
   const hosts = [...chats, ...McpAdmin.all().filter((a) => a.proc)];
@@ -1732,8 +1889,30 @@ async function applyMcpChange({ action, name, enabled, cwd }) {
 }
 app.get('/api/claude/plugins-full', wrap(async (req, res) => res.json(await admin.plugins())));
 app.post('/api/claude/plugins/config', wrap(async (req, res) => res.json(await admin.pluginConfigGet(req.body || {}))));
-app.post('/api/claude/plugins/config/save', wrap(async (req, res) => res.json(await admin.pluginConfigSet(req.body || {}))));
-app.post('/api/claude/plugins/action', wrap(async (req, res) => res.json(await admin.pluginAction(req.body || {}))));
+app.post(
+  '/api/claude/plugins/config/save',
+  wrap(async (req, res) => {
+    const r = await admin.pluginConfigSet(req.body || {});
+    // Plugin options feed its MCP servers (${user_config.KEY}): open chats reconnect plugin servers.
+    applyPluginChangeSoon('plugins', 'plugins');
+    res.json(r);
+  })
+);
+app.post(
+  '/api/claude/plugins/action',
+  wrap(async (req, res) => {
+    const b = req.body || {};
+    const r = await admin.pluginAction(b);
+    // Installing, removing, turning on/off or updating a plugin changes skills, commands and maybe
+    // MCP servers: open chats and threads reload their plugins now (the conversation goes on), so
+    // the plugin's skills show in their / menu without a new chat. An update or re-enable also
+    // reconnects plugin servers they already had, so new files apply. Runs after the answer: a
+    // busy or slow chat must not hold up Settings.
+    forgetFolderCommands();
+    applyPluginChangeSoon('plugins', ['update', 'enable'].includes(b.action) ? 'plugins' : false);
+    res.json(r);
+  })
+);
 app.post('/api/claude/marketplaces/action', wrap(async (req, res) => res.json(await admin.marketplaceAction(req.body || {}))));
 app.get('/api/claude/skills', wrap(async (req, res) => res.json({ skills: admin.skills(optCwd(req.query.cwd)) })));
 app.post(
@@ -1742,9 +1921,66 @@ app.post(
     const b = req.body || {};
     const fn = { get: admin.skillGet, save: admin.skillSave, toggle: admin.skillToggle, delete: admin.skillDelete }[req.params.action];
     if (!fn) throw new Error('Unknown action');
-    res.json(fn(optCwd(b.cwd), b));
+    const r = fn(optCwd(b.cwd), b);
+    if (req.params.action === 'get') return res.json(r);
+    // The CLI doesn't notice every skill change by itself (a skills folder made after it started):
+    // open chats reload so the / menu and Claude's skill list match Settings.
+    forgetFolderCommands();
+    applyPluginChangeSoon('skills');
+    res.json(r);
   })
 );
+
+// Files added on the New chat page before the chat exists wait in uploads/draft-<id>/; creating
+// the chat moves the ones still attached into its own uploads folder.
+const draftDir = (id) => (typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id) ? path.join(config.dataDir, 'uploads', `draft-${id}`) : null);
+app.post(
+  '/api/uploads/draft/:id',
+  express.raw({ type: () => true, limit: '50mb' }),
+  wrap(async (req, res) => {
+    const dir = draftDir(req.params.id);
+    if (!dir) throw new Error('Bad draft id');
+    res.json(saveUpload(dir, req.headers['x-filename'], req.body));
+  })
+);
+function takeDraftUploads(id, names, sid) {
+  const dir = draftDir(id);
+  if (!dir || !Array.isArray(names) || !fs.existsSync(dir)) return [];
+  const dest = path.join(config.dataDir, 'uploads', sid);
+  fs.mkdirSync(dest, { recursive: true });
+  const out = [];
+  for (const n of names) {
+    const name = typeof n === 'string' ? path.basename(n) : '';
+    const from = name && path.join(dir, name);
+    if (!from || !fs.existsSync(from)) continue;
+    let to = path.join(dest, name);
+    for (let i = 1; fs.existsSync(to); i++) to = path.join(dest, `${i}-${name}`);
+    try {
+      fs.renameSync(from, to);
+    } catch {
+      try {
+        fs.copyFileSync(from, to); // another device or a held file: copy it instead
+      } catch {
+        continue;
+      }
+    }
+    out.push(to);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+  return out;
+}
+function saveUpload(dir, rawName, body) {
+  let raw = String(rawName || 'file');
+  try {
+    raw = decodeURIComponent(raw);
+  } catch {}
+  const name = path.basename(raw).replace(/[^\w.\- ]/g, '_').slice(0, 120) || 'file';
+  fs.mkdirSync(dir, { recursive: true });
+  let target = path.join(dir, name);
+  for (let i = 1; fs.existsSync(target); i++) target = path.join(dir, `${i}-${name}`);
+  fs.writeFileSync(target, body);
+  return { path: target, name: path.basename(target), size: body.length };
+}
 
 // Attachments: stored outside the project and exposed to Claude with --add-dir.
 app.post(
@@ -1752,17 +1988,7 @@ app.post(
   express.raw({ type: () => true, limit: '50mb' }),
   wrap(async (req, res) => {
     const s = getSession(req);
-    let raw = String(req.headers['x-filename'] || 'file');
-    try {
-      raw = decodeURIComponent(raw);
-    } catch {}
-    const name = path.basename(raw).replace(/[^\w.\- ]/g, '_').slice(0, 120) || 'file';
-    const dir = path.join(config.dataDir, 'uploads', s.id);
-    fs.mkdirSync(dir, { recursive: true });
-    let target = path.join(dir, name);
-    for (let i = 1; fs.existsSync(target); i++) target = path.join(dir, `${i}-${name}`);
-    fs.writeFileSync(target, req.body);
-    res.json({ path: target, name: path.basename(target), size: req.body.length });
+    res.json(saveUpload(path.join(config.dataDir, 'uploads', s.id), req.headers['x-filename'], req.body));
   })
 );
 
@@ -1896,7 +2122,12 @@ function handleEvents(ws) {
   ws.send(JSON.stringify({ t: 'cprojects', projects: engine.list(), changed: [] }));
   ws.on('message', (raw) => {
     try {
-      if (JSON.parse(raw)?.t === 'presence') attention.seen();
+      const msg = JSON.parse(raw);
+      if (msg?.t === 'presence') {
+        attention.seen();
+        // Projects: the presence line of wakes (here or away, which project or thread is open, local time).
+        engine.seen({ tz: msg.tz, hash: msg.hash });
+      }
     } catch {}
   });
   const ping = setInterval(() => ws.readyState === 1 && ws.ping(), 25_000);
@@ -1973,6 +2204,7 @@ function handleChat(ws, s) {
       else if (msg.t === 'resume') await s.resume();
       else if (msg.t === 'effort') await s.setEffort(msg.effort);
       else if (msg.t === 'edit') await s.editMessage(msg);
+      else if (msg.t === 'retry') await s.retry(msg);
     } catch (e) {
       ws.send(JSON.stringify({ t: 'error', error: e.message }));
     }
@@ -2003,6 +2235,7 @@ if (config.schedules) schedules.startScheduler(async (t) => {
 await store.ready;
 server.listen(config.port, config.host, () => {
   startPrSweep(store);
+  startAutofixSweep(store);
   tokenKeeper.start();
   startCleanup();
   startFailoverTimer();

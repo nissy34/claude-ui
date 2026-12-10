@@ -103,6 +103,7 @@ export function SiteForm({ initial, tab, post, onError, onDone }) {
 }
 
 const hostOf = (o) => {
+  if (/^mcp:server\//.test(o)) return 'MCP server';
   if (/^mcp:/.test(o)) return 'local MCP page';
   try {
     return new URL(o).host;
@@ -116,13 +117,14 @@ export default function SavedLogins({ onError }) {
   const [edit, setEdit] = useState(null);
   const act = (a, b) => post(a, b).catch(onError);
   if (!s) return null;
+  const unused = s.sites.filter((x) => x.mcp?.unused).length;
   return (
     <div className="saved-logins">
       <div className="set-row">
         <div className="set-label">
           Saved passwords for sign-in pages
           <div className="desc">
-            When a company sign-in page (SSO) opens in the sign-in window, its saved username and password are filled in and sent, only on the exact site you saved them for. An MCP server's own sign-in page on this machine (127.0.0.1) is matched by the MCP server that serves it instead, so save those from the sign-in window. MFA stays with you. Passwords are encrypted on the server, never shown again, and never given to Claude; Claude's own browser tabs never get them.
+            When a company sign-in page (SSO) opens in the sign-in window, its saved username and password are filled in and sent, only on the exact site you saved them for. An MCP server's own sign-in page on this machine (127.0.0.1) is matched by the MCP server that serves it instead, by its name in your MCP settings, so it keeps working when the server's version changes. Save those from the sign-in window. MFA stays with you. Passwords are encrypted on the server, never shown again, and never given to Claude; Claude's own browser tabs never get them.
           </div>
         </div>
         <div className="set-ctl fields sm">
@@ -168,6 +170,8 @@ export default function SavedLogins({ onError }) {
                   {site.label} <span className="tag">{hostOf(site.origin)}</span>
                 </div>
                 <div className="item-sub full">{s.unlocked ? `${site.username} · password saved` : 'Locked'}</div>
+                {site.mcp?.unused && <div className="item-sub full warn">{site.mcp.name ? `No MCP server named ${site.mcp.name} is set up anymore.` : 'Saved for one exact version of an MCP server command, and no configured MCP server runs it now.'}</div>}
+                {site.mcp?.exact && !site.mcp.unused && <div className="item-sub full">Saved for this exact command. It moves to the server's name the next time its sign-in page opens.</div>}
               </div>
               {s.unlocked && (
                 <Button size="sm" variant="ghost" onClick={() => setEdit(site)}>
@@ -181,6 +185,13 @@ export default function SavedLogins({ onError }) {
           )
         )}
       </div>
+      {unused > 0 && (
+        <div className="saved-prune">
+          <Button size="sm" variant="ghost" onClick={() => act('prune')}>
+            Remove {unused} unused MCP {unused === 1 ? 'entry' : 'entries'}
+          </Button>
+        </div>
+      )}
       {s.setUp && s.unlocked && (edit === 'new' ? <SiteForm post={post} onError={onError} onDone={() => setEdit(null)} /> : <Button size="sm" onClick={() => setEdit('new')}>Add a sign-in</Button>)}
     </div>
   );

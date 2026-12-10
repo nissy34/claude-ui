@@ -4,6 +4,7 @@
 // Reload buttons and /reload-mcp do the same on demand. Uses the REAL Claude CLI (what the CLI does
 // with reload_plugins / mcp_reconnect / mcp_toggle is the point), but only its control requests, so
 // no sign-in or model call is needed. Skips when `claude` isn't installed.
+// Also: plugins installed in Settings or a terminal, and new skill folders, reach the / menu.
 // Run: npm run build && node scripts/test-mcp-reload.mjs   (SHOTS=<dir> saves screenshots)
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -172,7 +173,7 @@ try {
   await page.keyboard.press('Escape');
   await page.keyboard.type('-mcp');
   await page.keyboard.press('Enter');
-  const n = page.locator('.notice', { hasText: /Reloaded \d+ MCP servers.*added gamma/ });
+  const n = page.locator('.notice', { hasText: /Reloaded plugins, skills and \d+ MCP servers.*added gamma/ });
   await n.waitFor({ timeout: 30_000 });
   check(true, '/reload-mcp reloads and says gamma was added: ' + (await n.innerText()));
   list = await status();
@@ -186,6 +187,73 @@ try {
   await shot(page, 'chat-notices');
   const end = (await api('/api/sessions')).sessions.find((x) => x.id === c.id);
   check(end.claudeSessionId === pid.claudeSessionId, 'still the same Claude session', end.claudeSessionId);
+
+  console.log('Plugins and skills reach the open chat without a restart');
+  // A local marketplace with one plugin that has a skill and a command.
+  const mkt = path.join(tmp, 'mkt');
+  const plug = path.join(mkt, 'plugins', 'hello');
+  fs.mkdirSync(path.join(mkt, '.claude-plugin'), { recursive: true });
+  fs.mkdirSync(path.join(plug, '.claude-plugin'), { recursive: true });
+  fs.mkdirSync(path.join(plug, 'skills', 'hello-skill'), { recursive: true });
+  fs.mkdirSync(path.join(plug, 'commands'), { recursive: true });
+  fs.writeFileSync(path.join(mkt, '.claude-plugin', 'marketplace.json'), JSON.stringify({ name: 'testmkt', owner: { name: 't' }, plugins: [{ name: 'hello', source: './plugins/hello', description: 'test' }, { name: 'bye', source: './plugins/bye', description: 'test' }] }));
+  fs.writeFileSync(path.join(plug, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'hello', version: '1.0.0', description: 'test plugin' }));
+  fs.writeFileSync(path.join(plug, 'skills', 'hello-skill', 'SKILL.md'), '---\nname: hello-skill\ndescription: Says hello for tests\n---\nSay hello.\n');
+  fs.writeFileSync(path.join(plug, 'commands', 'hi.md'), '---\ndescription: hi command\n---\nSay hi.\n');
+  const bye = path.join(mkt, 'plugins', 'bye');
+  fs.mkdirSync(path.join(bye, '.claude-plugin'), { recursive: true });
+  fs.mkdirSync(path.join(bye, 'skills', 'bye-skill'), { recursive: true });
+  fs.writeFileSync(path.join(bye, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'bye', version: '1.0.0', description: 'test plugin' }));
+  fs.writeFileSync(path.join(bye, 'skills', 'bye-skill', 'SKILL.md'), '---\nname: bye-skill\ndescription: Says bye for tests\n---\nSay bye.\n');
+  await api('/api/claude/marketplaces/action', { method: 'POST', body: { action: 'add', source: mkt } });
+  const menuNames = async (typed) => {
+    await box.click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.type(typed);
+    await menu.waitFor({ timeout: 5_000 }).catch(() => null);
+    const names = await menu.locator('.cm-label').allInnerTexts().catch(() => []);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.press('Backspace');
+    return names;
+  };
+  check(!(await menuNames('/hello')).includes('hello:hello-skill'), 'before: no hello skill in the / menu');
+  r = await api('/api/claude/plugins/action', { method: 'POST', body: { action: 'install', id: 'hello@testmkt', scope: 'user' } });
+  check(!!r.out, 'installing a plugin in Settings answers at once (open chats reload in the background)', r);
+  await page.locator('.notice', { hasText: /Plugins updated from Settings\. New in the \/ menu: .*\/hello:hello-skill/ }).waitFor({ timeout: 15_000 });
+  check(true, 'the chat says which skills and commands are new');
+  const after = await menuNames('/hello');
+  check(after.includes('hello:hello-skill') && after.includes('hello:hi'), 'the plugin skill and command are in the / menu', after);
+  await shot(page, 'plugin-skill-menu');
+
+  // Installed in a terminal: /reload-mcp picks it up (the CLI reports the new list).
+  execFileSync(bin, ['plugin', 'install', 'bye@testmkt'], { env, cwd: repo });
+  await box.click();
+  await page.keyboard.type('/reload-mcp');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Enter');
+  await page.locator('.notice', { hasText: /New in the \/ menu: \/bye:bye-skill/ }).waitFor({ timeout: 30_000 });
+  check((await menuNames('/bye')).includes('bye:bye-skill'), '/reload-mcp after a terminal install: bye:bye-skill is in the / menu');
+
+  // A skill folder added by hand: the CLI watches skill folders, the menu follows on its own.
+  fs.mkdirSync(path.join(env.CLAUDE_CONFIG_DIR, 'skills', 'mine-skill'), { recursive: true });
+  fs.writeFileSync(path.join(env.CLAUDE_CONFIG_DIR, 'skills', 'mine-skill', 'SKILL.md'), '---\nname: mine-skill\ndescription: mine\n---\nhi\n');
+  const mine = await until(async () => ((await menuNames('/mine')).includes('mine-skill') ? true : null), 20_000, 'mine-skill in the menu').catch(() => false);
+  check(mine, 'a new skill folder shows in the / menu without a reload');
+
+  // A skill made in Settings > Skills: open chats reload and list it.
+  r = await api('/api/claude/skills/save', { method: 'POST', body: { cwd: repo, scope: 'user', id: 'settings-skill', create: true, content: '---\nname: settings-skill\ndescription: made in Settings\n---\nhi\n' } });
+  const made = await until(async () => ((await menuNames('/settings')).includes('settings-skill') ? true : null), 15_000, 'settings-skill in the menu').catch(() => false);
+  check(made, 'a skill saved in Settings shows in the / menu');
+
+  r = await api('/api/claude/plugins/action', { method: 'POST', body: { action: 'uninstall', id: 'hello@testmkt', scope: 'user' } });
+  const gone = await until(async () => (!(await menuNames('/hello')).includes('hello:hello-skill') ? true : null), 10_000, 'hello gone').catch(() => false);
+  check(gone, 'uninstalling it in Settings takes it out of the / menu');
+  const fresh = await api(`/api/commands?cwd=${encodeURIComponent(repo)}`).catch(() => null);
+  check(!fresh || !(fresh.commands || []).some((x) => x.name === 'hello:hello-skill'), 'the New chat page list forgets it too', fresh?.commands?.map((x) => x.name));
+  const still = (await api('/api/sessions')).sessions.find((x) => x.id === c.id);
+  check(still.claudeSessionId === pid.claudeSessionId, 'still the same Claude session', still.claudeSessionId);
 
   console.log('A chat that is not running');
   await api(`/api/sessions/${c.id}/kill`, { method: 'POST', body: {} }).catch(() => null);

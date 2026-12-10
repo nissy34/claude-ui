@@ -45,6 +45,8 @@ jobs:
         run: npm run test:git-identity
       - name: Chat-to-chat messaging test
         run: npm run test:sessions
+      - name: Bypass permissions mid-chat
+        run: npm run test:bypass-mode
       - name: PR status tests
         run: npm run test:pr
       - name: Project environment tests
@@ -75,6 +77,12 @@ jobs:
         run: CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)" npm run test:thread-perms
       - name: Any file attached in project threads and chat
         run: CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)" npm run test:project-files
+      - name: Attachments can be removed from every composer
+        run: CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)" npm run test:attach-remove
+      - name: Typed text keeps full width with a file attached
+        run: CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)" npm run test:composer-attach-layout
+      - name: Edit your own messages in threads and the project chat
+        run: CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)" npm run test:message-edit
       - name: Upload screenshots on failure
         if: failure()
         uses: actions/upload-artifact@v4

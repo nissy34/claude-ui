@@ -83,6 +83,71 @@ v.unlock('new passphrase!');
 check(v.lookup('https://login.example.com/').password === PASSWORD, 'passphrase change keeps the passwords');
 check(originOf('login.example.com') === 'https://login.example.com' && originOf('ftp://x') === null, 'originOf handles bare hosts and refuses other schemes');
 
+console.log('Local MCP entries keyed by server name');
+{
+  const { runsConfig } = await import('../server/local-signin.js');
+  const { labelMatches, tidyLocal, withMcp, unusedIds } = await import('../server/local-logins.js');
+  const kd = { command: 'uv', args: ['tool', 'uvx', '--from', 'git+https://github.example.com/org/kubectl-deployer-mcp.git@65ce33c6474bacf9f78b2f0cdca65d74194c', 'kubectl-deployer-mcp'], env: { CLUSTER: 'prod' } };
+  const argv = ['uv', ...kd.args];
+  check(runsConfig(argv, { CLUSTER: 'prod' }, kd), 'a process matches its configured command, args and env');
+  check(!runsConfig(argv, { CLUSTER: 'dev' }, kd), 'the same command with other env values is another server');
+  check(!runsConfig([...argv, 'x'], { CLUSTER: 'prod' }, kd) && !runsConfig(['evil', ...kd.args], { CLUSTER: 'prod' }, kd), 'other args or another program do not match');
+  check(runsConfig(['node', '/usr/bin/npx', '-y', 'pkg'], { TOKEN: 't' }, { command: 'npx', args: ['-y', 'pkg'], env: { TOKEN: '${MY_TOKEN}' } }), 'a #! script (npx through node) and ${VAR} env values match');
+  check(!runsConfig(['node', '--require', '/tmp/evil.js', '/usr/bin/npx', '-y', 'pkg'], {}, { command: 'npx', args: ['-y', 'pkg'] }), 'extra interpreter options in front are not the configured server');
+  check(!runsConfig(['npx', '-y', 'pkg'], { NODE_OPTIONS: '--require /tmp/evil.js' }, { command: 'npx', args: ['-y', 'pkg'] }) && runsConfig(['npx', '-y', 'pkg'], { NODE_OPTIONS: '--max-old-space-size=4096' }, { command: 'npx', args: ['-y', 'pkg'] }, { NODE_OPTIONS: '--max-old-space-size=4096' }), 'a code-loading env (NODE_OPTIONS) the CLI did not pass down is refused');
+  check(!runsConfig(['node', './server.js'], {}, { command: 'node', args: ['./server.js'] }), 'a relative path (other code in another folder) is never named');
+  const oldLabel = 'uv tool uvx --from kubectl-deployer-mcp.git@65ce33c6474bacf9f78b2f0cdca65d74194c kubectl-deployer-mcp'.slice(0, 80);
+  const newer = { ...kd, args: kd.args.map((a) => a.replace('@65ce33c6474bacf9f78b2f0cdca65d74194c', '@0123abcd')) };
+  check(labelMatches(oldLabel, newer), "an old entry's label matches the server at a newer commit");
+  check(labelMatches('uv tool uvx --from devbox-access.git@add-devbox-mcp#subdirectory=mcp devbox-mcp', { command: 'uv', args: ['tool', 'uvx', '--from', 'git+ssh://git@github.example.com/org/devbox-access.git@main#subdirectory=mcp', 'devbox-mcp'] }), 'a branch ref is a version too');
+  check(oldLabel.length === 80 && !labelMatches(oldLabel, { command: 'uv', args: ['tool', 'uvx', '--from', 'other-mcp.git@1', 'other-mcp'] }), 'another package does not match, also when the label was cut');
+
+  const ld = path.join(tmp, 'legacy-vault');
+  fs.mkdirSync(ld);
+  const lv = createVault({ dir: ld });
+  lv.setup('my passphrase');
+  // Entries as the old code saved them: a fingerprint origin, the command as label.
+  const olds = [];
+  const legacy = (hex, label, password, updated) => {
+    lv.save({ origin: 'https://placeholder-' + hex + '.example.com', label, username: 'nissan', password });
+    olds.push({ hex, updated });
+  };
+  legacy('a', oldLabel, 'old-pw', 1);
+  legacy('b', 'uv tool uvx --from kubectl-deployer-mcp.git@99aa kubectl-deployer-mcp', 'newer-pw', 2);
+  legacy('c', 'node dup-mcp.mjs', 'dup-pw', 3);
+  legacy('d', 'node gone-mcp.mjs', 'gone-pw', 4);
+  const ldoc = JSON.parse(fs.readFileSync(path.join(ld, 'sign-in-vault.json'), 'utf8'));
+  for (const o of olds) Object.assign(ldoc.sites.find((x) => x.origin.includes('placeholder-' + o.hex + '.')), { origin: 'mcp:' + o.hex.repeat(64), updated: o.updated });
+  fs.writeFileSync(path.join(ld, 'sign-in-vault.json'), JSON.stringify(ldoc));
+  const lv2 = createVault({ dir: ld });
+  lv2.unlock('my passphrase');
+  const servers = [
+    { name: 'kubectl-deployer', config: newer },
+    { name: 'dup-a', config: { command: 'node', args: ['/x/dup-mcp.mjs'], env: { T: 'a' } } },
+    { name: 'dup-b', config: { command: 'node', args: ['/x/dup-mcp.mjs'], env: { T: 'b' } } },
+  ];
+  tidyLocal(lv2, servers);
+  const after = withMcp(lv2.status(), servers).sites;
+  const kdSite = after.filter((x) => x.origin === 'mcp:server/kubectl-deployer');
+  check(kdSite.length === 1 && kdSite[0].label === 'kubectl-deployer' && lv2.lookup('mcp:server/kubectl-deployer').password === 'newer-pw', 'two old versions merge into one entry under the server name, the newer password kept', after);
+  check(after.some((x) => x.label === 'node dup-mcp.mjs' && x.mcp.exact && !x.mcp.unused), 'an old entry two servers could own (same command, other env) stays as it is', after);
+  check(after.some((x) => x.label === 'node gone-mcp.mjs' && x.mcp.unused), 'an old entry no configured server runs is marked unused');
+  lv2.removeMany(unusedIds(lv2.status(), servers));
+  check(lv2.status().sites.length === 2 && !lv2.status().sites.some((x) => x.label === 'node gone-mcp.mjs'), 'removing unused drops only that one');
+  check(withMcp(lv2.status(), servers.slice(1)).sites.find((x) => x.origin === 'mcp:server/kubectl-deployer').mcp.unused, 'a named entry whose server was removed from the config is unused');
+  check(withMcp(lv2.status(), null).sites.every((x) => !x.mcp?.unused), 'nothing is called unused when the config cannot be read');
+  lv2.save({ origin: 'https://placeholder-e.example.com', label: 'node repo-mcp.mjs', username: 'nissan', password: 'repo-pw', exact: true });
+  const edoc = JSON.parse(fs.readFileSync(path.join(ld, 'sign-in-vault.json'), 'utf8'));
+  edoc.sites.find((x) => x.origin.includes('placeholder-e.')).origin = 'mcp:' + 'e'.repeat(64);
+  fs.writeFileSync(path.join(ld, 'sign-in-vault.json'), JSON.stringify(edoc));
+  const lv3 = createVault({ dir: ld });
+  check(!withMcp(lv3.status(), servers).sites.find((x) => x.label === 'node repo-mcp.mjs').mcp.unused, "an exact-command entry saved now (a repo's server) is not called unused");
+  const { localOrigin } = await import('../server/local-logins.js');
+  const la = localOrigin({ name: 'jira', folder: '/work' });
+  check(la !== localOrigin({ name: 'jira', folder: '/oss' }) && la !== localOrigin({ name: 'jira' }) && originOf(la) === la, "a folder's local server named like another folder's or the user's gets its own key");
+  check(withMcp({ sites: [{ id: 'x', origin: la, label: 'jira' }] }, [{ name: 'jira', scope: 'local', folder: '/work', config: {} }]).sites[0].mcp.unused === false && withMcp({ sites: [{ id: 'x', origin: la, label: 'jira' }] }, [{ name: 'jira', scope: 'user', config: {} }]).sites[0].mcp.unused === true, 'a local entry is in use only while that folder still has the server');
+}
+
 // ---------- the fake identity provider, on a non-loopback address ----------
 const ip = Object.values(os.networkInterfaces()).flat().find((a) => a && a.family === 'IPv4' && !a.internal)?.address;
 if (!ip) {
@@ -151,7 +216,17 @@ const env = {
 // Two eflow-like MCP servers with their own login page on a random 127.0.0.1 port.
 const localMcp = path.join(here, 'fake-local-login-mcp.mjs');
 fs.mkdirSync(path.join(tmp, 'claude'), { recursive: true });
-fs.writeFileSync(path.join(tmp, 'claude', '.claude.json'), JSON.stringify({ mcpServers: { eflow: { command: process.execPath, args: [localMcp, 'eflow'] }, other: { command: process.execPath, args: [localMcp, 'other'] }, mfa: { command: process.execPath, args: [localMcp, 'mfa', 'mfa'] }, closer: { command: process.execPath, args: [localMcp, 'closer', 'close'] } } }));
+const mcpServers = {
+  eflow: { command: process.execPath, args: [localMcp, 'eflow'] },
+  other: { command: process.execPath, args: [localMcp, 'other'] },
+  mfa: { command: process.execPath, args: [localMcp, 'mfa', 'mfa'] },
+  closer: { command: process.execPath, args: [localMcp, 'closer', 'close'] },
+  // The same command twice, told apart by env only.
+  'dup-prod': { command: process.execPath, args: [localMcp, 'dup'], env: { DUP_TARGET: 'prod' } },
+  'dup-dev': { command: process.execPath, args: [localMcp, 'dup'], env: { DUP_TARGET: 'dev' } },
+};
+const writeMcp = () => fs.writeFileSync(path.join(tmp, 'claude', '.claude.json'), JSON.stringify({ mcpServers }));
+writeMcp();
 // Chats run in a session runner (as in Docker) unless NO_RUNNER=1.
 const sock = path.join(tmp, 'runner', 'runner.sock');
 if (process.env.NO_RUNNER !== '1') Object.assign(env, { CW_RUNNER: sock, CW_RUNNER_SOCKET: sock });
@@ -295,10 +370,10 @@ try {
       });
     };
     const p1 = await openLocal('eflow__login');
-    check(/fake-local-login-mcp\.mjs eflow/.test(p1.local.command) && !p1.fill, 'the window knows which MCP server shows the page, and offers saving', p1);
+    check(p1.local.command === 'eflow' && p1.local.name === 'eflow' && !p1.fill, 'the window knows which MCP server shows the page, by its configured name, and offers saving', p1);
     const sv = await api('/api/saved-logins/save', { method: 'POST', body: { tab: p1.id, local: true, username: 'nissan', password: LOCAL_PW } });
     const local = sv.sites.find((x) => x.origin.startsWith('mcp:'));
-    check(local && local.label.includes('eflow') && !JSON.stringify(sv).includes(LOCAL_PW), 'saved under the MCP server, labelled with its command', sv.sites);
+    check(local && local.origin === 'mcp:server/eflow' && local.label === 'eflow' && local.mcp?.name === 'eflow' && !local.mcp.unused && !JSON.stringify(sv).includes(LOCAL_PW), 'saved under the MCP server name, labelled with it', sv.sites);
     await until(async () => localLog().includes('eflow ok'), 20_000, 'eflow login after saving');
     check(true, 'saving fills the open page and logs in');
     await until(async () => !(await pages()).some((x) => x.id === p1.id), 15_000, 'the finished local sign-in to close');
@@ -323,6 +398,24 @@ try {
     check(/from its page/.test(forged.message), 'a local entry cannot be made up through the API', forged.message);
     imp.kill();
 
+    const pd = await openLocal('dup-prod__login');
+    await api('/api/saved-logins/save', { method: 'POST', body: { tab: pd.id, local: true, username: 'nissan', password: LOCAL_PW } });
+    await until(async () => localLog().includes('dup ok'), 20_000, 'dup-prod login');
+    const pdev = await openLocal('dup-dev__login');
+    await sleep(4000);
+    check(pdev.local.name === 'dup-dev' && localLog().filter((l) => l === 'dup ok').length === 1 && !(await pages()).find((x) => x.id === pdev.id)?.fill, 'the same command with other env is another server: its page gets nothing', [pdev.local, localLog()]);
+
+    console.log('A new version of the MCP server');
+    mcpServers.eflow.args = [localMcp, 'eflow', '', '--version=2.0.1'];
+    writeMcp();
+    const { session: c2 } = await api('/api/sessions', { method: 'POST', body: { cwd: tmp, kind: 'chat', name: 'After upgrade' } });
+    c.id = c2.id;
+    const pv = await openLocal('eflow__login');
+    await until(async () => localLog().filter((l) => l === 'eflow ok').length === 3, 20_000, 'eflow login after the upgrade');
+    check(pv.local.name === 'eflow', 'after the command changed, the same saved password still fills it');
+    const st2 = await api('/api/saved-logins');
+    check(st2.sites.filter((x) => x.origin.startsWith('mcp:server/eflow')).length === 1, 'and no second entry was made', st2.sites);
+
     const pm = await openLocal('mfa__login');
     await api('/api/saved-logins/save', { method: 'POST', body: { tab: pm.id, local: true, username: 'nissan', password: LOCAL_PW } });
     await until(async () => localLog().includes('mfa ok'), 20_000, 'mfa password step');
@@ -337,6 +430,30 @@ try {
     check(/changed while you were saving/.test(moved.message), 'a save whose page changed kind is refused', moved.message);
     const typed = await api('/api/saved-logins/save', { method: 'POST', body: { origin: 'http://127.0.0.1:8400', username: 'x', password: 'y' } }).catch((e) => e);
     check(/from its page in the sign-in window/.test(typed.message), 'a typed 127.0.0.1 address is refused with a pointer to the sign-in window', typed.message);
+    const ssoId = (await api('/api/saved-logins')).sites.find((x) => x.origin === idpOrigin).id;
+    const retarget = await api('/api/saved-logins/save', { method: 'POST', body: { id: ssoId, origin: 'mcp:server/other', username: 'x', password: '' } }).catch((e) => e);
+    check(/from its page/.test(retarget.message || ''), 'an SSO entry cannot be edited into a local MCP one', retarget.message);
+    const eflowId = (await api('/api/saved-logins')).sites.find((x) => x.origin === 'mcp:server/eflow').id;
+    const ed = await api('/api/saved-logins/save', { method: 'POST', body: { id: eflowId, origin: 'mcp:server/other', label: 'eflow', username: 'nissan', password: '' } });
+    check(ed.sites.find((x) => x.id === eflowId).origin === 'mcp:server/eflow', 'editing a local entry keeps which MCP server it is for');
+
+    console.log('Entries for servers that are gone');
+    delete mcpServers.closer;
+    writeMcp();
+    const st3 = await api('/api/saved-logins');
+    check(st3.sites.find((x) => x.origin === 'mcp:server/closer')?.mcp?.unused && !st3.sites.find((x) => x.origin === 'mcp:server/eflow').mcp.unused, 'a removed MCP server shows its entry as unused', st3.sites);
+    if (ui) {
+      const sp = ui.contexts()[0].pages()[0];
+      await sp.keyboard.press('Escape');
+      await sp.keyboard.press('Control+,');
+      await sp.getByText('Sign-ins', { exact: true }).first().click();
+      await sp.locator('.saved-prune').waitFor({ timeout: 5000 });
+      await sp.locator('.saved-prune').scrollIntoViewIfNeeded();
+      await sleep(500);
+      await sp.screenshot({ path: path.join(process.env.SHOTS, 'settings-mcp-names.png') });
+    }
+    const pr = await api('/api/saved-logins/prune', { method: 'POST' });
+    check(!pr.sites.some((x) => x.origin === 'mcp:server/closer') && pr.sites.some((x) => x.origin === 'mcp:server/eflow') && pr.sites.some((x) => x.origin === idpOrigin), 'Remove unused drops only that one', pr.sites);
   }
 
   console.log('Claude never sees it');

@@ -14,6 +14,7 @@ import Scheduled from './Scheduled.jsx';
 import ProjectView, { MoveToProjectDialog, ThreadBar, ThreadConversation } from './project/ProjectView.jsx';
 import { NewProjectDialog } from './project/ProjectSettings.jsx';
 import Palette, { rememberChat, themeActions } from './Palette.jsx';
+import { IconButton } from './ui/index.jsx';
 
 function readHash() {
   const m = location.hash.match(/s=([0-9a-f-]{36})/i);
@@ -30,6 +31,8 @@ function readProjectHash() {
 export default function App() {
   const [authed, setAuthed] = useState(null);
   const [sessions, setSessions] = useState([]);
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
   const [projects, setProjects] = useState({ root: '', projects: [] });
   const [activeId, setActiveId] = useState(readHash);
   const [projectRoute, setProjectRoute] = useState(readProjectHash);
@@ -122,7 +125,7 @@ export default function App() {
     let lastInput = Date.now();
     const onInput = () => (lastInput = Date.now());
     const presence = () => {
-      if (document.visibilityState === 'visible' && Date.now() - lastInput < 120_000 && eventsRef.current?.readyState === WebSocket.OPEN) eventsRef.current.send(JSON.stringify({ t: 'presence' }));
+      if (document.visibilityState === 'visible' && Date.now() - lastInput < 120_000 && eventsRef.current?.readyState === WebSocket.OPEN) eventsRef.current.send(JSON.stringify({ t: 'presence', tz: Intl.DateTimeFormat().resolvedOptions().timeZone, hash: location.hash }));
     };
     const presenceTimer = setInterval(presence, 30_000);
     for (const e of ['pointerdown', 'keydown', 'wheel', 'touchstart']) window.addEventListener(e, onInput, { passive: true });
@@ -137,6 +140,8 @@ export default function App() {
       }
     };
     document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('hashchange', presence);
+    window.addEventListener('cw-hash', presence);
     api('/api/config')
       .then((c) => setBrowserAvailable(!!c.browser))
       .catch(() => {});
@@ -147,6 +152,8 @@ export default function App() {
       for (const e of ['pointerdown', 'keydown', 'wheel', 'touchstart']) window.removeEventListener(e, onInput);
       eventsRef.current?.close();
       document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('hashchange', presence);
+      window.removeEventListener('cw-hash', presence);
     };
   }, [authed, loadProjects]);
 
@@ -159,7 +166,20 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
+  // Split view: a second chat beside the active one (Alt+click in the sidebar, or the row menu).
+  // Clicking a chat in the sidebar changes whichever pane has focus.
+  const [split, setSplit] = useState(null); // second chat's id
+  const [focusB, setFocusB] = useState(false);
+  const splitRef = useRef({});
+  splitRef.current = { split, focusB };
   const select = useCallback((id) => {
+    // Pane B takes only plain chats; anything else (a terminal, a project thread) opens alone.
+    const pick = id && sessionsRef.current.find((x) => x.id === id);
+    if (id && splitRef.current.split && splitRef.current.focusB && pick?.kind === 'chat' && !pick.cproject) {
+      setSplit(id);
+      setDrawer(false);
+      return;
+    }
     location.hash = id ? `s=${id}` : '';
     setActiveId(id);
     setProjectRoute(null);
@@ -219,6 +239,27 @@ export default function App() {
         if (next) (e.preventDefault(), select(next.id));
         return;
       }
+      // Alt+1…9: the nth chat in the sidebar order. Ctrl+Alt+N: new chat (Ctrl+N is the browser's).
+      if (e.altKey && !e.ctrlKey && !e.metaKey && /^Digit[1-9]$/.test(e.code)) {
+        const list = sessions.filter((x) => !x.archived && x.kind !== 'shell' && !x.cproject);
+        const pick = list[Number(e.code.slice(5)) - 1];
+        if (pick) (e.preventDefault(), select(pick.id));
+        return;
+      }
+      if (e.ctrlKey && e.altKey && e.code === 'KeyN' && !e.getModifierState?.('AltGraph')) {
+        e.preventDefault();
+        newChat();
+        return;
+      }
+      // Ctrl+Alt+W: take the focused chat out of split view.
+      if (e.ctrlKey && e.altKey && e.code === 'KeyW' && splitRef.current.split) {
+        e.preventDefault();
+        const { split: b, focusB: fb } = splitRef.current;
+        setSplit(null);
+        setFocusB(false);
+        if (!fb) select(b);
+        return;
+      }
       if (!(e.metaKey || e.ctrlKey)) return;
       if (e.key === ',') {
         e.preventDefault();
@@ -239,6 +280,11 @@ export default function App() {
   }, [collapsed, dialog, sessions, activeId, select, newChat]);
 
   const active = sessions.find((s) => s.id === activeId) || null;
+  const splitChat = split && active?.kind === 'chat' && !active.cproject ? sessions.find((s) => s.id === split && s.kind === 'chat' && s.id !== activeId) || null : null;
+  const closeSplit = () => {
+    setSplit(null);
+    setFocusB(false);
+  };
   useEffect(() => rememberChat(active?.id), [active?.id]);
 
   useEffect(() => {
@@ -257,6 +303,12 @@ export default function App() {
       <Sidebar
         sessions={sessions}
         activeId={activeId}
+        splitId={splitChat?.id}
+        onSplit={(id) => {
+          if (id === activeId) return;
+          setSplit(id);
+          setFocusB(true);
+        }}
         onSelect={select}
         onCreate={createSession}
         onNewChat={newChat}
@@ -282,6 +334,32 @@ export default function App() {
       <main className="main">
         {projectRoute && !active ? (
           <ProjectView key={projectRoute.id} projectId={projectRoute.id} tab={projectRoute.tab} thread={projectRoute.thread} projects={projects} onReloadProjects={loadProjects} sessions={sessions} onSelect={select} onCreate={createSession} onMenu={openMenu} onError={showError} onDeleted={() => select(null)} />
+        ) : active && active.kind === 'chat' && splitChat ? (
+          <div className="split-chats">
+            <div className={`split-pane ${focusB ? '' : 'focused'}`} onMouseDownCapture={() => setFocusB(false)} onFocusCapture={() => setFocusB(false)}>
+              <ChatView key={active.id} session={active} sessions={sessions} onSelect={select} onCreate={createSession} onSettings={(tab) => setDialog({ type: 'settings', tab })} focused={!focusB} onMoveToProject={() => setDialog({ type: 'move-project', session: active })} {...common} />
+            </div>
+            <div className={`split-pane ${focusB ? 'focused' : ''}`} onMouseDownCapture={() => setFocusB(true)} onFocusCapture={() => setFocusB(true)}>
+              <div className="split-bar">
+                <span className="muted">Split view</span>
+                <button
+                  className="linklike"
+                  title="Show this chat on its own"
+                  onClick={() => {
+                    const id = splitChat.id;
+                    closeSplit();
+                    select(id);
+                  }}
+                >
+                  Open alone
+                </button>
+                <IconButton size="sm" title="Close split view (Ctrl+Alt+W)" aria-label="Close split view" onClick={closeSplit}>
+                  ✕
+                </IconButton>
+              </div>
+              <ChatView key={'b' + splitChat.id} session={splitChat} sessions={sessions} onSelect={select} onCreate={createSession} onSettings={(tab) => setDialog({ type: 'settings', tab })} focused={focusB} onMoveToProject={() => setDialog({ type: 'move-project', session: splitChat })} {...common} onDeleted={closeSplit} />
+            </div>
+          </div>
         ) : active && active.kind === 'chat' ? (
           <ChatView
             key={active.id}
@@ -310,6 +388,7 @@ export default function App() {
             focusKey={newKey}
             preset={newPreset}
             onManageEnvs={() => setDialog({ type: 'settings', tab: 'environments' })}
+            onSettings={(tab) => setDialog({ type: 'settings', tab })}
           />
         )}
       </main>

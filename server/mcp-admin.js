@@ -171,7 +171,7 @@ export const mcpAuthMethods = {
    *  - name: reconnect that server, or load it if this Claude doesn't have it yet.
    *  - no name: reload_plugins, then reconnect every server it already had (reconnect: false skips that).
    * reload_plugins changes the tool list, so mid-turn it waits for the turn to end (mcpReloadPending).
-   * Returns { running, deferred, servers }.
+   * Returns { running, deferred, servers, added, removed, newCommands }.
    */
   async mcpReload(name, opts = {}) {
     try {
@@ -195,22 +195,41 @@ export const mcpAuthMethods = {
     if (this.isBusy?.()) {
       const p = this.mcpReloadPending;
       // Keep the strongest request: a queued Reload all still reconnects; any /reload-mcp still answers.
-      this.mcpReloadPending = { reconnect: (!name && reconnect) || !!p?.reconnect, why: p && p.why !== why ? '' : why };
+      // reconnect: true (every server) beats 'plugins' (plugin servers only) beats false.
+      const want = name ? false : reconnect;
+      const strongest = want === true || p?.reconnect === true ? true : want || p?.reconnect || false;
+      // Two Settings changes (plugins, skills, MCP servers) stay a Settings reload; a /reload-mcp wins.
+      const merged = !p || p.why === why ? why : p.why && why ? 'settings' : '';
+      this.mcpReloadPending = { reconnect: strongest, why: merged };
       return { running: true, deferred: true };
     }
     this.mcpReloadPending = null;
-    await this.control({ subtype: 'reload_plugins' }, 120_000);
+    // reload_plugins also re-reads plugins (their skills, commands, agents, hooks) and answers with
+    // the new command list (verified with CLI 2.1.340): a chat keeps its / menu in step from it.
+    // "New" is measured against the list of the last initialize or reload, not the live one: the
+    // CLI's skill-folder watcher may have listed a new skill already (it is still news here).
+    const commandsBefore = this.reloadBase || this.meta?.commandInfo?.map((c) => c.name);
+    const rp = await this.control({ subtype: 'reload_plugins' }, 120_000);
+    let newCommands = [];
+    if (Array.isArray(rp?.commands) && this.setCommands) {
+      this.setCommands(rp.commands);
+      const had = new Set(commandsBefore || []);
+      if (commandsBefore) newCommands = rp.commands.map((c) => c.name).filter((n) => !had.has(n));
+      this.reloadBase = rp.commands.map((c) => c.name);
+    }
     let servers = await this.mcpStatus().catch(() => this.mcpServerList());
     if (!name && reconnect) {
+      // reload_plugins leaves servers it already had as they were: reconnect them so new settings
+      // (or a plugin's updated files, for reconnect 'plugins') apply.
       const had = new Set(before.map((s) => s.name));
-      const again = servers.filter((s) => had.has(s.name) && s.scope !== 'dynamic' && !['disabled', 'needs-auth'].includes(s.status));
+      const again = servers.filter((s) => had.has(s.name) && !['disabled', 'needs-auth'].includes(s.status) && (reconnect === 'plugins' ? isPluginServer(s) : s.scope !== 'dynamic' || isPluginServer(s)));
       await Promise.all(again.map((s) => this.control({ subtype: 'mcp_reconnect', serverName: s.name }, 60_000).catch(() => {})));
       if (again.length) servers = await this.mcpStatus().catch(() => this.mcpServerList());
     }
     servers = await this.settleMcp(servers);
     const was = new Set(before.map((s) => s.name));
     const now = new Set(servers.map((s) => s.name));
-    return { running: true, servers, added: [...now].filter((n) => !was.has(n)), removed: [...was].filter((n) => !now.has(n)) };
+    return { running: true, servers, added: [...now].filter((n) => !was.has(n)), removed: [...was].filter((n) => !now.has(n)), newCommands };
   },
 
   /** Servers just added connect in the background: wait a little (8 s at most) so the answer says how it went. */
@@ -243,6 +262,10 @@ export const mcpAuthMethods = {
     setTimeout(() => check(4), 1200);
   },
 };
+
+// A plugin's MCP server ("plugin:<plugin>:<server>"). The CLI reports these with scope "dynamic",
+// like our --mcp-config ones (verified with CLI 2.1.340), but they are the user's to reconnect.
+const isPluginServer = (s) => /^plugin:/.test(s.name || '');
 
 // ---------- McpAdmin: a background claude process for the Settings page ----------
 const IDLE_MS = 5 * 60_000;

@@ -162,7 +162,7 @@ function TaskForm({ task, projects, defaultCwd, onSave, onCancel, onError }) {
       <label className="check-row">
         <input type="checkbox" checked={!!f.worktree} onChange={set('worktree')} /> Run each time in a fresh git worktree
       </label>
-      {f.permissionMode === 'default' && f.preset !== 'manual' && <div className="muted sched-note">Runs nobody watches wait at every permission prompt in "Ask before edits" mode. Pick another mode if this task edits files or runs commands.</div>}
+      {f.permissionMode === 'default' && f.preset !== 'manual' && <div className="muted sched-note">Runs nobody watches wait at every permission prompt in Manual mode. Pick another mode if this task edits files or runs commands.</div>}
       <div className="sched-actions">
         <Button variant="ghost" size="sm" onClick={onCancel}>
           Cancel

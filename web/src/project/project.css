@@ -285,6 +285,7 @@
 .pjp-bubble { background: var(--accent-soft); border-radius: var(--r-xl); padding: var(--sp-2h) var(--sp-3h); white-space: pre-wrap; word-break: break-word; }
 .pjp-fwd { font-size: var(--fs-xs); color: var(--muted); margin-bottom: var(--sp-1); }
 .pjp-fwd.left { text-align: left; }
+.pjp-seen { font-size: var(--fs-xs); color: var(--muted); margin-top: var(--sp-1); }
 .pjp-more { margin-left: var(--sp-1); }
 .pjp-time { font-size: var(--fs-xs); color: var(--muted); margin-top: var(--sp-1); }
 .pjp-note { text-align: center; font-size: var(--fs-xs); color: var(--muted); }
@@ -456,9 +457,11 @@ a.pjp-ctx-del { text-decoration: none; }
 .pj-usage-amt { flex: none; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
 .pop button.pj-usage-full { justify-content: space-between; color: var(--text-2); }
 .pj-usage-pop .meter.hot > span { background: var(--red); }
-.pj-composer-box:has(.pj-thumbs) { flex-wrap: wrap; }
+/* Quotes, picture thumbnails and file chips each take a full row above the text, so the textarea keeps
+   the box's width (a file chip used to share the row and squeeze the text into a narrow column). */
+.pj-composer-box:has(.pj-thumbs, .pj-files, .quote-cards) { flex-wrap: wrap; }
 .pj-thumbs { flex-basis: 100%; margin-bottom: 0; }
-.pj-composer-box:has(.quote-cards) { flex-wrap: wrap; }
+.pj-composer-box .pj-files { flex-basis: 100%; padding: 0; }
 .pj-composer-box .quote-cards { flex-basis: 100%; margin-bottom: 0; }
 .thumb.uploading img { opacity: 0.5; }
 
@@ -546,3 +549,14 @@ a.pjp-ctx-del { text-decoration: none; }
 .pj-decision-note { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1h); }
 .pj-decision-note > textarea { flex-basis: 100%; }
 .pj-decision-note .spacer { flex: 1; }
+
+/* Editing your own message (project chat and threads): the bubble becomes an outlined box, buttons under it */
+.pj-user-meta { display: flex; align-items: center; gap: var(--sp-1); justify-content: flex-end; min-height: 26px; }
+.pjp-msg:hover .msg-actions, .pjp-msg:focus-within .msg-actions { opacity: 1; }
+.pjp-msg.user.pj-editing, .msg.user.pj-editing { align-items: flex-end; gap: var(--sp-1h); }
+.pj-edit-bubble { width: min(100%, 560px); max-width: 85%; min-width: min(100%, 280px); box-sizing: border-box; background: var(--panel); color: var(--text); border: 1.5px solid var(--accent); border-radius: var(--r-2xl); padding: var(--sp-2h) var(--sp-3h); font: inherit; font-size: var(--fs-lg); line-height: 1.5; resize: none; outline: none; field-sizing: content; min-height: 2.9em; max-height: 50vh; }
+.pjp-msg.user .pj-edit-bubble { max-width: 100%; }
+.pj-edit-bubble:focus { box-shadow: 0 0 0 3px var(--accent-soft); }
+.pj-edit-actions { display: flex; gap: var(--sp-1h); justify-content: flex-end; }
+.pj-edit-hint { text-align: right; max-width: 85%; }
+@media (hover: none) { .pj-user-meta .msg-actions { opacity: 1; } }

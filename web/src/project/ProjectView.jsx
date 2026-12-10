@@ -3,7 +3,7 @@ import { ChatCtx } from '../chat/ctx.js';
 import { api, timeAgo } from '../api.js';
 import { askWhy } from '../chat/askWhy.js';
 import { Button, IconButton, Input, Menu, Modal, ModalBody, ModalFoot, ModalHead, Pill, Segmented, Spinner, Textarea, useDismiss } from '../ui/index.jsx';
-import { DecisionCard, Md, MemoryUpdate, PublishedCard, publishedDoc, StatusPill, SuggestionCard, ThreadCard } from './ProjectCards.jsx';
+import { DecisionCard, Edited, Md, MemoryUpdate, PublishedCard, publishedDoc, StatusPill, SuggestionCard, ThreadCard } from './ProjectCards.jsx';
 import { confirmDialog, promptDialog } from '../ui/dialogs.jsx';
 import { useResizable } from '../ui/resizable.jsx';
 import { ProjectSettingsModal } from './ProjectSettings.jsx';
@@ -14,7 +14,8 @@ import ThreadSide, { useThreadSide } from './ThreadSide.jsx';
 import ProjectDocs, { useProjectDocs } from './ProjectDocs.jsx';
 import { STATUS_LABEL, STATUS_ORDER, useProject } from './useProject.js';
 import { useGatewayMode, useOAuthTokenMode } from '../Gateway.jsx';
-import { ImageThumbs, AttachImageButton, TextWithImages, usePastedImages } from './pastedImages.jsx';
+import { ImageThumbs, AttachImageButton, PostAttachments, TextWithImages, usePastedImages } from './pastedImages.jsx';
+import { EditableUserMessage } from './UserMessageEdit.jsx';
 import ModelMenu from '../chat/ModelMenu.jsx';
 import QuoteReply, { QuoteCards } from '../chat/QuoteReply.jsx';
 import { withQuote, quotesHaveNote } from '../chat/quote.js';
@@ -67,7 +68,10 @@ export default function ProjectView({ projectId, tab: initialTab, thread: initia
     if (initialThread) setMobileView('panel');
     if (initialTab === 'settings') setSettings('general');
   }, [projectId, initialThread, initialTab]);
-  const writeHash = (p, t) => history.replaceState(null, '', `#p=${projectId}${p === 'context' || p === 'view' ? `&tab=${p}` : ''}${t ? `&t=${t}` : ''}`);
+  const writeHash = (p, t) => {
+    history.replaceState(null, '', `#p=${projectId}${p === 'context' || p === 'view' ? `&tab=${p}` : ''}${t ? `&t=${t}` : ''}`);
+    window.dispatchEvent(new Event('cw-hash')); // replaceState fires no hashchange: tell the presence ping
+  };
   const setPanel = (p) => {
     setPanelState(p);
     writeHash(p, threadId);
@@ -269,7 +273,7 @@ function ProjectChat({ project, reload, openThread, onSelect, onError, onFullUsa
   const [quote, setQuote] = useState([]); // passages picked with select-to-reply, one card each
   const taRef = useRef(null);
   const post = (t) => api(`/api/cprojects/${project.id}/messages`, { method: 'POST', body: { text: t } });
-  const commands = useCoordinatorCommands(project.id, project.threads.length);
+  const commands = useCoordinatorCommands(project.id, project.threads.length, /^\s*\//.test(text));
   const slash = useSlashMenu({ commands, text, setText: saveDraft, taRef });
   // /claude-ui:why and /model run here; a skill goes to Claude, who hands it to a thread to run.
   const runLocal = async (v) => {
@@ -453,8 +457,14 @@ const COORDINATOR_LOCAL_COMMANDS = [
 ];
 const HANDED_NOTE = 'Claude hands this to a thread, which runs it.';
 
-function useCoordinatorCommands(projectId, threadCount) {
+// Fetched again each time a "/" opens the menu, so a plugin installed meanwhile shows.
+function useCoordinatorCommands(projectId, threadCount, asking) {
   const [list, setList] = useState([]);
+  // Counts each time the menu opens: fetched then, not when it closes.
+  const [opened, setOpened] = useState(0);
+  useEffect(() => {
+    if (asking) setOpened((n) => n + 1);
+  }, [asking]);
   useEffect(() => {
     let stop = false;
     api(`/api/cprojects/${projectId}/commands`)
@@ -463,7 +473,7 @@ function useCoordinatorCommands(projectId, threadCount) {
     return () => {
       stop = true;
     };
-  }, [projectId, threadCount]);
+  }, [projectId, threadCount, opened]);
   return useMemo(() => {
     // A /teams skill of the user's own wins; ours is then /claude-ui:teams (as in a chat).
     const local = list.some((c) => c.name === 'teams') ? COORDINATOR_LOCAL_COMMANDS.map((l) => (l.name === 'teams' ? { ...l, name: 'claude-ui:teams' } : l)) : COORDINATOR_LOCAL_COMMANDS;
@@ -545,19 +555,21 @@ function FeedItem({ e, project, threads, decisions, onSelect, onError, openDoc, 
       );
     case 'user.message': {
       return (
-        <div className="msg user">
+        <EditableUserMessage projectId={project.id} e={e} className="msg user" who="Claude" onError={onError}>
           {e.from?.kind === 'desktop' && <div className="from-label">From Claude Desktop</div>}
           <div className="bubble">
             <TextWithImages projectId={project.id} project={project} text={b.text} onOpen={shownDoc ? openDoc : undefined} />
           </div>
           <Reactions list={project.reactions[e.id]} />
-        </div>
+        </EditableUserMessage>
       );
     }
     case 'chat.post':
       return (
         <div className="msg assistant pj-post">
-          <Md text={b.text} />
+          <Md text={b.text} onThread={(id) => threads[id] && onSelect(id)} />
+          <Edited at={b.edited} />
+          <PostAttachments project={project} attachments={b.attachments} onOpen={openDoc} />
           <AboutLabel ids={aboutIds(b)} threads={threads} onSelect={onSelect} />
         </div>
       );
@@ -588,8 +600,9 @@ function FeedItem({ e, project, threads, decisions, onSelect, onError, openDoc, 
         <div className={`pj-activity kind-${b.kind}`}>
           <AboutLabel ids={e.thread ? [e.thread] : []} threads={threads} onSelect={onSelect} />
           <div>
-            {b.kind !== 'result' && <span className={`pk pk-${b.kind}`}>{b.kind}</span>} <ActivityText text={b.text} />
+            {b.kind !== 'result' && <span className={`pk pk-${b.kind}`}>{b.kind}</span>} <ActivityText text={b.text} /> <Edited at={b.edited} />
           </div>
+          <PostAttachments project={project} attachments={b.attachments} onOpen={openDoc} />
         </div>
       );
     case 'thread.resolved':
@@ -1025,9 +1038,9 @@ export function ThreadConversation({ session, onSelect, onError }) {
             );
           if (e.type === 'user.message')
             return (
-              <div key={e.id} className="msg user">
+              <EditableUserMessage key={e.id} projectId={project.id} e={e} className="msg user" who="the thread" onError={onError}>
                 <div className="bubble">{b.text}</div>
-              </div>
+              </EditableUserMessage>
             );
           if (e.type === 'session.message')
             return e.from?.id === session.id ? (

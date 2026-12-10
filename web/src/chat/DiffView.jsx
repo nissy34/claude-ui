@@ -125,7 +125,7 @@ export default function DiffView({ diff, path, comments, onComment, split, wrap,
       <div className={`diff numbered ${wrap ? 'wrap' : ''}`}>
         {shown.map((r, i) => (
           <React.Fragment key={i}>
-            <div className={`dl ${r.k}`}>
+            <div className={`dl ${r.k}`} data-n={r.n ?? undefined}>
               {addBtn(i, r)}
               {r.k !== 'hunk' && (
                 <>
@@ -155,7 +155,7 @@ export default function DiffView({ diff, path, comments, onComment, split, wrap,
     else if (r.k === 'add' && !r.pair) pairs.push({ left: null, right: r });
   }
   const cell = (r, side, key) => (
-    <div className={`dc ${r ? r.k : 'empty'}`}>
+    <div className={`dc ${r ? r.k : 'empty'}`} data-n={side === 'new' && r?.n ? r.n : undefined}>
       {r && addBtn(key, r)}
       <span className="lno">{r ? (side === 'old' ? r.o : r.n) : ''}</span>
       <span className="dt" dangerouslySetInnerHTML={{ __html: r ? lineHtml(r, path, words) : '' }} />

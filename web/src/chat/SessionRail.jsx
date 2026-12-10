@@ -55,6 +55,56 @@ function statusOf(meta, state, conn) {
   };
 }
 
+// What fills the context window, by category (the CLI's /context, via get_context_usage).
+const pickNum = (o, keys) => keys.map((k) => o?.[k]).find((v) => typeof v === 'number');
+export function contextRows(d) {
+  const list = Array.isArray(d?.categories) ? d.categories : Array.isArray(d?.breakdown) ? d.breakdown : [];
+  return list
+    .map((c) => ({ name: c.name || c.label || c.category || '?', tokens: pickNum(c, ['tokens', 'tokenCount', 'value']) || 0, free: /free/i.test(c.name || c.label || '') }))
+    .filter((c) => c.tokens > 0);
+}
+function ContextBreakdown({ sessionId, refreshKey }) {
+  const [open, setOpen] = useState(false);
+  const [data, setData] = useState(null);
+  useEffect(() => {
+    if (!open) return;
+    let off = false;
+    setData(null);
+    api(`/api/sessions/${sessionId}/context`)
+      .then((d) => !off && setData(d))
+      .catch((e) => !off && setData({ error: e.message }));
+    return () => {
+      off = true;
+    };
+  }, [open, sessionId, refreshKey]);
+  const rows = contextRows(data);
+  const total = rows.reduce((a, r) => a + r.tokens, 0) || 1;
+  return (
+    <div className="ctx-breakdown">
+      <button className="rail-link" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        {open ? 'Hide breakdown' : 'What uses it'}
+      </button>
+      {open && (
+        <div className="ctx-rows">
+          {!data && <div className="rail-note">Loading…</div>}
+          {data?.idle && <div className="rail-note">Claude isn't running right now. It shows here once the chat is active again.</div>}
+          {data?.error && <div className="rail-note">Couldn't get the breakdown: {data.error}</div>}
+          {data && !data.idle && !data.error && rows.length === 0 && <div className="rail-note">This version of Claude Code doesn't report a breakdown. Type /context to see it in the chat.</div>}
+          {rows.map((r) => (
+            <div key={r.name} className={`ctx-row ${r.free ? 'free' : ''}`} title={`${r.tokens.toLocaleString()} tokens`}>
+              <span className="ctx-name">{r.name}</span>
+              <span className="ctx-bar">
+                <span style={{ width: `${Math.max(2, (r.tokens / total) * 100)}%` }} />
+              </span>
+              <span className="ctx-tok">{fmtTok(r.tokens)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function SessionRail({
   sessionId,
   meta,
@@ -73,6 +123,8 @@ export default function SessionRail({
   onPrompt,
   onSignIn,
   onInfo,
+  onInstructions,
+  onRemoveFolder,
   onClose,
   onError,
 }) {
@@ -147,6 +199,11 @@ export default function SessionRail({
               <div key={d} className="rail-row sub" title={d}>
                 <span className="ri">+</span>
                 <span className="rv">{base(d)}</span>
+                {onRemoveFolder && (
+                  <button className="rail-x" title="Remove this folder" aria-label={`Remove ${base(d)}`} onClick={() => onRemoveFolder(d)}>
+                    ✕
+                  </button>
+                )}
               </div>
             ))}
             {branch && (
@@ -154,6 +211,16 @@ export default function SessionRail({
                 <span className="ri">⎇</span>
                 <span className="rv mono">{branch}</span>
                 {meta.worktree && <span className="pill rail-tag">worktree</span>}
+              </div>
+            )}
+            {!meta.noFolder && onInstructions && (
+              <div className="rail-row rail-pair">
+                <button className="rail-link" onClick={() => onInstructions('instructions')} title="View and edit this folder's CLAUDE.md">
+                  Instructions
+                </button>
+                <button className="rail-link" onClick={() => onInstructions('memory')} title="What Claude remembered about this folder (auto memory)">
+                  Memory
+                </button>
               </div>
             )}
             {parent && (
@@ -187,6 +254,7 @@ export default function SessionRail({
               <div className="rail-note">Shown after the first reply.</div>
             )}
             {meta.totalCost > 0 && <div className="rail-note">${meta.totalCost.toFixed(2)} this chat (API-equivalent)</div>}
+            {used > 0 && <ContextBreakdown sessionId={sessionId} refreshKey={refreshKey} />}
           </Section>
 
           <Section

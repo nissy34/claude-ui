@@ -1,3 +1,4 @@
+import { openFileMenu } from './FileMenu.jsx';
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChatCtx } from './ctx.js';
@@ -305,11 +306,12 @@ export default function ToolCard({ item, cwd, children }) {
         {filePath ? (
           <span
             className="tsum link"
-            title="Open file"
+            title="Open file (right-click for more)"
             onClick={(e) => {
               e.stopPropagation();
               ctx.openFile(filePath);
             }}
+            onContextMenu={(e) => openFileMenu(e, ctx.sessionId, filePath)}
           >
             {summary}
           </span>
@@ -434,7 +436,7 @@ export function groupSummary(tools) {
 export function ToolGroup({ tools, cwd }) {
   const running = tools.some((t) => !t.result);
   const failed = tools.filter((t) => t.result?.isError).length;
-  const { verbose, openFile, openArtifact } = useContext(ChatCtx);
+  const { verbose, openFile, openArtifact, sessionId } = useContext(ChatCtx);
   const [open, setOpen] = useState(verbose);
   React.useEffect(() => setOpen(verbose), [verbose]);
   const edits = useMemo(() => {
@@ -473,7 +475,7 @@ export function ToolGroup({ tools, cwd }) {
           {edits.length > 0 && (
             <div className="tg-files">
               {edits.map((e) => (
-                <button key={e.path} className="tg-file" title={e.path} onClick={() => (artifactKind(e.path) ? openArtifact(e.path) : openFile(e.path))}>
+                <button key={e.path} className="tg-file" title={e.path} onClick={() => (artifactKind(e.path) ? openArtifact(e.path) : openFile(e.path))} onContextMenu={(ev) => openFileMenu(ev, sessionId, e.path)}>
                   <span className="mono">{fileName(e.path)}</span>
                   {e.add > 0 && <span className="add">+{e.add}</span>}
                   {e.del > 0 && <span className="del">−{e.del}</span>}
