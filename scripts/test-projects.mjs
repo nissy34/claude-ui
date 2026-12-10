@@ -599,6 +599,23 @@ async function backgroundWork() {
   }, 20_000, 'background task ended');
   check(!after.backgroundOnly && after.statusLabel !== 'Working (background)', 'once the task ends and its follow-up turn finishes, the thread settles', { status: after.status, label: after.statusLabel });
 
+  // An open card while a background task runs: Working (background) with needsYou, not "Waiting on you".
+  await api(`/api/cprojects/${r.id}/threads/${tid}/message`, { method: 'POST', body: { text: ['@@bgtask 8000 second job done', call('request_decision', { question: 'Keep the job output?', options: ['Yes', 'No'], recommended: 0 })].join('\n') }, allowError: true });
+  const withCard = await until(async () => {
+    const x = await detail(r.id);
+    const t = x.threads.find((y) => y.id === tid);
+    return t?.backgroundOnly && x.decisions.some((c) => c.thread === tid && !c.answer) && t;
+  }, 12_000, 'background task plus open card');
+  check(withCard.status === 'working' && withCard.statusLabel === 'Working (background)' && withCard.needsYou === true, 'an open card while background work runs shows Working (background), with needsYou', { status: withCard.status, label: withCard.statusLabel, needsYou: withCard.needsYou });
+  const cardWait = await until(async () => {
+    const t = (await detail(r.id)).threads.find((y) => y.id === tid);
+    return t && t.background === 0 && t.status === 'waiting' && t;
+  }, 25_000, 'card waits once the background work ends');
+  check(cardWait.needsYou, 'once the background work and its turn end, the open card makes it Waiting on you');
+  const card = (await detail(r.id)).decisions.find((c) => c.thread === tid && !c.answer);
+  await api(`/api/cprojects/${r.id}/decisions/${card.id}`, { method: 'POST', body: { choice: 0 } });
+  await until(async () => (await detail(r.id)).threads.find((y) => y.id === tid)?.status !== 'working', 10_000, 'answer turn over');
+
   // Stop on a thread working only in the background stops its background tasks.
   await api(`/api/cprojects/${r.id}/threads/${tid}/message`, { method: 'POST', body: { text: '@@bgtask 120000 should not be said' }, allowError: true });
   await until(async () => (await detail(r.id)).threads.find((x) => x.id === tid)?.backgroundOnly, 12_000, 'second background task running');

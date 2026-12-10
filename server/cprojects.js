@@ -525,8 +525,10 @@ export function threadStatus(st, t, live = {}) {
   // finishes, Claude Code starts a turn by itself to read its result.
   const busy = live.busy || live.background > 0;
   const blocked = live.pending > 0 || !!t.error;
-  // Only a main turn hides an open card: a thread that ended its turn on a card waits for the answer.
-  const waiting = blocked || (openCard(st, t) && !live.busy);
+  // A thread still working (a main turn, or background tasks that will start one) isn't held up by its open
+  // cards: it shows Working, with needsYou for the cards. One that ended its turn on a card, with nothing
+  // left running, waits for the answer.
+  const waiting = blocked || (openCard(st, t) && !busy);
   if (waiting) return 'waiting';
   // A snoozed thread that is working (a reminder set while a turn runs, or the user wrote to it) shows
   // Working: Snoozed reads as parked, and the user would wait for an answer that is on its way.
