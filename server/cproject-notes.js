@@ -61,7 +61,7 @@ export function liveNotes(notes, now = Date.now()) {
 export function noteLine(n, threadTitle) {
   const when = new Date(n.ts).toISOString().slice(0, 16).replace('T', ' ');
   // What the user typed to a thread: that thread already has it (it is not a card answer, and nobody else was sent it).
-  if (n.scope === 'thread') return `- [said to a thread] ${n.id} the user typed this directly to thread "${threadTitle || 'a thread'}", ${when} UTC, which already has it: ${n.text} (for your information: don't forward it to that thread; tell another thread only if it changes that thread's work)`;
+  if (n.scope === 'thread') return `- [said to a thread] ${n.id} the user typed this directly to thread "${threadTitle || 'a thread'}"${n.said ? ` (message ${n.said}, citable with cite_ids)` : ''}, ${when} UTC, which already has it: ${n.text} (for your information: don't forward it to that thread; tell another thread only if it changes that thread's work)`;
   const src = n.kind === 'decision' ? 'the user' : threadTitle ? `thread "${threadTitle}"` : 'the project';
   return `- [${n.kind}] ${n.id} from ${src}, ${when} UTC: ${n.text}${n.files?.length ? ` (files: ${n.files.join(', ')})` : ''}`;
 }

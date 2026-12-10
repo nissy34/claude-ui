@@ -77,18 +77,32 @@ const pinView = {
 const answerDecision = {
   name: 'answer_decision',
   description:
-    "Close an open decision card (a thread's or yours) with the choice the user stated in the project chat, so the card doesn't stay open and the thread doesn't look stuck on them. Cite the user's message; the thread gets the answer with the user's words, so don't also message_thread it. Refused without a cited user message, and for cards about a step that cannot be undone (only the user can tap those).",
+    "Close an open decision card with the choice the user stated in words, so the card doesn't stay open and doesn't keep counting as waiting on them. Cite the user's message. The coordinator may close any card with words from the project chat or typed in the card's own thread; the thread gets the answer with the user's words, so don't also message_thread it. A thread may close only its own cards, with words the user typed to it (\"1\", \"go with the second\"). Refused without a cited user message sent after the card was asked.",
   inputSchema: {
     type: 'object',
     properties: {
-      decision_id: { type: 'string', description: 'The card id (dec_...), from the open cards list or the wake.' },
+      decision_id: { type: 'string', description: 'The card id (dec_...), from the open cards list, the board or the wake.' },
       choice: { type: 'number', description: 'Index of the option the user picked, from 0. Leave out when the user chose none of them.' },
       other: { type: 'string', description: "The user's own answer, when it is none of the options (the card's Other choice). Give it instead of choice." },
       skip: { type: 'boolean', description: "true when the user said to skip the card or leave it to the thread (\"you decide\"). The thread goes on with its recommendation." },
       note: { type: 'string', description: "Anything else the user said that the thread needs, e.g. a condition on the choice." },
-      cite_ids: { ...cite, description: "Event ids of the user's own messages in the project chat that state the choice. Required." },
+      cite_ids: { ...cite, description: "Event ids of the user's own messages that state the choice, sent after the card was asked. Required." },
     },
     required: ['decision_id', 'cite_ids'],
+  },
+};
+
+const withdrawDecision = {
+  name: 'withdraw_decision',
+  description:
+    "Withdraw an open decision card that no longer applies: the user settled it some other way (before the card, in memory, or by approving later work), or the work overtook it (the PR it asked about is already open or retargeted). The card shows \"Withdrawn: <reason>\" and stops counting as waiting on the user. It is not an answer: when the user actually picked an option, use answer_decision instead. A thread may withdraw only its own cards; the coordinator may withdraw any, and the thread that asked is told.",
+  inputSchema: {
+    type: 'object',
+    properties: {
+      decision_id: { type: 'string', description: 'The card id (dec_...).' },
+      reason: { type: 'string', description: 'One short line the user sees on the card, e.g. "Settled in chat on Dec 6: harness stays in tests/" or "PR #3 already targets main".' },
+    },
+    required: ['decision_id', 'reason'],
   },
 };
 
@@ -135,6 +149,7 @@ const COORDINATOR = [
   { name: 'resolve_thread', description: 'Mark a thread Resolved when its work has ended (or reopen=true to reopen it).', inputSchema: { type: 'object', properties: { thread_id: { type: 'string' }, reopen: { type: 'boolean' } }, required: ['thread_id'] } },
   decision,
   answerDecision,
+  withdrawDecision,
   react,
   unreact,
   noReply,
@@ -182,6 +197,8 @@ const THREAD = [
   },
   { name: 'update_checklist', description: 'Show your progress as a checklist on your thread card. Send every step each time; exactly one in_progress while you work. start_new: true for the first checklist of a new task in this thread (e.g. after it was reopened for other work).', inputSchema: { type: 'object', properties: { title: { type: 'string' }, steps, start_new: { type: 'boolean' } }, required: ['steps'] } },
   decision,
+  answerDecision,
+  withdrawDecision,
   { name: 'message_coordinator', description: "Message the coordinator about something it must act on (not status: it sees your posts and checklist). When the user asks you for work outside your task (a separate thread), pass their request on with quote_user or cite_ids so the coordinator gets their own words.", inputSchema: { type: 'object', properties: { text: { type: 'string' }, urgent: { type: 'boolean' }, ...userCite }, required: ['text'] } },
   { name: 'message_thread', description: 'Message another thread in this project directly, only when your work depends on its work or its work depends on yours (a change it builds on, a question only it can answer). Delivered when that thread is idle; reopens a resolved one. Not for status, and not a way to pass on approval.', inputSchema: { type: 'object', properties: { thread_id: { type: 'string' }, text: { type: 'string' }, ...userCite }, required: ['thread_id', 'text'] } },
   react,

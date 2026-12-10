@@ -227,18 +227,24 @@ export function DecisionCard({ projectId, decision, threadTitle, onError, onOpen
   const [other, setOther] = useState('');
   if (!decision) return null;
   const d = decision;
+  // A withdrawn card can still be answered by the user (their tap wins); an answered one is final.
+  const withdrawn = !!d.answer?.withdrawn;
+  const open = !d.answer || withdrawn;
   const answer = async (i) => {
     setBusy(true);
     try {
-      await api(`/api/cprojects/${projectId}/decisions/${d.id}`, { method: 'POST', body: i === 'other' ? { other: other.trim(), note } : i === 'skip' ? { skip: true, note } : { choice: i, note } });
+      const body = i === 'other' ? { other: other.trim(), note } : i === 'skip' ? { skip: true, note } : { choice: i, note };
+      await api(`/api/cprojects/${projectId}/decisions/${d.id}`, { method: 'POST', body });
     } catch (e) {
       onError?.(e);
     }
     setBusy(false);
   };
-  const by = d.answer?.by?.kind === 'desktop' ? ' (via Claude Desktop)' : d.answer?.by?.kind === 'coordinator' ? ' (from your message in the chat)' : '';
+  const said = d.answer?.saidIn === 'thread' ? ' (from your message in the thread)' : ' (from your message in the chat)';
+  const by = d.answer?.by?.kind === 'desktop' ? ' (via Claude Desktop)' : d.answer?.by?.kind === 'coordinator' || d.answer?.by?.kind === 'thread' ? said : '';
+  const withdrawnBy = d.answer?.by?.kind === 'coordinator' ? 'Withdrawn by the coordinator' : 'Withdrawn';
   return (
-    <Card className={`pj-decision ${d.answer ? 'answered' : ''}`}>
+    <Card className={`pj-decision ${d.answer && !withdrawn ? 'answered' : ''} ${withdrawn ? 'withdrawn' : ''}`} data-dec={d.id} data-open={d.answer ? undefined : '1'}>
       <div className="pj-decision-from">
         {d.thread ? (
           <>
@@ -255,9 +261,9 @@ export function DecisionCard({ projectId, decision, threadTitle, onError, onOpen
       <div className="pj-decision-q">{d.question}</div>
       <div className="pj-decision-opts">
         {d.options.map((o, i) => {
-          const chosen = d.answer && !d.answer.withdrawn && d.answer.choice === i;
+          const chosen = d.answer && !withdrawn && d.answer.choice === i;
           return (
-            <button key={i} className={`pj-opt ${i === d.recommended ? 'rec' : ''} ${chosen ? 'chosen' : ''}`} disabled={!!d.answer || busy} onClick={() => answer(i)}>
+            <button key={i} className={`pj-opt ${i === d.recommended ? 'rec' : ''} ${chosen ? 'chosen' : ''}`} disabled={!open || busy} onClick={() => answer(i)}>
               <span className="pj-opt-label">
                 {chosen && '✓ '}
                 {o.label}
@@ -273,7 +279,7 @@ export function DecisionCard({ projectId, decision, threadTitle, onError, onOpen
             <span className="pj-opt-cons">{d.answer.other}</span>
           </div>
         ) : (
-          !d.answer &&
+          open &&
           (otherOpen ? (
             <div className="pj-opt pj-opt-other open">
               <span className="pj-opt-label">Other</span>
@@ -308,6 +314,12 @@ export function DecisionCard({ projectId, decision, threadTitle, onError, onOpen
         )}
       </div>
       {d.reason && !d.answer && <div className="muted small">Why recommended: {d.reason}</div>}
+      {withdrawn && (
+        <div className="muted small pj-decision-withdrawn">
+          {withdrawnBy}
+          {d.answer.reason ? `: ${d.answer.reason}` : ''} · {timeAgo(d.answer.ts)}. You can still answer it.
+        </div>
+      )}
       {!d.answer && (
         <div className="pj-decision-note">
           {showNote ? (
@@ -318,12 +330,11 @@ export function DecisionCard({ projectId, decision, threadTitle, onError, onOpen
             </button>
           )}
           <span className="spacer" />
-          <button className="linklike small muted" disabled={busy} title="Don't answer: the thread goes on with its recommendation, or its own judgment" onClick={() => answer('skip')}>
+          <button className="linklike small muted" disabled={busy} title="Close it without an answer (you don't mind, or it's already settled): the thread carries on with what's settled, or its recommendation" onClick={() => answer('skip')}>
             Skip
           </button>
         </div>
       )}
-      {d.answer?.withdrawn && <div className="muted small">Withdrawn</div>}
       {d.answer && !d.answer.withdrawn && (
         <div className="muted small">
           {d.answer.skipped ? 'Skipped' : 'Answered'} {timeAgo(d.answer.ts)}

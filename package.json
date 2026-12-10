@@ -53,7 +53,8 @@
     "test:new-chat-slash": "node scripts/test-new-chat-slash.mjs",
     "test:saved-logins": "node scripts/test-saved-logins.mjs",
     "test:chat-gaps": "node scripts/test-chat-gaps.mjs",
-    "test:message-edit": "node scripts/test-message-edit.mjs"
+    "test:message-edit": "node scripts/test-message-edit.mjs",
+    "test:decision-cards": "node scripts/test-decision-cards.mjs"
   },
   "engines": {
     "node": ">=20.6"

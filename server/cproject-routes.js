@@ -180,7 +180,9 @@ export function mountProjectRoutes(app, { engine, store, resolveDir, wrap }) {
   app.post(
     '/api/cprojects/:id/decisions/:did',
     wrap(async (req, res) => {
-      const ev = engine.answerDecision(project(req), req.params.did, req.body || {});
+      const b = req.body || {};
+      // Dismiss: the card no longer applies; it closes without an answer and the asker is told.
+      const ev = b.withdraw ? engine.withdrawDecision(project(req), req.params.did, { reason: b.reason }) : engine.answerDecision(project(req), req.params.did, b);
       res.json({ event: ev });
     })
   );
