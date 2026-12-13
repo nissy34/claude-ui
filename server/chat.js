@@ -515,7 +515,8 @@ export class ChatSession {
       // Co-Authored-By: Claude <model> on commits (server/git-identity.js), named for this chat's model.
       const attribution = coauthorAttribution(this.attributionModel());
       this.attrCommit = attribution.commit;
-      settings = { ...(settings || {}), attribution: { ...(settings?.attribution || {}), ...attribution } };
+      this.attrBase = settings?.attribution || {};
+      settings = { ...(settings || {}), attribution: { ...this.attrBase, ...attribution } };
       // Updating the server always asks (and the server checks the answer too: self-update.js).
       if (builtin.server) settings.permissions = { ...(settings.permissions || {}), ask: [...(settings.permissions?.ask || []), UPDATE_TOOL] };
       // Steering: after each tool call the CLI asks this server for messages the user typed
@@ -783,7 +784,7 @@ export class ChatSession {
           if (msg.session_id) m.claudeSessionId = msg.session_id;
           m.activeModel = msg.model;
           // Started before the model was known (an alias, first chat): pick the name up after this turn.
-          if (!m.assistant && this.attrCommit !== undefined && coauthorAttribution(this.attributionModel()).commit !== this.attrCommit) this.envStale = true;
+          if (!m.assistant) this.syncAttribution();
           m.permissionMode = msg.permissionMode || m.permissionMode;
           m.commands = msg.slash_commands || [];
           m.tools = msg.tools || [];
@@ -1456,10 +1457,29 @@ export class ChatSession {
     model = String(model || '').trim().slice(0, 100) || null;
     this.meta.model = model;
     if (this.proc) await this.control({ subtype: 'set_model', model: model || 'default' }).catch((e) => this.record({ k: 'error', text: `Could not change model: ${e.message}` }));
-    // The commit co-author line names the model and is fixed at launch: restart (after any turn) to update it.
-    if (this.proc && !this.meta.assistant && this.attrCommit !== undefined && coauthorAttribution(this.attributionModel()).commit !== this.attrCommit) this.restartForEnv();
+    // The commit co-author line names the model: update it in the running CLI too.
+    if (this.proc && !this.meta.assistant) this.syncAttribution();
     this.store.save();
     this.broadcastState();
+  }
+
+  /**
+   * The commit co-author line ("Co-Authored-By: Claude <model>") was set at launch for the model then.
+   * When the model changed, overlay the new line live (apply_flag_settings); a CLI that can't
+   * is restarted after its turn instead, resuming the same conversation.
+   */
+  syncAttribution() {
+    if (!this.proc || this.attrCommit === undefined) return;
+    const attribution = coauthorAttribution(this.attributionModel());
+    if (attribution.commit === this.attrCommit) return;
+    const proc = this.proc;
+    const prev = this.attrCommit;
+    this.attrCommit = attribution.commit;
+    this.control({ subtype: 'apply_flag_settings', settings: { attribution: { ...(this.attrBase || {}), ...attribution } } }).catch(() => {
+      if (this.proc !== proc || this.attrCommit !== attribution.commit) return;
+      this.attrCommit = prev;
+      this.restartForEnv();
+    });
   }
 
   /** The concrete model id this chat runs on, as best known: its pick, the alias resolved, or what the CLI reported. */
@@ -1506,9 +1526,30 @@ export class ChatSession {
     const ok = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
     if (!ok.includes(effort || '')) throw new Error('bad effort');
     this.meta.effort = effort || null;
-    // Effort is a launch flag: restart the process when idle so the next message uses it.
-    if (this.proc && this.state === 'idle') await this.stopAndWait();
-    else if (this.proc) this.effortPending = true;
+    // Live in the running CLI (apply_flag_settings effortLevel; null = the model's default), even
+    // mid-turn: it applies from the next model request. Only a CLI that refuses it restarts, idle
+    // now or after its turn, and resumes the same conversation with the new --effort.
+    if (this.proc) {
+      const proc = this.proc;
+      // Short timeouts: a CLI that ignores the request falls back quickly. A CLI that says yes is
+      // checked with get_settings (applied.effort) where it can answer, so a build that takes the
+      // key without acting on it still restarts.
+      const live = await this.control({ subtype: 'apply_flag_settings', settings: { effortLevel: effort || null } }, 3000).then(
+        () =>
+          this.control({ subtype: 'get_settings' }, 3000).then(
+            (r) => !effort || !r?.applied?.effort || r.applied.effort === effort,
+            () => true,
+          ),
+        () => false,
+      );
+      if (live) this.effortPending = false;
+      else if (this.proc === proc) {
+        if (this.state === 'idle') {
+          this.quietExit = true;
+          await this.stopAndWait();
+        } else this.effortPending = true;
+      }
+    }
     this.store.save();
     this.broadcastState();
   }
@@ -1547,9 +1588,8 @@ export class ChatSession {
       done.push(`model ${this.meta.model || 'default'}`);
     }
     if (effort != null) {
-      const busy = this.proc && this.state !== 'idle';
       await this.setEffort(effort === 'default' ? '' : effort);
-      done.push(`effort ${this.meta.effort || 'default'}${busy ? ' (from its next message; it is mid-turn now)' : ''}`);
+      done.push(`effort ${this.meta.effort || 'default'}${this.effortPending ? ' (from its next message; it is mid-turn now)' : ''}`);
     }
     return done;
   }
