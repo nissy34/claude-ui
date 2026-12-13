@@ -377,6 +377,39 @@ async function main() {
   await until(() => findBot(/answer: allowed \{"Colour\?":"Blue"\}/), 15_000, 'question answered with Blue');
   check(true, '"#2 2" answers Blue');
 
+  console.log('Several questions: one at a time (Question 1 of 3), answers sent together');
+  {
+    const qs3 = { questions: [
+      { question: 'Database?', header: 'DB', multiSelect: false, options: [{ label: 'Postgres', description: 'server' }, { label: 'SQLite', description: 'file' }] },
+      { question: 'Platforms?', header: 'Platforms', multiSelect: true, options: [{ label: 'Web', description: '' }, { label: 'iOS', description: '' }, { label: 'Android', description: '' }] },
+      { question: 'Sign-in?', header: 'Sign-in', multiSelect: false, options: [{ label: 'Email link', description: '' }, { label: 'SSO', description: '' }] },
+    ] };
+    say(`@@ask AskUserQuestion ${JSON.stringify(qs3)}`);
+    const s1 = await until(() => findBot(/Question 1 of 3[\s\S]*Database\?/), 15_000, 'question 1 of 3');
+    check(!/Platforms\?/.test(textOf(s1)), 'the first message shows only the first question', textOf(s1));
+    check(/one at a time/.test(textOf(s1)), 'it says the questions come one at a time and go together');
+    say('2', s1.id);
+    const s2 = await until(() => findBot(/Question 2 of 3[\s\S]*Platforms\?/), 15_000, 'question 2 of 3');
+    const askedQs = () => fs.readFileSync(env.FAKE_CLAUDE_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((x) => x.asked === 'AskUserQuestion' && /Database/.test(JSON.stringify(x.answer || '')));
+    check(askedQs().length === 0, 'nothing reaches Claude after the first answer');
+    say('1, 3', s2.id);
+    const s3 = await until(() => findBot(/Question 3 of 3[\s\S]*Sign-in\?/), 15_000, 'question 3 of 3');
+    // A plain reply (no quote) partway through answers the next question; "back" asks the last one again.
+    say('back');
+    await until(() => botMsgs().filter((m) => /Question 2 of 3/.test(textOf(m))).length === 2, 15_000, 'back to question 2');
+    check(true, '"back" asks question 2 again');
+    say('Web, iOS');
+    await until(() => botMsgs().filter((m) => /Question 3 of 3/.test(textOf(m))).length === 2, 15_000, 'question 3 again');
+    // Changing an earlier answer by replying to its message.
+    say('Postgres', s1.id);
+    await until(() => findBot(/Changed question 1 to <b>Postgres<\/b>/), 15_000, 'changed answer');
+    check(true, 'a reply to an earlier question changes that answer');
+    say('Magic link');
+    await until(() => findBot(/answer: allowed \{"Database\?":"Postgres","Platforms\?":"Web, iOS","Sign-in\?":"Magic link"\}/), 15_000, 'all three answered together');
+    check(true, 'all three answers reach Claude together, in one reply');
+    check(s3, 'every question had its own message');
+  }
+
   console.log('A bare "no" with one open request denies it, with the reason');
   say('@@ask Write {"file_path":"/tmp/x","content":"hi"}');
   await until(() => findBot(/Write[\s\S]*Reply to this message/), 15_000, 'write prompt');
