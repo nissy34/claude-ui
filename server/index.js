@@ -1717,7 +1717,7 @@ app.put(
   wrap(async (req, res) => {
     const b = req.body || {};
     const pick = (k) => (b[k] === undefined ? undefined : b[k]);
-    res.json(setGateway({ enabled: pick('enabled'), baseUrl: pick('baseUrl'), token: pick('token'), discovery: pick('discovery'), failover: pick('failover'), advisorOff: pick('advisorOff') }));
+    res.json(setGateway({ enabled: pick('enabled'), baseUrl: pick('baseUrl'), token: pick('token'), discovery: pick('discovery'), failover: pick('failover') }));
   })
 );
 app.post(

@@ -13,7 +13,7 @@ import { setupSummary } from './project-env.js';
 import { fileURLToPath } from 'node:url';
 import { browserAvailable } from './browser.js';
 import { config } from './config.js';
-import { claudeEnv, withGatewayArgs, onRateLimit, failoverEngaged, limitKind, gatewayActive, disableGatewayAdvisor } from './gateway.js';
+import { claudeEnv, withGatewayArgs, onRateLimit, failoverEngaged, limitKind, gatewayActive } from './gateway.js';
 import { resolveCommand } from './launch.js';
 import { withOpener } from './opener.js';
 import { toolResultParts, saveChatImage, loadChatImage } from './tool-images.js';
@@ -589,10 +589,6 @@ export class ChatSession {
         if (Array.isArray(r.models)) setModels(r.models, gen);
         this.reloadBase = r.commands.map((c) => c.name);
         this.setCommands(r.commands);
-        // The advisor model Claude Code adds to each request (advisorModel), to explain a gateway refusing it.
-        return this.control({ subtype: 'get_settings' }, 5000).then((g) => {
-          if (g?.applied && 'advisor' in g.applied) this.meta.advisorModel = g.applied.advisor || null;
-        });
       })
       .catch(() => {});
     this.store.save();
@@ -930,7 +926,7 @@ export class ChatSession {
           cost: turnCost,
           tokens,
           // A model the gateway won't serve: which one, and why this chat asked for it.
-          ...(msg.is_error ? modelNoteFor(msg.result || (msg.errors || []).join('; '), m, { firstRequest: !this.repliedThisTurn }) : {}),
+          ...(msg.is_error ? modelNoteFor(msg.result || (msg.errors || []).join('; '), m, !this.repliedThisTurn) : {}),
           turns: msg.num_turns,
         });
         this.repliedThisTurn = false;
@@ -1817,15 +1813,10 @@ export function turnTokens(msg) {
 // Pick the chat's own model; subagents on other models show up as extra keys. Falls back to the
 // model that read the most tokens this turn.
 /** { modelNote, refusedModel } for a failed turn whose error is a model the gateway refused, else {}. */
-function modelNoteFor(text, m, { firstRequest } = {}) {
+function modelNoteFor(text, m, firstRequest) {
   const who = m.cproject ? (m.role === 'coordinator' ? 'the coordinator' : 'this thread') : 'this chat';
-  const gateway = m.servedByAnthropic === false || gatewayActive();
-  const n = modelRefusalNote(text, m, { who, gateway, firstRequest });
-  if (!n) return {};
-  // The gateway refused the advisor's model: turn the advisor off there (chats restart into it), so
-  // trying again works. Only once; Settings > Account turns it back on.
-  const advisorOff = n.source === 'advisor' && gateway && gatewayActive() ? disableGatewayAdvisor(n.model) : false;
-  return { modelNote: n.text, refusedModel: n.model, modelSource: n.source, ...(advisorOff ? { advisorOff: true } : {}) };
+  const n = modelRefusalNote(text, m, { who, gateway: m.servedByAnthropic === false || gatewayActive(), firstRequest });
+  return n ? { modelNote: n.text, refusedModel: n.model, modelSource: n.source } : {};
 }
 
 export function mainModelWindow(usage, activeModel) {
