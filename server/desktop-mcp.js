@@ -222,7 +222,7 @@ const TOOLS = [
   },
   {
     name: 'set_session_options',
-    description: "Change a chat's model, effort or permission mode. Takes effect from its next message (model and mode also mid-turn).",
+    description: "Change a chat's model, effort or permission mode. Applies at once, also mid-turn, without restarting the chat.",
     inputSchema: {
       type: 'object',
       properties: {

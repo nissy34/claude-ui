@@ -346,6 +346,12 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       out({ type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions' } });
       return;
     }
+    // FAKE_CLAUDE_NO_LIVE_EFFORT: an older CLI that can't change effort in a running session.
+    if (sub === 'apply_flag_settings') note({ sessionId, applyFlagSettings: m.request.settings, ok: !(process.env.FAKE_CLAUDE_NO_LIVE_EFFORT && 'effortLevel' in (m.request.settings || {})) });
+    if (sub === 'apply_flag_settings' && process.env.FAKE_CLAUDE_NO_LIVE_EFFORT && 'effortLevel' in (m.request.settings || {})) {
+      out({ type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'apply_flag_settings: unrecognized effortLevel' } });
+      return;
+    }
     out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: sub === 'initialize' ? { commands: fakeCommands, models: process.env.FAKE_CLAUDE_MODELS ? JSON.parse(process.env.FAKE_CLAUDE_MODELS) : [] } : sub === 'get_context_usage' ? FAKE_CONTEXT : {} } });
     if (sub === 'interrupt') queue.length = 0;
     if (sub === 'stop_task' && bgTimers.has(m.request.task_id)) {
