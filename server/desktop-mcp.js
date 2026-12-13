@@ -222,7 +222,7 @@ const TOOLS = [
   },
   {
     name: 'set_session_options',
-    description: "Change a chat's model, effort or permission mode. Applies at once, also mid-turn, without restarting the chat.",
+    description: "Change a chat's model, effort or permission mode. Applies at once, also mid-turn, where its CLI supports it; an older CLI restarts into the same conversation and applies it from the next message.",
     inputSchema: {
       type: 'object',
       properties: {

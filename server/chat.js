@@ -1476,7 +1476,7 @@ export class ChatSession {
     const prev = this.attrCommit;
     this.attrCommit = attribution.commit;
     this.control({ subtype: 'apply_flag_settings', settings: { attribution: { ...(this.attrBase || {}), ...attribution } } }).catch(() => {
-      if (this.proc !== proc) return;
+      if (this.proc !== proc || this.attrCommit !== attribution.commit) return;
       this.attrCommit = prev;
       this.restartForEnv();
     });
@@ -1531,14 +1531,23 @@ export class ChatSession {
     // now or after its turn, and resumes the same conversation with the new --effort.
     if (this.proc) {
       const proc = this.proc;
-      const live = await this.control({ subtype: 'apply_flag_settings', settings: { effortLevel: effort || null } }).then(
-        () => true,
+      // Short timeouts: a CLI that ignores the request falls back quickly. A CLI that says yes is
+      // checked with get_settings (applied.effort) where it can answer, so a build that takes the
+      // key without acting on it still restarts.
+      const live = await this.control({ subtype: 'apply_flag_settings', settings: { effortLevel: effort || null } }, 3000).then(
+        () =>
+          this.control({ subtype: 'get_settings' }, 3000).then(
+            (r) => !effort || !r?.applied?.effort || r.applied.effort === effort,
+            () => true,
+          ),
         () => false,
       );
       if (live) this.effortPending = false;
       else if (this.proc === proc) {
-        if (this.state === 'idle') await this.stopAndWait();
-        else this.effortPending = true;
+        if (this.state === 'idle') {
+          this.quietExit = true;
+          await this.stopAndWait();
+        } else this.effortPending = true;
       }
     }
     this.store.save();

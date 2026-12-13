@@ -169,6 +169,7 @@ out({ type: 'system', subtype: 'init', session_id: sessionId, model: arg('--mode
 
 let msgN = 0;
 // get_context_usage: a /context breakdown like the CLI's.
+let fakeEffort = arg('--effort') || 'medium';
 const FAKE_CONTEXT = { totalTokens: 41200, maxTokens: 200000, percentage: 21, model: 'claude-fake', categories: [{ name: 'System prompt', tokens: 3100 }, { name: 'System tools', tokens: 14800 }, { name: 'MCP tools', tokens: 6200 }, { name: 'Memory files', tokens: 1900 }, { name: 'Messages', tokens: 15200 }, { name: 'Free space', tokens: 158800 }], memoryFiles: [{ path: 'CLAUDE.md', tokens: 1900 }] };
 const asks = new Map(); // can_use_tool request id -> resolve
 const queue = [];
@@ -346,13 +347,15 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       out({ type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions' } });
       return;
     }
+    // FAKE_CLAUDE_IGNORE_EFFORT: a CLI that says yes to effortLevel but keeps its launch effort (get_settings shows it).
+    if (sub === 'apply_flag_settings' && 'effortLevel' in (m.request.settings || {}) && !process.env.FAKE_CLAUDE_IGNORE_EFFORT) fakeEffort = m.request.settings.effortLevel || 'medium';
     // FAKE_CLAUDE_NO_LIVE_EFFORT: an older CLI that can't change effort in a running session.
     if (sub === 'apply_flag_settings') note({ sessionId, applyFlagSettings: m.request.settings, ok: !(process.env.FAKE_CLAUDE_NO_LIVE_EFFORT && 'effortLevel' in (m.request.settings || {})) });
     if (sub === 'apply_flag_settings' && process.env.FAKE_CLAUDE_NO_LIVE_EFFORT && 'effortLevel' in (m.request.settings || {})) {
       out({ type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'apply_flag_settings: unrecognized effortLevel' } });
       return;
     }
-    out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: sub === 'initialize' ? { commands: fakeCommands, models: process.env.FAKE_CLAUDE_MODELS ? JSON.parse(process.env.FAKE_CLAUDE_MODELS) : [] } : sub === 'get_context_usage' ? FAKE_CONTEXT : {} } });
+    out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: sub === 'initialize' ? { commands: fakeCommands, models: process.env.FAKE_CLAUDE_MODELS ? JSON.parse(process.env.FAKE_CLAUDE_MODELS) : [] } : sub === 'get_context_usage' ? FAKE_CONTEXT : sub === 'get_settings' ? { effective: {}, applied: { effort: fakeEffort } } : {} } });
     if (sub === 'interrupt') queue.length = 0;
     if (sub === 'stop_task' && bgTimers.has(m.request.task_id)) {
       clearTimeout(bgTimers.get(m.request.task_id));

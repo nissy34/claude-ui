@@ -25,7 +25,7 @@ const TOOLS = [
   {
     name: 'set_session_options',
     description:
-      "Change another session's model, effort or permission mode (for example switch a child to sonnet). Applies at once, also mid-turn, without restarting the session. Same as the user changing them in that chat's composer.",
+      "Change another session's model, effort or permission mode (for example switch a child to sonnet). Applies at once, also mid-turn, where its CLI supports it; an older CLI restarts into the same conversation and applies it from the next message. Same as the user changing them in that chat's composer.",
     inputSchema: {
       type: 'object',
       properties: {

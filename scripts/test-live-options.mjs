@@ -138,5 +138,23 @@ await withServer({ FAKE_CLAUDE_NO_LIVE_EFFORT: '1' }, async ({ api, entries, unt
   c.ws.close();
 });
 
+console.log('A CLI that accepts effortLevel but does not apply it restarts too');
+await withServer({ FAKE_CLAUDE_IGNORE_EFFORT: '1' }, async ({ api, entries, until, open }) => {
+  const s = (await api('/api/sessions', { kind: 'chat', cwd: 'demo', prompt: 'hello', effort: 'low' })).session;
+  await until(() => turnDone(entries(), 1), 'first turn');
+  const c = await open(s.id);
+  c.send({ t: 'effort', effort: 'max' });
+  await until(() => entries().find((x) => x.applyFlagSettings?.effortLevel === 'max'), 'tried live');
+  c.send({ t: 'send', text: 'next' });
+  await until(() => turnDone(entries(), 2), 'second turn');
+  const ls = launches(entries());
+  check(
+    ls.length === 2 && ls[1].argv[ls[1].argv.indexOf('--effort') + 1] === 'max',
+    'get_settings showed the old effort, so it restarted with --effort max',
+    ls.map((x) => x.argv.slice(-6)),
+  );
+  c.ws.close();
+});
+
 console.log(fails ? `\n${fails} check(s) failed` : '\nall checks passed');
 process.exit(fails ? 1 : 0);
