@@ -36,9 +36,9 @@ function load() {
   if (cached !== undefined) return cached;
   try {
     const j = JSON.parse(fs.readFileSync(FILE(), 'utf8'));
-    cached = { enabled: !!j.enabled, baseUrl: String(j.baseUrl || ''), token: String(j.token || ''), discovery: j.discovery !== false, failover: failoverCfg(j.failover), failoverUntil: Number(j.failoverUntil) || 0, failoverKind: String(j.failoverKind || ''), saved: true };
+    cached = { enabled: !!j.enabled, baseUrl: String(j.baseUrl || ''), token: String(j.token || ''), discovery: j.discovery !== false, failover: failoverCfg(j.failover), failoverUntil: Number(j.failoverUntil) || 0, failoverKind: String(j.failoverKind || ''), advisorOff: String(j.advisorOff || ''), saved: true };
   } catch {
-    cached = { enabled: false, baseUrl: '', token: '', discovery: true, failover: failoverCfg(), failoverUntil: 0, failoverKind: '', saved: false };
+    cached = { enabled: false, baseUrl: '', token: '', discovery: true, failover: failoverCfg(), failoverUntil: 0, failoverKind: '', advisorOff: '', saved: false };
   }
   return cached;
 }
@@ -46,7 +46,7 @@ function load() {
 function save(c) {
   fs.mkdirSync(config.dataDir, { recursive: true });
   const tmp = FILE() + '.tmp';
-  c = { enabled: c.enabled, baseUrl: c.baseUrl, token: c.token, discovery: c.discovery, failover: c.failover, failoverUntil: c.failoverUntil || 0, failoverKind: c.failoverKind || '' };
+  c = { enabled: c.enabled, baseUrl: c.baseUrl, token: c.token, discovery: c.discovery, failover: c.failover, failoverUntil: c.failoverUntil || 0, failoverKind: c.failoverKind || '', advisorOff: c.advisorOff || '' };
   fs.writeFileSync(tmp, JSON.stringify(c, null, 2), { mode: 0o600 });
   fs.renameSync(tmp, FILE());
   try {
@@ -65,6 +65,20 @@ const listeners = new Set();
 export function onGatewayChange(fn) {
   listeners.add(fn);
   return () => listeners.delete(fn);
+}
+
+/**
+ * Claude Code's advisor tool asks for a second model in the same request (advisorModel, e.g. Fable),
+ * and a gateway key that doesn't allow that model refuses the whole turn. Turn the advisor off for
+ * chats on the gateway (CLAUDE_CODE_DISABLE_ADVISOR_TOOL), remembering which model was refused;
+ * chats restart into it like any gateway change. Settings > Account can turn it back on.
+ */
+export function disableGatewayAdvisor(model) {
+  const c = { ...load() };
+  if (c.advisorOff) return false;
+  c.advisorOff = String(model || 'advisor').slice(0, 100);
+  save(c);
+  return true;
 }
 
 /** True when the UI's gateway setting is on and complete. */
@@ -250,6 +264,8 @@ export function gatewayStatus() {
     failover: c.failover,
     failoverUntil: failoverEngaged() ? c.failoverUntil : 0,
     failoverKind: failoverEngaged() ? c.failoverKind : '',
+    // The advisor tool, turned off on the gateway because the gateway refused its model (that model's id).
+    advisorOff: c.advisorOff || '',
     mode: gatewayMode(),
     external: ext && !gatewayActive() ? ext : null,
     settingsConflicts: settingsConflicts(),
@@ -265,8 +281,9 @@ export function gatewayStatus() {
 }
 
 /** Update the setting. token: undefined keeps the saved key, '' removes it. */
-export function setGateway({ enabled, baseUrl, token, discovery, failover }) {
+export function setGateway({ enabled, baseUrl, token, discovery, failover, advisorOff }) {
   const c = { ...load() };
+  if (advisorOff !== undefined) c.advisorOff = advisorOff ? String(advisorOff).slice(0, 100) : '';
   if (baseUrl !== undefined) {
     const u = trimUrl(baseUrl);
     if (u && !/^https?:\/\/[^\s/]+/i.test(u)) throw new Error('The gateway address must start with https://');
@@ -434,6 +451,7 @@ export function applyGateway(env, extra = {}) {
   env.ANTHROPIC_AUTH_TOKEN = c.token;
   if (c.discovery) env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY = '1';
   else delete env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY;
+  if (c.advisorOff) env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL = '1';
   return env;
 }
 
@@ -450,6 +468,7 @@ export function gatewaySettingsEnv() {
     const out = Object.fromEntries(CONFLICT_ENV.map((k) => [k, '']));
     out.ANTHROPIC_BASE_URL = c.baseUrl;
     out.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY = c.discovery ? '1' : '';
+    if (c.advisorOff) out.CLAUDE_CODE_DISABLE_ADVISOR_TOOL = '1';
     if (settingsEnv().ANTHROPIC_AUTH_TOKEN) out.ANTHROPIC_AUTH_TOKEN = c.token;
     return out;
   }

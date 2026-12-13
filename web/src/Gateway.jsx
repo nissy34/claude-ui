@@ -155,6 +155,14 @@ export function GatewaySettings({ onError, onChange }) {
       <Checkbox className="set-check" checked={s.discovery} disabled={!!busy} onChange={(v) => save({ discovery: v }, 'discovery')}>
         List the gateway's models in the model picker
       </Checkbox>
+      {s.advisorOff && (
+        <p className="muted set-note">
+          The advisor is off for chats on the gateway: the gateway refused its model ({s.advisorOff}), and Claude Code adds that model to every request.{' '}
+          <Button size="sm" disabled={!!busy} onClick={() => save({ advisorOff: '' }, 'advisor')}>
+            Turn the advisor back on
+          </Button>
+        </p>
+      )}
       <div className="set-actions">
         <Button variant="primary" size="sm" disabled={!!busy || !dirty} onClick={() => save({ baseUrl: url, token: key || undefined }, 'save')}>
           {busy === 'save' ? 'Saving…' : 'Save'}

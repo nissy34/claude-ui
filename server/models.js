@@ -125,12 +125,16 @@ export function refusedModel(text) {
  * conversation last ran on, or Claude Code's own side work (a subagent, a summary) on another model.
  * meta: the chat's meta (model = its pick, activeModel = what the CLI reports it running).
  */
-export function explainModel(model, meta, who = 'this chat') {
+export function explainModel(model, meta, who = 'this chat', { firstRequest = false } = {}) {
   const bare = (x) => String(x || '').replace(/\[.*\]$/, '');
   const want = bare(model);
   const pick = meta?.model || '';
   const active = bare(meta?.activeModel);
   const resolved = resolveModelId(pick);
+  // The advisor's model rides in the chat's own requests: named by the CLI (get_settings), or the
+  // refusal came before the chat's model said a word (no subagent can have started yet).
+  if (active !== want && ((meta?.advisorModel && bare(meta.advisorModel) === want) || (firstRequest && active)))
+    return { source: 'advisor', text: `${want} is Claude Code's advisor model (the advisorModel setting, or /advisor), which it adds to every request; ${who} itself runs ${active || pick || 'the default model'}` };
   if (pick && (resolved === want || bare(pick) === want)) return { source: 'picked', text: `${want} is the model picked for ${who}${bare(pick) !== want ? ` ("${pick}")` : ''}` };
   if (!pick && resolved === want) return { source: 'default', text: `no model is picked for ${who}, and ${want} is the account's default model` };
   if (active === want) return { source: 'conversation', text: `${who} was running ${want}${pick ? `, although "${pick}" is picked` : ' (no model is picked, and the conversation kept the model it last ran on)'}` };
@@ -139,11 +143,12 @@ export function explainModel(model, meta, who = 'this chat') {
 }
 
 /** One sentence for a turn that failed because the gateway won't serve a model, or null. */
-export function modelRefusalNote(text, meta, { who = 'this chat', gateway = true } = {}) {
+export function modelRefusalNote(text, meta, { who = 'this chat', gateway = true, firstRequest = false } = {}) {
   const model = refusedModel(text);
   if (!model) return null;
-  const why = explainModel(model, meta, who);
+  const why = explainModel(model, meta, who, { firstRequest });
   const where = gateway ? 'The AI gateway does not allow' : 'Your account does not allow';
+  if (why.source === 'advisor') return { model, source: why.source, text: `${where} ${model} for your key: ${why.text}.${gateway ? ' The advisor is now turned off for chats on the gateway (Settings > Account can turn it back on).' : ' Turn the advisor off with /advisor, or change advisorModel.'}` };
   const fix = why.source === 'side' ? 'Pick a model your key allows for side work, or ask your gateway admin to allow it.' : 'Pick another model in the model menu (or ask your gateway admin to allow it), then try again.';
   return { model, source: why.source, text: `${where} ${model} for your key: ${why.text}. ${fix}` };
 }

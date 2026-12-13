@@ -183,7 +183,9 @@ note({ model: fakeModel });
 out({ type: 'system', subtype: 'init', session_id: sessionId, model: fakeModel, permissionMode: arg('--permission-mode') || 'default', tools: [], mcp_servers: Object.keys(servers).map((n) => ({ name: n, status: 'connected' })), slash_commands: fakeCommands.map((c) => c.name), claude_code_version: 'fake' });
 
 let msgN = 0;
-let cumCost = 0; // total_cost_usd is the process's running total, as the real CLI reports it
+let cumCost = 0;
+// FAKE_CLAUDE_ADVISOR=<model id>: the advisor model (get_settings applied.advisor), sent with every turn.
+const FAKE_ADVISOR = process.env.FAKE_CLAUDE_ADVISOR || ''; // total_cost_usd is the process's running total, as the real CLI reports it
 // get_context_usage: a /context breakdown like the CLI's.
 let fakeEffort = arg('--effort') || 'medium';
 const FAKE_CONTEXT = { totalTokens: 41200, maxTokens: 200000, percentage: 21, model: 'claude-fake', categories: [{ name: 'System prompt', tokens: 3100 }, { name: 'System tools', tokens: 14800 }, { name: 'MCP tools', tokens: 6200 }, { name: 'Memory files', tokens: 1900 }, { name: 'Messages', tokens: 15200 }, { name: 'Free space', tokens: 158800 }], memoryFiles: [{ path: 'CLAUDE.md', tokens: 1900 }] };
@@ -203,6 +205,12 @@ async function runTurn(text) {
   const lines = text.split('\n');
   let said = false;
   let failed = false;
+  // The advisor's model goes in every request: a gateway key that doesn't allow it refuses the turn.
+  if (FAKE_ADVISOR && process.env.ANTHROPIC_AUTH_TOKEN && process.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL !== '1' && (process.env.FAKE_GATEWAY_DENY || '').split(',').includes(FAKE_ADVISOR)) {
+    note({ advisorRefused: FAKE_ADVISOR });
+    out({ type: 'result', subtype: 'success', is_error: true, result: `Failed to authenticate. API Error: 403 Model '${FAKE_ADVISOR}' is not allowed for virtual key 'USER: fake'`, duration_ms: 5, num_turns: 1, total_cost_usd: cumCost, session_id: sessionId });
+    return;
+  }
   let inputTokens = 100;
   // Only top-level directives of the prompt (not ones nested inside JSON strings).
   for (const line of lines) {
@@ -371,7 +379,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       out({ type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'apply_flag_settings: unrecognized effortLevel' } });
       return;
     }
-    out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: sub === 'initialize' ? { commands: fakeCommands, models: process.env.FAKE_CLAUDE_MODELS ? JSON.parse(process.env.FAKE_CLAUDE_MODELS) : [] } : sub === 'get_context_usage' ? FAKE_CONTEXT : sub === 'get_settings' ? { effective: {}, applied: { effort: fakeEffort } } : {} } });
+    out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: sub === 'initialize' ? { commands: fakeCommands, models: process.env.FAKE_CLAUDE_MODELS ? JSON.parse(process.env.FAKE_CLAUDE_MODELS) : [] } : sub === 'get_context_usage' ? FAKE_CONTEXT : sub === 'get_settings' ? { effective: {}, applied: { effort: fakeEffort, advisor: FAKE_ADVISOR || null } } : {} } });
     if (sub === 'interrupt') queue.length = 0;
     if (sub === 'stop_task' && bgTimers.has(m.request.task_id)) {
       clearTimeout(bgTimers.get(m.request.task_id));

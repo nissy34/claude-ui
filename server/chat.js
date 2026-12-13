@@ -13,7 +13,7 @@ import { setupSummary } from './project-env.js';
 import { fileURLToPath } from 'node:url';
 import { browserAvailable } from './browser.js';
 import { config } from './config.js';
-import { claudeEnv, withGatewayArgs, onRateLimit, failoverEngaged, limitKind, gatewayActive } from './gateway.js';
+import { claudeEnv, withGatewayArgs, onRateLimit, failoverEngaged, limitKind, gatewayActive, disableGatewayAdvisor } from './gateway.js';
 import { resolveCommand } from './launch.js';
 import { withOpener } from './opener.js';
 import { toolResultParts, saveChatImage, loadChatImage } from './tool-images.js';
@@ -589,6 +589,10 @@ export class ChatSession {
         if (Array.isArray(r.models)) setModels(r.models, gen);
         this.reloadBase = r.commands.map((c) => c.name);
         this.setCommands(r.commands);
+        // The advisor model Claude Code adds to each request (advisorModel), to explain a gateway refusing it.
+        return this.control({ subtype: 'get_settings' }, 5000).then((g) => {
+          if (g?.applied && 'advisor' in g.applied) this.meta.advisorModel = g.applied.advisor || null;
+        });
       })
       .catch(() => {});
     this.store.save();
@@ -829,9 +833,12 @@ export class ChatSession {
           this.record({ k: 'block', msgId, block: b, parent: msg.parent_tool_use_id || null, uuid: msg.uuid });
         }
         // The model that really answered (not a subagent's; '<synthetic>' is the CLI's own error message).
-        if (!msg.parent_tool_use_id && msg.message?.model && /^claude-/i.test(msg.message.model) && msg.message.model !== m.activeModel) {
-          m.activeModel = msg.message.model;
-          this.broadcastState();
+        if (!msg.parent_tool_use_id && msg.message?.model && /^claude-/i.test(msg.message.model)) {
+          this.repliedThisTurn = true;
+          if (msg.message.model !== m.activeModel) {
+            m.activeModel = msg.message.model;
+            this.broadcastState();
+          }
         }
         const u = msg.message?.usage;
         if (u && !msg.parent_tool_use_id) {
@@ -923,9 +930,10 @@ export class ChatSession {
           cost: turnCost,
           tokens,
           // A model the gateway won't serve: which one, and why this chat asked for it.
-          ...(msg.is_error ? modelNoteFor(msg.result || (msg.errors || []).join('; '), m) : {}),
+          ...(msg.is_error ? modelNoteFor(msg.result || (msg.errors || []).join('; '), m, { firstRequest: !this.repliedThisTurn }) : {}),
           turns: msg.num_turns,
         });
+        this.repliedThisTurn = false;
         if (this.clients.size === 0) m.attention = true;
         this.store.save();
         this.broadcastState();
@@ -1809,10 +1817,15 @@ export function turnTokens(msg) {
 // Pick the chat's own model; subagents on other models show up as extra keys. Falls back to the
 // model that read the most tokens this turn.
 /** { modelNote, refusedModel } for a failed turn whose error is a model the gateway refused, else {}. */
-function modelNoteFor(text, m) {
+function modelNoteFor(text, m, { firstRequest } = {}) {
   const who = m.cproject ? (m.role === 'coordinator' ? 'the coordinator' : 'this thread') : 'this chat';
-  const n = modelRefusalNote(text, m, { who, gateway: m.servedByAnthropic === false || gatewayActive() });
-  return n ? { modelNote: n.text, refusedModel: n.model, modelSource: n.source } : {};
+  const gateway = m.servedByAnthropic === false || gatewayActive();
+  const n = modelRefusalNote(text, m, { who, gateway, firstRequest });
+  if (!n) return {};
+  // The gateway refused the advisor's model: turn the advisor off there (chats restart into it), so
+  // trying again works. Only once; Settings > Account turns it back on.
+  const advisorOff = n.source === 'advisor' && gateway && gatewayActive() ? disableGatewayAdvisor(n.model) : false;
+  return { modelNote: n.text, refusedModel: n.model, modelSource: n.source, ...(advisorOff ? { advisorOff: true } : {}) };
 }
 
 export function mainModelWindow(usage, activeModel) {

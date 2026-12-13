@@ -1197,7 +1197,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
                             <Button size="sm" disabled={conn !== 'open'} onClick={() => send({ t: 'retry' })}>
                               ↻ Try again
                             </Button>
-                            {modelGone(it.text) && it.modelSource !== 'default' && it.modelSource !== 'side' && (
+                            {modelGone(it.text) && !['default', 'side', 'advisor'].includes(it.modelSource) && (
                               <Button size="sm" disabled={conn !== 'open'} onClick={() => send({ t: 'retry', model: '' })} title="Switch this chat to the default model and try again">
                                 Switch to the default model
                               </Button>

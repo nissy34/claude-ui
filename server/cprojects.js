@@ -2210,13 +2210,20 @@ export class Project {
         // A turn that fails because the CLI is signed out: keep what it was handed and pause, so
         // nothing is lost and nothing retries in a loop until the user logs in and resumes.
         if (signedOut) this.authFailed(sid, ev.text);
+        // The gateway refused the advisor's model and the advisor is now off there: hand the same
+        // wake back, so the session runs it again (restarted without the advisor) instead of failing.
+        const retryWake = failed && ev.advisorOff;
+        if (retryWake) {
+          this.requeueWake(sid, 'advisor model refused');
+          this.append({ type: 'notice', ...(this.state.threads[sid] ? { thread: sid } : {}), body: { text: ev.modelNote } });
+        }
         // The turn's wake is settled when the turn ends, even if the CLI never echoed the prompt
         // (a command it handles itself, like /mcp, reports no user_uuid). A wake is only sent to an
         // idle session, so a wake still in flight here is the one this turn ran.
         const inf = this.state.inflight[sid];
         if (inf) this.append({ type: 'wake.delivered', body: { session: sid, wake: inf.wake, atTurnEnd: true } });
         this.append({ type: 'turn.ended', body: { session: sid, cost: ev.cost || 0, perTurn: true, tokens: ev.tokens || 0, isError: !!ev.isError, interrupted: ev.text === 'Interrupted' } });
-        if (failed && !signedOut && !(s.failoverResume || failoverEngaged())) this.append({ type: 'turn.failed', body: { session: sid, text: clipText(ev.modelNote || ev.text, 500), ...(ev.refusedModel ? { refusedModel: ev.refusedModel, modelSource: ev.modelSource } : {}) } });
+        if (failed && !signedOut && !retryWake && !(s.failoverResume || failoverEngaged())) this.append({ type: 'turn.failed', body: { session: sid, text: clipText(ev.modelNote || ev.text, 500), ...(ev.refusedModel ? { refusedModel: ev.refusedModel, modelSource: ev.modelSource } : {}) } });
         this.afterTurn(s, ev);
         // The session is idle again: deliver what queued meanwhile (after its own inbox flush).
         this.schedulePump(400);
@@ -2284,16 +2291,21 @@ export class Project {
     }
   }
 
-  /** The CLI is signed out: give back the wake it was handed and pause the project until the user logs in. */
-  authFailed(sid, text) {
+  /** Give a session back the wake its failed turn was handed, so the pump delivers it again. */
+  requeueWake(sid, reason) {
     const inf = this.state.inflight[sid];
-    if (inf) this.append({ type: 'wake.requeued', body: { session: sid, wake: inf.wake, reason: 'signed out' } });
+    if (inf) this.append({ type: 'wake.requeued', body: { session: sid, wake: inf.wake, reason } });
     else {
       // Already handed over: put the same events back in its queue.
       const wake = this.turnInfo.get(sid)?.wake;
       const sent = wake && [...this.events].reverse().find((e) => e.type === 'wake.sent' && e.body.wake === wake);
-      if (sent) this.append({ type: 'queue.restored', body: { session: sid, events: sent.body.events, reason: 'signed out' } });
+      if (sent) this.append({ type: 'queue.restored', body: { session: sid, events: sent.body.events, reason } });
     }
+  }
+
+  /** The CLI is signed out: give back the wake it was handed and pause the project until the user logs in. */
+  authFailed(sid, text) {
+    this.requeueWake(sid, 'signed out');
     const why = clipText(String(text || ''), 160);
     const reason = gatewayMode()
       ? `The AI gateway refused the request (${why}). Your key may have expired or hit its monthly limit: update it in Settings > Account, then press Resume; your messages are kept.`
