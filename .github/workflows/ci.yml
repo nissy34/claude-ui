@@ -49,6 +49,8 @@ jobs:
         run: npm run test:bypass-mode
       - name: Live effort and model changes
         run: npm run test:live-options
+      - name: Model shown is model used, per-turn costs
+        run: npm run test:model-source
       - name: PR status tests
         run: npm run test:pr
       - name: Project environment tests
