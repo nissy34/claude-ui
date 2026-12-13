@@ -40,14 +40,14 @@ function configure(mermaid, t) {
 
 // In a sequence diagram a ";" ends the statement, so "A->>B: x; y" doesn't parse, but Claude often
 // writes one inside a message or note. When the source fails as written, try again with the ";" after
-// a line's first ":" written as mermaid's entity #59; (drawn as ";").
+// a line's first ":" written as mermaid's entity #59; (drawn as ";"); entities already there stay.
 function lenient(src) {
   if (!/^\s*sequenceDiagram\b/.test(src)) return null;
   const out = src
     .split('\n')
     .map((line) => {
       const i = line.indexOf(':');
-      return i < 0 ? line : line.slice(0, i + 1) + line.slice(i + 1).replace(/;/g, '#59;');
+      return i < 0 ? line : line.slice(0, i + 1) + line.slice(i + 1).replace(/(?<!#\w+);/g, '#59;');
     })
     .join('\n');
   return out === src ? null : out;
