@@ -104,7 +104,7 @@ export async function folderCommands(cwd, addDirs = []) {
 export function slashName(text) {
   return /^\/([^\s/]+)(?:\s|$)/.exec(String(text || '').trimStart())?.[1] || null;
 }
-import { setModels, cachedModels, modelsGeneration, probeCli } from './models.js';
+import { setModels, cachedModels, modelsGeneration, probeCli, resolveModelId, modelRefusalNote } from './models.js';
 import { coauthorAttribution } from './git-identity.js';
 import { globalNotesPrompt } from './notes.js';
 import { firstExchange, generateTitle, queueTitle, transcriptTitle } from './chat-title.js';
@@ -534,7 +534,10 @@ export class ChatSession {
     if (m.permissionMode && m.permissionMode !== 'default') args.push('--permission-mode', m.permissionMode);
     // Lets the user switch to bypass permissions mid-chat (set_permission_mode) without starting in it.
     if (!m.assistant && !m.diagnose && bypassAllowed()) args.push('--allow-dangerously-skip-permissions');
-    if (m.model) args.push('--model', m.model);
+    // Always name the model, 'default' too: a resumed conversation with no --model goes on with
+    // the model it last ran on (verified with CLI 2.1.346), so a chat on "Default" that once ran
+    // Fable kept asking for Fable after a switch to a gateway that doesn't allow it.
+    if (!config.claudeArgs.includes('--model')) args.push('--model', m.model || 'default');
     if (m.effort) args.push('--effort', m.effort);
     const uploads = path.join(config.dataDir, 'uploads', m.id);
     fs.mkdirSync(uploads, { recursive: true });
@@ -570,6 +573,8 @@ export class ChatSession {
         fs.mkdirSync(path.join(env.CLAUDE_CONFIG_DIR || config.claudeConfigDir, 'skills'), { recursive: true });
       } catch {}
       proc = openPipe({ id: m.id, file: cmd.file, args: cmd.args, cwd: m.cwd, env, meta: { name: m.name } });
+      // The CLI's total_cost_usd is a running total for its process: a new process starts from 0.
+      m.cliCostSeen = 0;
     } catch (e) {
       this.record({ k: 'error', text: `Could not start ${config.claudeBin}: ${e.message}` });
       return;
@@ -823,6 +828,11 @@ export class ChatSession {
           this.seenBlocks.add(key);
           this.record({ k: 'block', msgId, block: b, parent: msg.parent_tool_use_id || null, uuid: msg.uuid });
         }
+        // The model that really answered (not a subagent's; '<synthetic>' is the CLI's own error message).
+        if (!msg.parent_tool_use_id && msg.message?.model && /^claude-/i.test(msg.message.model) && msg.message.model !== m.activeModel) {
+          m.activeModel = msg.message.model;
+          this.broadcastState();
+        }
         const u = msg.message?.usage;
         if (u && !msg.parent_tool_use_id) {
           m.contextTokens = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0);
@@ -888,7 +898,14 @@ export class ChatSession {
             msg.errors = [];
           }
         }
-        m.totalCost = (m.totalCost || 0) + (msg.total_cost_usd || 0);
+        // total_cost_usd is the process's running total (verified with CLI 2.1.346: 0.04, 0.08, 0.12
+        // over three equal turns), so a turn costs what it added. Adding the total itself counted
+        // every earlier turn again on each turn (a long-lived coordinator showed $197,858).
+        // max(): a replay of output already seen (after a server restart) adds nothing.
+        const cum = Number(msg.total_cost_usd) || 0;
+        const turnCost = Math.max(0, cum - (m.cliCostSeen || 0));
+        m.cliCostSeen = Math.max(m.cliCostSeen || 0, cum);
+        m.totalCost = (m.totalCost || 0) + turnCost;
         const tokens = turnTokens(msg);
         m.totalTokens = (m.totalTokens || 0) + tokens;
         // The real context window of the model this turn ran on, as the CLI reports it (e.g.
@@ -903,8 +920,10 @@ export class ChatSession {
           isError: !!msg.is_error,
           text: msg.is_error ? msg.result || (msg.errors || []).join('; ') : undefined,
           durationMs: msg.duration_ms,
-          cost: msg.total_cost_usd,
+          cost: turnCost,
           tokens,
+          // A model the gateway won't serve: which one, and why this chat asked for it.
+          ...(msg.is_error ? modelNoteFor(msg.result || (msg.errors || []).join('; '), m) : {}),
           turns: msg.num_turns,
         });
         if (this.clients.size === 0) m.attention = true;
@@ -1456,6 +1475,9 @@ export class ChatSession {
   async setModel(model) {
     model = String(model || '').trim().slice(0, 100) || null;
     this.meta.model = model;
+    // What it runs from now on, so the model menu shows the pick rather than the model before it
+    // (the CLI confirms with its next init or reply).
+    this.meta.activeModel = resolveModelId(model) || null;
     if (this.proc) await this.control({ subtype: 'set_model', model: model || 'default' }).catch((e) => this.record({ k: 'error', text: `Could not change model: ${e.message}` }));
     // The commit co-author line names the model: update it in the running CLI too.
     if (this.proc && !this.meta.assistant) this.syncAttribution();
@@ -1786,6 +1808,13 @@ export function turnTokens(msg) {
 // modelUsage on a result is keyed by canonical model id ({ 'claude-opus-5-5': { contextWindow, ... } }).
 // Pick the chat's own model; subagents on other models show up as extra keys. Falls back to the
 // model that read the most tokens this turn.
+/** { modelNote, refusedModel } for a failed turn whose error is a model the gateway refused, else {}. */
+function modelNoteFor(text, m) {
+  const who = m.cproject ? (m.role === 'coordinator' ? 'the coordinator' : 'this thread') : 'this chat';
+  const n = modelRefusalNote(text, m, { who, gateway: m.servedByAnthropic === false || gatewayActive() });
+  return n ? { modelNote: n.text, refusedModel: n.model, modelSource: n.source } : {};
+}
+
 export function mainModelWindow(usage, activeModel) {
   const entries = Object.entries(usage || {}).filter(([, u]) => u && u.contextWindow > 0);
   if (!entries.length) return null;

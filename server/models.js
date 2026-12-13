@@ -99,3 +99,51 @@ export async function getModels() {
   });
   return (await inflight) || cache || [];
 }
+
+/** The concrete model id a pick runs on ('' or 'default' = the account default), when known; else null. */
+export function resolveModelId(pick) {
+  const v = String(pick || '').trim() || 'default';
+  if (/^claude-/i.test(v)) return v.replace(/\[.*\]$/, '');
+  const hit = cache?.find((x) => x.value === v);
+  return hit?.resolvedModel && /^claude-/i.test(hit.resolvedModel) ? hit.resolvedModel : null;
+}
+
+/**
+ * The model a gateway (or the API) refused in an error text, e.g. Bifrost's
+ * "API Error: 403 Model 'claude-fable-5-2' is not allowed for virtual key '…'"; else null.
+ */
+export function refusedModel(text) {
+  const t = String(text || '');
+  const m =
+    /\bmodel\s+['"`]?([\w.:/@[\]-]+?)['"`]?\s+(?:is\s+)?not\s+(?:allowed|permitted|enabled)/i.exec(t) ||
+    /\b(?:not\s+(?:allowed|permitted)\s+to\s+use|(?:no|does\s+not\s+have)\s+access\s+to)\s+(?:the\s+)?model\s+['"`]?([\w.:/@[\]-]+)/i.exec(t);
+  return m ? m[1] : null;
+}
+
+/**
+ * Why a chat asked for `model`, in words: its pick, the account default, the model its resumed
+ * conversation last ran on, or Claude Code's own side work (a subagent, a summary) on another model.
+ * meta: the chat's meta (model = its pick, activeModel = what the CLI reports it running).
+ */
+export function explainModel(model, meta, who = 'this chat') {
+  const bare = (x) => String(x || '').replace(/\[.*\]$/, '');
+  const want = bare(model);
+  const pick = meta?.model || '';
+  const active = bare(meta?.activeModel);
+  const resolved = resolveModelId(pick);
+  if (pick && (resolved === want || bare(pick) === want)) return { source: 'picked', text: `${want} is the model picked for ${who}${bare(pick) !== want ? ` ("${pick}")` : ''}` };
+  if (!pick && resolved === want) return { source: 'default', text: `no model is picked for ${who}, and ${want} is the account's default model` };
+  if (active === want) return { source: 'conversation', text: `${who} was running ${want}${pick ? `, although "${pick}" is picked` : ' (no model is picked, and the conversation kept the model it last ran on)'}` };
+  if (active && active !== want) return { source: 'side', text: `${who} runs ${active}; Claude Code asked for ${want} for side work (a subagent, or a background task such as a summary)` };
+  return { source: 'unknown', text: `${who} asked for ${want}` };
+}
+
+/** One sentence for a turn that failed because the gateway won't serve a model, or null. */
+export function modelRefusalNote(text, meta, { who = 'this chat', gateway = true } = {}) {
+  const model = refusedModel(text);
+  if (!model) return null;
+  const why = explainModel(model, meta, who);
+  const where = gateway ? 'The AI gateway does not allow' : 'Your account does not allow';
+  const fix = why.source === 'side' ? 'Pick a model your key allows for side work, or ask your gateway admin to allow it.' : 'Pick another model in the model menu (or ask your gateway admin to allow it), then try again.';
+  return { model, source: why.source, text: `${where} ${model} for your key: ${why.text}. ${fix}` };
+}

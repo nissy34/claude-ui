@@ -165,9 +165,25 @@ for (const dir of [process.cwd(), ...argv.flatMap((a, i) => (a === '--add-dir' ?
     } catch {}
   }
 }
-out({ type: 'system', subtype: 'init', session_id: sessionId, model: arg('--model') || 'fake-model', permissionMode: arg('--permission-mode') || 'default', tools: [], mcp_servers: Object.keys(servers).map((n) => ({ name: n, status: 'connected' })), slash_commands: fakeCommands.map((c) => c.name), claude_code_version: 'fake' });
+// Like the real CLI (2.1.346): a resumed conversation started without --model goes on with the
+// model it last ran on; --model default is the account default.
+const modelFile = path.join(os.tmpdir(), 'fake-claude-models', sessionId);
+let fakeModel = arg('--model');
+if (!fakeModel) {
+  try {
+    fakeModel = fs.readFileSync(modelFile, 'utf8');
+  } catch {}
+}
+if (!fakeModel || fakeModel === 'default') fakeModel = 'fake-model';
+try {
+  fs.mkdirSync(path.dirname(modelFile), { recursive: true });
+  fs.writeFileSync(modelFile, fakeModel);
+} catch {}
+note({ model: fakeModel });
+out({ type: 'system', subtype: 'init', session_id: sessionId, model: fakeModel, permissionMode: arg('--permission-mode') || 'default', tools: [], mcp_servers: Object.keys(servers).map((n) => ({ name: n, status: 'connected' })), slash_commands: fakeCommands.map((c) => c.name), claude_code_version: 'fake' });
 
 let msgN = 0;
+let cumCost = 0; // total_cost_usd is the process's running total, as the real CLI reports it
 // get_context_usage: a /context breakdown like the CLI's.
 let fakeEffort = arg('--effort') || 'medium';
 const FAKE_CONTEXT = { totalTokens: 41200, maxTokens: 200000, percentage: 21, model: 'claude-fake', categories: [{ name: 'System prompt', tokens: 3100 }, { name: 'System tools', tokens: 14800 }, { name: 'MCP tools', tokens: 6200 }, { name: 'Memory files', tokens: 1900 }, { name: 'Messages', tokens: 15200 }, { name: 'Free space', tokens: 158800 }], memoryFiles: [{ path: 'CLAUDE.md', tokens: 1900 }] };
@@ -315,7 +331,7 @@ async function runTurn(text) {
   if (!said && !failed && !lines.some((l) => /^@@(call|write|writetool|bashfail|bash|approve|bgtask|quiet)/.test(l.trim()))) {
     out({ type: 'assistant', message: { id: `msg_${++msgN}`, role: 'assistant', content: [{ type: 'text', text: `ok: ${lines.find((l) => l.trim()) || ''}`.slice(0, 200) }] }, parent_tool_use_id: null, session_id: sessionId });
   }
-  out({ type: 'result', subtype: failed ? 'error_during_execution' : 'success', is_error: failed, result: failed ? (typeof failed === 'string' ? failed : 'fake failure') : 'done', duration_ms: Date.now() - t0, num_turns: 1, total_cost_usd: Math.max(0.001, inputTokens * 3e-6), modelUsage: { 'claude-fake': { inputTokens, outputTokens: 10, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } }, session_id: sessionId });
+  out({ type: 'result', subtype: failed ? 'error_during_execution' : 'success', is_error: failed, result: failed ? (typeof failed === 'string' ? failed : 'fake failure') : 'done', duration_ms: Date.now() - t0, num_turns: 1, total_cost_usd: (cumCost += Math.max(0.001, inputTokens * 3e-6)), modelUsage: { 'claude-fake': { inputTokens, outputTokens: 10, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } }, session_id: sessionId });
 }
 
 async function drain() {
@@ -362,7 +378,13 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       bgTimers.delete(m.request.task_id);
       out({ type: 'system', subtype: 'task_updated', task_id: m.request.task_id, patch: { status: 'stopped' }, session_id: sessionId });
     }
-    if (sub === 'set_model') note({ sessionId, setModel: m.request.model });
+    if (sub === 'set_model') {
+      note({ sessionId, setModel: m.request.model });
+      fakeModel = !m.request.model || m.request.model === 'default' ? 'fake-model' : m.request.model;
+      try {
+        fs.writeFileSync(modelFile, fakeModel);
+      } catch {}
+    }
     return;
   }
   if (m.type === 'user') {

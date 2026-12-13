@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { modelLabel, useModels } from '../models.js';
+import { findModel, modelLabel, runningOther, useModels } from '../models.js';
 import { Menu, useDismiss } from '../ui/index.jsx';
 import { promptDialog } from '../ui/dialogs.jsx';
 
@@ -39,6 +39,8 @@ export default function ModelMenu({ value, active, onPick, open: openIn, onOpen,
   }, [open]);
 
   const picked = value || '';
+  // The model that really runs is not the one picked: say so on the chip instead of the pick.
+  const mismatch = runningOther(models, picked, active);
   const main = models.length ? models.filter((m) => !m.id.startsWith('claude-') || m.id === picked) : [{ id: '', displayName: 'Default', description: '' }];
   const extra = models.filter((m) => m.id.startsWith('claude-') && m.id !== picked);
   const choose = (id) => {
@@ -76,8 +78,10 @@ export default function ModelMenu({ value, active, onPick, open: openIn, onOpen,
           e.currentTarget.focus();
           setOpen(!open);
         }}
-        title={title || (active ? `Running ${active}` : 'Model')}
+        title={mismatch ? `${findModel(models, picked)?.displayName || picked} is picked, but Claude is running ${active}` : title || (active ? `Running ${active}` : 'Model')}
+        data-mismatch={mismatch ? 'true' : undefined}
       >
+        {mismatch && <span className="model-warn" aria-hidden="true">⚠ </span>}
         {modelLabel(models, picked, active)} <span className="chev">▾</span>
       </button>
       {open && (
@@ -111,6 +115,14 @@ export default function ModelMenu({ value, active, onPick, open: openIn, onOpen,
             <span className="menu-label">Other model…</span>
           </button>
           {typeof footer === 'function' ? footer(() => setOpen(false)) : footer}
+          {mismatch && (
+            <>
+              <div className="sep" />
+              <div className="model-note warn">
+                Claude is running {mismatch} ({active}), not the picked model. It switches with its next turn; if it doesn't, pick the model again.
+              </div>
+            </>
+          )}
           {note && (
             <>
               <div className="sep" />
