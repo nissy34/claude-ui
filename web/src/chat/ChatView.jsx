@@ -689,7 +689,7 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
   // Try again: only under the latest turn, when it ended in an error that wasn't a Stop.
   const lastResult = busy ? -1 : rows.findLastIndex((r) => r.type === 'result' || r.type === 'user');
   const retryable = (it) => it.isError && !/^interrupted$/i.test(it.text || '') && !['error_max_turns'].includes(it.subtype);
-  const modelGone = (t) => /model[^.]{0,80}(not (found|available|supported)|unavailable|does not exist|isn't available|no longer)|not_found_error.*model|invalid model/i.test(t || '');
+  const modelGone = (t) => /model[^.]{0,80}(not (found|available|supported|allowed|permitted)|unavailable|does not exist|isn't available|no longer)|not_found_error.*model|invalid model/i.test(t || '');
   // Rows added after the chat opened always show; only the history above them is held back.
   useEffect(() => {
     if (hidden == null && loaded && rows.length) setHidden(Math.max(0, rows.length - PAGE_ROWS));
@@ -717,7 +717,8 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
   const chatList = useMemo(() => sessions.filter((x) => x.kind === 'chat'), [sessions]);
   const mentionable = useMemo(() => sessions.filter((x) => x.kind === 'chat' && x.id !== session.id && !x.archived).sort((a, b) => b.lastActivity - a.lastActivity), [sessions, session.id]);
   const lastError = [...items].reverse().find((i) => i.type === 'error' || i.type === 'result');
-  const authProblem = lastError && (lastError.type === 'error' || lastError.isError) && AUTH_RE.test(lastError.text || '');
+  // A gateway that won't serve one model says "Failed to authenticate. … Model 'x' is not allowed": that is a model problem, not a sign-in one.
+  const authProblem = lastError && (lastError.type === 'error' || lastError.isError) && !lastError.modelNote && AUTH_RE.test(lastError.text || '');
   const parent = meta.parentId && sessions.find((s) => s.id === meta.parentId);
   // A wide panel (or one split side by side) needs the room: the rail steps aside.
   const showRail = rail && !projectConversation && (!panel || (roomy && !wide));
@@ -1189,13 +1190,14 @@ export default function ChatView({ session, sessions, onSelect, onCreate, onMenu
                     return (
                       <div key={n} className={`turn-end ${it.isError ? 'err' : ''}`}>
                         {it.isError ? it.text || `Stopped (${it.subtype})` : null}
+                        {it.isError && it.modelNote && <div className="model-refused">{it.modelNote}</div>}
                         {!it.isError && <span className="muted">{[fmtDuration(it.durationMs), it.cost ? `$${it.cost.toFixed(3)}` : ''].filter(Boolean).join(' · ')}</span>}
                         {n === lastResult && retryable(it) && (
                           <span className="retry-row">
                             <Button size="sm" disabled={conn !== 'open'} onClick={() => send({ t: 'retry' })}>
                               ↻ Try again
                             </Button>
-                            {modelGone(it.text) && (
+                            {modelGone(it.text) && !['default', 'side', 'advisor'].includes(it.modelSource) && (
                               <Button size="sm" disabled={conn !== 'open'} onClick={() => send({ t: 'retry', model: '' })} title="Switch this chat to the default model and try again">
                                 Switch to the default model
                               </Button>

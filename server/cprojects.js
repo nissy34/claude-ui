@@ -35,6 +35,7 @@ import { localTime, presenceText, validTimeZone, WATCH_MS } from './cproject-pre
 import { cleanSchedule, describeSchedule, nextScheduleRun } from './cproject-schedule.js';
 import { ProjectMemory, collapseMemoryEvents } from './cproject-memory.js';
 import { NOTE_KINDS, NOTE_MAX_CHARS, NOTES_PER_HOUR, MEMORY_FILE_FOR, cleanFiles, liveNotes, noteLine, noteMatchesThread, packNotes, search, similarThreads } from './cproject-notes.js';
+import { refusedModel } from './models.js';
 
 const ROOT = path.join(config.dataDir, 'cprojects');
 fs.mkdirSync(ROOT, { recursive: true });
@@ -79,6 +80,23 @@ export const PROJECT_COLORS = ['orange', 'blue', 'green', 'purple', 'pink', 'tea
 const projectColor = (id) => PROJECT_COLORS[[...String(id)].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % PROJECT_COLORS.length];
 
 /** Errors that mean the server's CLI is signed out (same test as the chat view's "Log in again" card). */
+// Bumped when the reducer counts something differently, so saved snapshots are rebuilt from the log
+// (2: turn costs before perTurn were the CLI's running total and were summed again each turn).
+const STATE_V = 2;
+
+/**
+ * What a turn.ended event adds to the cost. Events written before Dec 13 2026 carry the CLI
+ * process's running total (total_cost_usd); count only what it grew by since that session's last
+ * turn (a smaller total means a new process, which starts again from 0).
+ */
+function turnCost(st, b) {
+  const cost = Number(b.cost) || 0;
+  if (b.perTurn || !cost) return cost;
+  const last = (st.cliTotals ||= {})[b.session] || 0;
+  st.cliTotals[b.session] = cost;
+  return cost >= last ? cost - last : cost;
+}
+
 export const AUTH_RE = /oauth|authenticat|\/login|not logged in|invalid api key|credentials/i;
 const STUCK_MS = Number(process.env.CW_PROJECT_STUCK_MS) || 20 * 60_000;
 // A wake still marked in flight while its session sits idle this long is settled (safety net: normally
@@ -443,17 +461,18 @@ export function reduce(st, ev) {
       break;
     case 'turn.ended': {
       delete st.working[ev.body.session];
-      st.cost += ev.body.cost || 0;
+      const cost = turnCost(st, ev.body);
+      st.cost += cost;
       st.tokens = (st.tokens || 0) + (ev.body.tokens || 0);
       const th = st.threads[ev.body.session];
       if (th) {
-        th.cost += ev.body.cost || 0;
+        th.cost += cost;
         th.tokens = (th.tokens || 0) + (ev.body.tokens || 0);
         th.lastActivity = ev.ts;
       }
       if (ev.body.session === st.coordinator) {
         st.lastCoordinatorTurn = ev.ts;
-        st.coordinatorCost = (st.coordinatorCost || 0) + (ev.body.cost || 0);
+        st.coordinatorCost = (st.coordinatorCost || 0) + cost;
         st.coordinatorTokens = (st.coordinatorTokens || 0) + (ev.body.tokens || 0);
       }
       break;
@@ -798,7 +817,7 @@ export class Project {
       } catch {}
     }
     const snap = readJson(this.file('state.json'), null);
-    if (snap && snap.count <= this.events.length && snap.lastId === this.events[snap.count - 1]?.id) {
+    if (snap && snap.v === STATE_V && snap.count <= this.events.length && snap.lastId === this.events[snap.count - 1]?.id) {
       this.state = Object.assign(initialState(), snap.state);
       for (const ev of this.events.slice(snap.count)) reduce(this.state, ev);
     } else {
@@ -817,7 +836,7 @@ export class Project {
     clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => {
       try {
-        writeJsonAtomic(this.file('state.json'), { count: this.events.length, lastId: this.events[this.events.length - 1]?.id, state: this.state });
+        writeJsonAtomic(this.file('state.json'), { v: STATE_V, count: this.events.length, lastId: this.events[this.events.length - 1]?.id, state: this.state });
       } catch (e) {
         console.error('project state save failed', e.message);
       }
@@ -2185,23 +2204,26 @@ export class Project {
         break;
       case 'result': {
         const failed = ev.isError && ev.text && ev.text !== 'Interrupted';
+        // A model the gateway won't serve is not a sign-in problem (Bifrost says "Failed to
+        // authenticate. API Error: 403 Model '…' is not allowed"): the key works, the model doesn't.
+        const signedOut = failed && !ev.modelNote && AUTH_RE.test(ev.text);
         // A turn that fails because the CLI is signed out: keep what it was handed and pause, so
         // nothing is lost and nothing retries in a loop until the user logs in and resumes.
-        if (failed && AUTH_RE.test(ev.text)) this.authFailed(sid, ev.text);
+        if (signedOut) this.authFailed(sid, ev.text);
         // The turn's wake is settled when the turn ends, even if the CLI never echoed the prompt
         // (a command it handles itself, like /mcp, reports no user_uuid). A wake is only sent to an
         // idle session, so a wake still in flight here is the one this turn ran.
         const inf = this.state.inflight[sid];
         if (inf) this.append({ type: 'wake.delivered', body: { session: sid, wake: inf.wake, atTurnEnd: true } });
-        this.append({ type: 'turn.ended', body: { session: sid, cost: ev.cost || 0, tokens: ev.tokens || 0, isError: !!ev.isError, interrupted: ev.text === 'Interrupted' } });
-        if (failed && !AUTH_RE.test(ev.text) && !(s.failoverResume || failoverEngaged())) this.append({ type: 'turn.failed', body: { session: sid, text: clipText(ev.text, 500) } });
+        this.append({ type: 'turn.ended', body: { session: sid, cost: ev.cost || 0, perTurn: true, tokens: ev.tokens || 0, isError: !!ev.isError, interrupted: ev.text === 'Interrupted' } });
+        if (failed && !signedOut && !(s.failoverResume || failoverEngaged())) this.append({ type: 'turn.failed', body: { session: sid, text: clipText(ev.modelNote || ev.text, 500), ...(ev.refusedModel ? { refusedModel: ev.refusedModel, modelSource: ev.modelSource } : {}) } });
         this.afterTurn(s, ev);
         // The session is idle again: deliver what queued meanwhile (after its own inbox flush).
         this.schedulePump(400);
         break;
       }
       case 'error':
-        if (AUTH_RE.test(ev.text || '')) {
+        if (AUTH_RE.test(ev.text || '') && !refusedModel(ev.text)) {
           this.authFailed(sid, ev.text);
           break;
         }

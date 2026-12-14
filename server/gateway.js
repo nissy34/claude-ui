@@ -434,6 +434,7 @@ export function applyGateway(env, extra = {}) {
   env.ANTHROPIC_AUTH_TOKEN = c.token;
   if (c.discovery) env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY = '1';
   else delete env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY;
+  env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL = '1';
   return env;
 }
 
@@ -450,6 +451,9 @@ export function gatewaySettingsEnv() {
     const out = Object.fromEntries(CONFLICT_ENV.map((k) => [k, '']));
     out.ANTHROPIC_BASE_URL = c.baseUrl;
     out.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY = c.discovery ? '1' : '';
+    // Claude Code's advisor adds a second model (advisorModel, e.g. Fable) to every request; a gateway
+    // key that doesn't allow it refuses the whole turn, whatever model the chat runs. Off on the gateway.
+    out.CLAUDE_CODE_DISABLE_ADVISOR_TOOL = '1';
     if (settingsEnv().ANTHROPIC_AUTH_TOKEN) out.ANTHROPIC_AUTH_TOKEN = c.token;
     return out;
   }

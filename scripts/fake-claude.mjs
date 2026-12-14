@@ -165,10 +165,27 @@ for (const dir of [process.cwd(), ...argv.flatMap((a, i) => (a === '--add-dir' ?
     } catch {}
   }
 }
-out({ type: 'system', subtype: 'init', session_id: sessionId, model: arg('--model') || 'fake-model', permissionMode: arg('--permission-mode') || 'default', tools: [], mcp_servers: Object.keys(servers).map((n) => ({ name: n, status: 'connected' })), slash_commands: fakeCommands.map((c) => c.name), claude_code_version: 'fake' });
+// Like the real CLI (2.1.346): a resumed conversation started without --model goes on with the
+// model it last ran on; --model default is the account default.
+const modelFile = path.join(os.tmpdir(), 'fake-claude-models', sessionId);
+let fakeModel = arg('--model');
+if (!fakeModel) {
+  try {
+    fakeModel = fs.readFileSync(modelFile, 'utf8');
+  } catch {}
+}
+if (!fakeModel || fakeModel === 'default') fakeModel = 'fake-model';
+try {
+  fs.mkdirSync(path.dirname(modelFile), { recursive: true });
+  fs.writeFileSync(modelFile, fakeModel);
+} catch {}
+note({ model: fakeModel });
+out({ type: 'system', subtype: 'init', session_id: sessionId, model: fakeModel, permissionMode: arg('--permission-mode') || 'default', tools: [], mcp_servers: Object.keys(servers).map((n) => ({ name: n, status: 'connected' })), slash_commands: fakeCommands.map((c) => c.name), claude_code_version: 'fake' });
 
 let msgN = 0;
+let cumCost = 0; // total_cost_usd is the process's running total, as the real CLI reports it
 // get_context_usage: a /context breakdown like the CLI's.
+let fakeEffort = arg('--effort') || 'medium';
 const FAKE_CONTEXT = { totalTokens: 41200, maxTokens: 200000, percentage: 21, model: 'claude-fake', categories: [{ name: 'System prompt', tokens: 3100 }, { name: 'System tools', tokens: 14800 }, { name: 'MCP tools', tokens: 6200 }, { name: 'Memory files', tokens: 1900 }, { name: 'Messages', tokens: 15200 }, { name: 'Free space', tokens: 158800 }], memoryFiles: [{ path: 'CLAUDE.md', tokens: 1900 }] };
 const asks = new Map(); // can_use_tool request id -> resolve
 const queue = [];
@@ -186,6 +203,14 @@ async function runTurn(text) {
   const lines = text.split('\n');
   let said = false;
   let failed = false;
+  // FAKE_CLAUDE_ADVISOR=<model>: the advisor's model rides in every request; a gateway key that
+  // doesn't allow it (FAKE_GATEWAY_DENY) refuses the turn, unless the advisor is off.
+  const advisor = process.env.FAKE_CLAUDE_ADVISOR;
+  if (advisor && process.env.ANTHROPIC_AUTH_TOKEN && process.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL !== '1' && (process.env.FAKE_GATEWAY_DENY || '').split(',').includes(advisor)) {
+    note({ advisorRefused: advisor });
+    out({ type: 'result', subtype: 'success', is_error: true, result: `Failed to authenticate. API Error: 403 Model '${advisor}' is not allowed for virtual key 'USER: fake'`, duration_ms: 5, num_turns: 1, total_cost_usd: cumCost, session_id: sessionId });
+    return;
+  }
   let inputTokens = 100;
   // Only top-level directives of the prompt (not ones nested inside JSON strings).
   for (const line of lines) {
@@ -314,7 +339,7 @@ async function runTurn(text) {
   if (!said && !failed && !lines.some((l) => /^@@(call|write|writetool|bashfail|bash|approve|bgtask|quiet)/.test(l.trim()))) {
     out({ type: 'assistant', message: { id: `msg_${++msgN}`, role: 'assistant', content: [{ type: 'text', text: `ok: ${lines.find((l) => l.trim()) || ''}`.slice(0, 200) }] }, parent_tool_use_id: null, session_id: sessionId });
   }
-  out({ type: 'result', subtype: failed ? 'error_during_execution' : 'success', is_error: failed, result: failed ? (typeof failed === 'string' ? failed : 'fake failure') : 'done', duration_ms: Date.now() - t0, num_turns: 1, total_cost_usd: Math.max(0.001, inputTokens * 3e-6), modelUsage: { 'claude-fake': { inputTokens, outputTokens: 10, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } }, session_id: sessionId });
+  out({ type: 'result', subtype: failed ? 'error_during_execution' : 'success', is_error: failed, result: failed ? (typeof failed === 'string' ? failed : 'fake failure') : 'done', duration_ms: Date.now() - t0, num_turns: 1, total_cost_usd: (cumCost += Math.max(0.001, inputTokens * 3e-6)), modelUsage: { 'claude-fake': { inputTokens, outputTokens: 10, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } }, session_id: sessionId });
 }
 
 async function drain() {
@@ -346,14 +371,28 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       out({ type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions' } });
       return;
     }
-    out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: sub === 'initialize' ? { commands: fakeCommands, models: process.env.FAKE_CLAUDE_MODELS ? JSON.parse(process.env.FAKE_CLAUDE_MODELS) : [] } : sub === 'get_context_usage' ? FAKE_CONTEXT : {} } });
+    // FAKE_CLAUDE_IGNORE_EFFORT: a CLI that says yes to effortLevel but keeps its launch effort (get_settings shows it).
+    if (sub === 'apply_flag_settings' && 'effortLevel' in (m.request.settings || {}) && !process.env.FAKE_CLAUDE_IGNORE_EFFORT) fakeEffort = m.request.settings.effortLevel || 'medium';
+    // FAKE_CLAUDE_NO_LIVE_EFFORT: an older CLI that can't change effort in a running session.
+    if (sub === 'apply_flag_settings') note({ sessionId, applyFlagSettings: m.request.settings, ok: !(process.env.FAKE_CLAUDE_NO_LIVE_EFFORT && 'effortLevel' in (m.request.settings || {})) });
+    if (sub === 'apply_flag_settings' && process.env.FAKE_CLAUDE_NO_LIVE_EFFORT && 'effortLevel' in (m.request.settings || {})) {
+      out({ type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'apply_flag_settings: unrecognized effortLevel' } });
+      return;
+    }
+    out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: sub === 'initialize' ? { commands: fakeCommands, models: process.env.FAKE_CLAUDE_MODELS ? JSON.parse(process.env.FAKE_CLAUDE_MODELS) : [] } : sub === 'get_context_usage' ? FAKE_CONTEXT : sub === 'get_settings' ? { effective: {}, applied: { effort: fakeEffort } } : {} } });
     if (sub === 'interrupt') queue.length = 0;
     if (sub === 'stop_task' && bgTimers.has(m.request.task_id)) {
       clearTimeout(bgTimers.get(m.request.task_id));
       bgTimers.delete(m.request.task_id);
       out({ type: 'system', subtype: 'task_updated', task_id: m.request.task_id, patch: { status: 'stopped' }, session_id: sessionId });
     }
-    if (sub === 'set_model') note({ sessionId, setModel: m.request.model });
+    if (sub === 'set_model') {
+      note({ sessionId, setModel: m.request.model });
+      fakeModel = !m.request.model || m.request.model === 'default' ? 'fake-model' : m.request.model;
+      try {
+        fs.writeFileSync(modelFile, fakeModel);
+      } catch {}
+    }
     return;
   }
   if (m.type === 'user') {

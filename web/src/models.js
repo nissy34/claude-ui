@@ -38,8 +38,24 @@ export function findModel(models, id, active) {
   return models.find((m) => m.id && m.resolvedModel === resolved) || def;
 }
 
-/** "Opus 5.5": the versioned name to show on buttons. */
+/**
+ * The name of the model actually running when it is not the one picked (e.g. "Opus" picked, but the
+ * CLI reports Fable), else null. Only when both are known as concrete model ids.
+ */
+export function runningOther(models, id, active) {
+  const run = bare(active);
+  if (!id || !/^claude-/i.test(run)) return null;
+  const pick = models.find((m) => m.id === id);
+  const want = pick?.resolvedModel || (/^claude-/i.test(id) ? bare(id) : null);
+  if (!want || want === run) return null;
+  const hit = models.find((m) => m.id && m.resolvedModel === run && !m.id.startsWith('claude-')) || models.find((m) => m.resolvedModel === run);
+  return hit?.displayName || run.replace(/^claude-/, '');
+}
+
+/** "Opus 5.5": the versioned name to show on buttons (what runs, when that differs from the pick). */
 export function modelLabel(models, id, active) {
+  const other = runningOther(models, id, active);
+  if (other) return other;
   const m = findModel(models, id, active);
   if (m && m.id) return m.displayName;
   if (id) return id.replace(/^claude-/, '');
