@@ -391,6 +391,16 @@ async function onResolved(ev) {
   } catch {
     // Editing can be refused (policy, old message, no ChannelMessage.ReadWrite).
   }
+  // Several questions: the earlier questions' messages are marked answered too (best effort).
+  for (const mid of (it.stepMsgs || []).filter((x) => x !== it.msg)) {
+    const m = st.sent[mid];
+    if (!m) continue;
+    try {
+      if (chan) await graph.channelEdit(chan, mid, m.root, m.card ? null : resolvedHtml(m.html, ev.answer, ev.by), m.card ? answeredCard(m.card, ev.answer, ev.by) : null);
+      else if (m.card) await graph.editCard(cfg.chatId, mid, answeredCard(m.card, ev.answer, ev.by));
+      else await graph.edit(cfg.chatId, mid, resolvedHtml(m.html, ev.answer, ev.by));
+    } catch {}
+  }
   // A quote reply to the request with the answer: when you answered with a button or in the web UI
   // (in channel mode, always then), or when the request couldn't be marked. Not when you just replied
   // in Teams yourself: your reply and its ✅ already say it.
@@ -666,7 +676,8 @@ async function postStep(itemId) {
   const it = st.items[itemId];
   const shown = stepItem(it.item, it.step);
   const id = await post(askHtml(shown, it.code, cfg), { kind: 'ask', item: itemId, thread: targetOf(it.item), step: it.step }, askCard(shown, it.code, cfg), chan ? it.thread : undefined);
-  it.msg = id; // the one marked answered at the end
+  it.stepMsgs = [...(it.stepMsgs || [it.msg].filter(Boolean)), id];
+  it.msg = id; // the one marked answered at the end (earlier steps are marked too)
   save();
   await sendFlow({ ...shown, id: itemId }, it.step);
 }
@@ -681,26 +692,33 @@ async function answerStep(itemId, text, msgId, forStep) {
   const it = st.items[itemId];
   const qs = it.item?.questions || [];
   const t = String(text || '').trim();
+  const where = chan ? it.thread : undefined;
+  // Sent already: Claude has the answers; the request closes when Claude UI says so.
+  if (it.submitted || it.step >= qs.length) return post(`${TAG} Your answers were sent; Claude has them.`, { kind: 'note' }, null, where);
   if (/^(back|\/back|previous|prev)$/i.test(t)) {
     if (it.step > 0) it.step--;
     if (msgId) await react(msgId);
     return postStep(itemId);
   }
-  if (forStep != null && forStep < it.step) {
+  // A reply to another question's message (earlier, or later after "back") answers that question.
+  if (forStep != null && forStep !== it.step && qs[forStep]) {
     const v = questionAnswer(qs[forStep], t);
-    if (!v) return;
+    if (!v) return post(`${TAG} Reply with a number or your own words.`, { kind: 'note' }, null, where);
     it.answers[qs[forStep].question] = v;
     save();
     if (msgId) await react(msgId);
-    return post(`${TAG} Changed question ${forStep + 1} to <b>${esc(v)}</b>. Still on question ${it.step + 1} of ${qs.length}.`, { kind: 'note' }, null, chan ? it.thread : undefined);
+    return post(`${TAG} Question ${forStep + 1}: <b>${esc(v)}</b>. Still on question ${it.step + 1} of ${qs.length}.`, { kind: 'note' }, null, where);
   }
+  // The old way, every answer at once on its own line: only when each line is a number or an
+  // option's label, so a few lines of your own words stay one answer to this question.
   const lines = t.split(/\n/).map((x) => x.trim()).filter(Boolean);
-  if (it.step === 0 && lines.length === qs.length) {
+  const picks = (q, l) => /^\d+(\s*,\s*\d+)*$/.test(l) || (q.options || []).some((o) => o.label.toLowerCase() === l.toLowerCase());
+  if (it.step === 0 && lines.length === qs.length && qs.every((q, i) => picks(q, lines[i]))) {
     qs.forEach((q, i) => (it.answers[q.question] = questionAnswer(q, lines[i])));
     it.step = qs.length;
   } else {
     const v = questionAnswer(qs[it.step], t);
-    if (!v) return post(`${TAG} Reply with a number or your own words.`, { kind: 'note' });
+    if (!v) return post(`${TAG} Reply with a number or your own words.`, { kind: 'note' }, null, where);
     it.answers[qs[it.step].question] = v;
     it.step++;
   }
@@ -716,6 +734,8 @@ async function answerStep(itemId, text, msgId, forStep) {
       save();
       return post(`${TAG} That one was already answered.`, { kind: 'note' });
     }
+    it.submitted = true;
+    save();
     if (msgId) await react(msgId);
   } catch (e) {
     it.step = qs.length - 1; // let the last answer be given again
@@ -805,9 +825,10 @@ async function handle(msg) {
   }
   // Partway through several questions: a plain reply answers the next one (after the first, you know
   // what is being asked). Chat mode; in channel mode the thread routing below does the same.
-  if (!chan && !text.startsWith('/')) {
-    const mid = openAsks().filter(([, it]) => it.answers && it.step > 0);
-    if (mid.length === 1) return answer(mid[0][0], text, msg.id);
+  // Only when it is the one open request and the words are not a command (/… or #N …).
+  if (!chan && !/^[/#]/.test(text.trim())) {
+    const open = openAsks();
+    if (open.length === 1 && open[0][1].answers && open[0][1].step > 0 && !open[0][1].submitted) return answer(open[0][0], text, msg.id);
   }
   if (chan && msg.root && !text.startsWith('/')) {
     // A reply in a thread: it belongs to that thread's project or chat (or the Assistant).

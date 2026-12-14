@@ -53,10 +53,12 @@ function Questions({ input, onAnswer }) {
     }
     setAnswers((a) => ({ ...a, [q.question]: [label] }));
     setOther((x) => ({ ...x, [q.question]: '' })); // one answer: the option replaces typed words
-    // A single pick moves on, as in Claude Code (a beat later, so the pick shows first).
+    // A single pick moves on, as in Claude Code (a beat later, so the pick shows first). When every
+    // other question is answered already (a change made from the review), it goes back to the review.
     if (many) {
+      const rest = qs.every((x) => x === q || answered(x));
       clearTimeout(advance.current);
-      advance.current = setTimeout(() => setStep((s) => Math.min(s + 1, qs.length)), 220);
+      advance.current = setTimeout(() => setStep((s) => (rest ? qs.length : Math.min(s + 1, qs.length))), 220);
     }
   };
   const typeOther = (q, v) => {

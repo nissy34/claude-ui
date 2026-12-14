@@ -398,16 +398,22 @@ async function main() {
     say('back');
     await until(() => botMsgs().filter((m) => /Question 2 of 3/.test(textOf(m))).length === 2, 15_000, 'back to question 2');
     check(true, '"back" asks question 2 again');
+    say('2', s3.id);
+    await until(() => findBot(/Question 3: <b>SSO<\/b>\. Still on question 2 of 3/), 15_000, 'later answer kept');
+    check(true, 'a reply to a later question after "back" answers that question, not the current one');
     say('Web, iOS');
     await until(() => botMsgs().filter((m) => /Question 3 of 3/.test(textOf(m))).length === 2, 15_000, 'question 3 again');
     // Changing an earlier answer by replying to its message.
     say('Postgres', s1.id);
-    await until(() => findBot(/Changed question 1 to <b>Postgres<\/b>/), 15_000, 'changed answer');
+    await until(() => findBot(/Question 1: <b>Postgres<\/b>/), 15_000, 'changed answer');
     check(true, 'a reply to an earlier question changes that answer');
     say('Magic link');
     await until(() => findBot(/answer: allowed \{"Database\?":"Postgres","Platforms\?":"Web, iOS","Sign-in\?":"Magic link"\}/), 15_000, 'all three answered together');
     check(true, 'all three answers reach Claude together, in one reply');
     check(s3, 'every question had its own message');
+    say('#99 yes');
+    await until(() => findBot(/There's no #99/), 15_000, '#99 handled as a command');
+    check(true, 'a #N command is not taken as an answer');
   }
 
   console.log('A bare "no" with one open request denies it, with the reason');

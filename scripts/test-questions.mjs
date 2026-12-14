@@ -145,6 +145,14 @@ async function walk(page, card, tag) {
   const rev = await card.locator(".qreview").innerText();
   check(rev.includes("SQLite") && rev.includes("Web, Android") && rev.includes("Magic link plus passkeys"), `${tag}: the review lists every answer`, rev);
   await shot(page, `${tag}-review`);
+  // Changing an answer from the review comes back to the review.
+  await card.locator(".qreview-row", { hasText: "Which database" }).click();
+  await card.locator(".qopt", { hasText: "Postgres" }).click();
+  await card.locator(".qreview").waitFor({ timeout: 3000 });
+  check((await card.locator(".qreview").innerText()).includes("Postgres"), `${tag}: a change made from the review returns to the review`);
+  await card.locator(".qreview-row", { hasText: "Which database" }).click();
+  await card.locator(".qopt", { hasText: "SQLite" }).click();
+  await card.locator(".qreview").waitFor({ timeout: 3000 });
   check(asked().length === 0 || asked().length === answeredBefore, `${tag}: nothing went to Claude before Submit`);
   await card.locator(".qnav button", { hasText: "Submit answers" }).click();
 }
