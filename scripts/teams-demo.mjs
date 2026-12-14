@@ -42,6 +42,7 @@ const script = [
   // The chat, in its own thread.
   { match: 'which files did you change', run: ['@@say Only src/auth/session.ts: the cookie is now set before the redirect. The test itself needed no change.'] },
   { match: 'run the whole e2e suite', run: ['@@approve Bash {"command":"npm run test:e2e"}', '@@bash npm run test:e2e', '@@sleep 9000', '@@say All 214 e2e tests pass (3m 12s). Ready to merge.'] },
+  { match: 'set up the new service', run: ['@@ask AskUserQuestion {"questions": [{"question": "Which database should the app use?", "header": "Database", "multiSelect": false, "options": [{"label": "Postgres", "description": "What the team already runs"}, {"label": "SQLite", "description": "A file, no server"}]}, {"question": "Which platforms should it ship on first?", "header": "Platforms", "multiSelect": true, "options": [{"label": "Web", "description": "Any browser"}, {"label": "iOS", "description": "iPhone and iPad"}, {"label": "Android", "description": "Phones"}]}, {"question": "How should sign-in work?", "header": "Sign-in", "multiSelect": false, "options": [{"label": "Email link", "description": "No passwords"}, {"label": "Google SSO", "description": "Company accounts"}]}]}'] },
   { match: 'how far along', run: ['@@say It just finished: 214 of 214 passed, nothing flaky this time.'] },
 ];
 fs.writeFileSync(path.join(tmp, 'script.json'), JSON.stringify(script));
@@ -286,6 +287,19 @@ async function main() {
   await until(() => tRoot.replies.some((m) => /214 of 214/.test(textOf(m))), 40_000, 'queued answer');
   await until(() => /✅ <b>Done/.test(tRoot.body.content), 20_000, 'card done');
   await snap('done');
+
+  caption = '6b. Several questions at once: asked one at a time (Question 1 of 3), answers sent together';
+  say('set up the new service', tRoot.id);
+  await until(() => tRoot.replies.some((m) => /Question 1 of 3/.test(textOf(m))), 30_000, 'question 1 of 3');
+  await snap('questions-1-of-3');
+  say('1', tRoot.id);
+  await until(() => tRoot.replies.some((m) => /Question 2 of 3/.test(textOf(m))), 20_000, 'question 2 of 3');
+  say('1, 3', tRoot.id);
+  await until(() => tRoot.replies.some((m) => /Question 3 of 3/.test(textOf(m))), 20_000, 'question 3 of 3');
+  await snap('questions-3-of-3');
+  say('2', tRoot.id);
+  await until(() => tRoot.replies.some((m) => /answer: allowed/.test(textOf(m))), 20_000, 'answers sent');
+  await snap('questions-answered');
 
   // The same conversation in the web UI: the Teams messages are ordinary messages of that chat.
   const ui = await ctx.newPage();

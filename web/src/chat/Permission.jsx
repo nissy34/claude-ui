@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ToolBody, toolSummary } from './ToolCard.jsx';
 import { Button } from '../ui/index.jsx';
 
@@ -16,56 +16,156 @@ function alwaysLabel(suggestions) {
   return 'Always allow';
 }
 
+// One question at a time, like Claude Code: "Question 2 of 4", tabs to jump between them, a review
+// step at the end, and every answer sent together. A single question stays on one screen.
 function Questions({ input, onAnswer }) {
   const qs = input.questions || [];
+  const many = qs.length > 1;
   const [answers, setAnswers] = useState({});
   const [other, setOther] = useState({});
-  const toggle = (q, label) => {
-    setAnswers((a) => {
-      const cur = a[q.question] || [];
-      if (q.multiSelect) return { ...a, [q.question]: cur.includes(label) ? cur.filter((x) => x !== label) : [...cur, label] };
-      return { ...a, [q.question]: [label] };
-    });
+  const [step, setStep] = useState(0); // qs.length = the review step
+  const advance = useRef(null);
+  const tabs = useRef(null);
+  useEffect(() => () => clearTimeout(advance.current), []);
+  // Keep the current tab in view when the tabs scroll sideways (phones).
+  useEffect(() => {
+    const el = tabs.current?.querySelector('.qtab.on');
+    if (el && tabs.current) tabs.current.scrollLeft = Math.max(0, el.offsetLeft - (tabs.current.clientWidth - el.offsetWidth) / 2);
+  }, [step]);
+  const answered = (q) => !!((answers[q.question] || []).length || other[q.question]?.trim());
+  const ready = qs.every(answered);
+  const answerOf = (q) => {
+    const picked = [...(answers[q.question] || [])];
+    if (other[q.question]?.trim()) picked.push(other[q.question].trim());
+    return picked.join(', ');
   };
-  const ready = qs.every((q) => (answers[q.question] || []).length || other[q.question]?.trim());
+  const go = (i) => {
+    clearTimeout(advance.current);
+    setStep(Math.max(0, Math.min(i, qs.length)));
+  };
+  const toggle = (q, label) => {
+    if (q.multiSelect) {
+      setAnswers((a) => {
+        const cur = a[q.question] || [];
+        return { ...a, [q.question]: cur.includes(label) ? cur.filter((x) => x !== label) : [...cur, label] };
+      });
+      return;
+    }
+    setAnswers((a) => ({ ...a, [q.question]: [label] }));
+    setOther((x) => ({ ...x, [q.question]: '' })); // one answer: the option replaces typed words
+    // A single pick moves on, as in Claude Code (a beat later, so the pick shows first). When every
+    // other question is answered already (a change made from the review), it goes back to the review.
+    if (many) {
+      const rest = qs.every((x) => x === q || answered(x));
+      clearTimeout(advance.current);
+      advance.current = setTimeout(() => setStep((s) => (rest ? qs.length : Math.min(s + 1, qs.length))), 220);
+    }
+  };
+  const typeOther = (q, v) => {
+    setOther((x) => ({ ...x, [q.question]: v }));
+    if (!q.multiSelect && v.trim()) setAnswers((a) => ({ ...a, [q.question]: [] }));
+  };
   const submit = () => {
     const out = {};
-    for (const q of qs) {
-      const picked = [...(answers[q.question] || [])];
-      if (other[q.question]?.trim()) picked.push(other[q.question].trim());
-      out[q.question] = picked.join(', ');
-    }
+    for (const q of qs) out[q.question] = answerOf(q);
     onAnswer(out);
   };
-  return (
-    <div className="questions">
-      {qs.map((q) => (
-        <div key={q.question} className="question">
-          {q.header && <div className="qheader">{q.header}</div>}
-          <div className="qtext">{q.question}</div>
-          <div className="qopts">
-            {(q.options || []).map((o) => {
-              const on = (answers[q.question] || []).includes(o.label);
-              return (
-                <button key={o.label} className={`qopt ${on ? 'on' : ''}`} onClick={() => toggle(q, o.label)}>
-                  <span className="qlabel">{o.label}</span>
-                  {o.description && <span className="qdesc">{o.description}</span>}
-                </button>
-              );
-            })}
-            <input
-              className="field qother"
-              placeholder="Other…"
-              value={other[q.question] || ''}
-              onChange={(e) => setOther((x) => ({ ...x, [q.question]: e.target.value }))}
-            />
-          </div>
+
+  const one = (q, i) => (
+    <div key={q.question} className="question" data-q={i}>
+      {q.header && !many && <div className="qheader">{q.header}</div>}
+      <div className="qtext">{q.question}</div>
+      {q.multiSelect && <div className="qhint">Pick one or more</div>}
+      <div className="qopts">
+        {(q.options || []).map((o, n) => {
+          const on = (answers[q.question] || []).includes(o.label);
+          return (
+            <button key={o.label} className={`qopt ${on ? 'on' : ''}`} aria-pressed={on} onClick={() => toggle(q, o.label)}>
+              <span className="qlabel">
+                {many && <span className="qnum">{n + 1}</span>}
+                {o.label}
+              </span>
+              {o.description && <span className="qdesc">{o.description}</span>}
+            </button>
+          );
+        })}
+        <input
+          className="field qother"
+          placeholder="Other…"
+          value={other[q.question] || ''}
+          onChange={(e) => typeOther(q, e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && many && other[q.question]?.trim()) {
+              e.preventDefault();
+              go(i + 1);
+            }
+          }}
+        />
+      </div>
+    </div>
+  );
+
+  if (!many) {
+    return (
+      <div className="questions">
+        {qs.map(one)}
+        <div className="perm-actions">
+          <Button variant="primary" disabled={!ready} onClick={submit}>
+            Submit answers
+          </Button>
         </div>
-      ))}
-      <div className="perm-actions">
-        <Button variant="primary" disabled={!ready} onClick={submit}>
-          Submit answers
+      </div>
+    );
+  }
+
+  const review = step >= qs.length;
+  const q = qs[step];
+  const left = qs.filter((x) => !answered(x)).length;
+  return (
+    <div className="questions qstepper">
+      <div className="qtabs" role="tablist" ref={tabs}>
+        {qs.map((x, i) => (
+          <button key={x.question} role="tab" aria-selected={i === step} className={`qtab ${i === step ? 'on' : ''} ${answered(x) ? 'done' : ''}`} onClick={() => go(i)} title={x.question}>
+            <span className="qtick" aria-hidden>{answered(x) ? '✓' : i + 1}</span>
+            <span className="qtab-label">{x.header || `Question ${i + 1}`}</span>
+          </button>
+        ))}
+        <button role="tab" aria-selected={review} className={`qtab qtab-submit ${review ? 'on' : ''} ${ready ? 'done' : ''}`} onClick={() => go(qs.length)}>
+          <span className="qtick" aria-hidden>✓</span>
+          <span className="qtab-label">Submit</span>
+        </button>
+      </div>
+      {review ? (
+        <div className="qreview">
+          <div className="qcount">Review your answers</div>
+          {qs.map((x, i) => (
+            <button key={x.question} className={`qreview-row ${answered(x) ? '' : 'missing'}`} onClick={() => go(i)}>
+              <span className="qreview-q">{x.question}</span>
+              <span className="qreview-a">{answered(x) ? answerOf(x) : 'Not answered yet'}</span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <>
+          <div className="qcount">
+            Question {step + 1} of {qs.length}
+          </div>
+          {one(q, step)}
+        </>
+      )}
+      <div className="perm-actions qnav">
+        <Button disabled={step === 0} onClick={() => go(step - 1)}>
+          Back
         </Button>
+        {review ? (
+          <Button variant="primary" disabled={!ready} onClick={submit} title={ready ? '' : `${left} still to answer`}>
+            Submit answers
+          </Button>
+        ) : (
+          <Button variant={answered(q) ? 'primary' : undefined} onClick={() => go(step + 1)}>
+            {step === qs.length - 1 ? 'Review' : 'Next'}
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -83,7 +183,7 @@ export default function Permission({ perm, cwd, onAnswer, onMode, showBody = tru
   if (perm.tool === 'AskUserQuestion') {
     return (
       <div className="perm ask">
-        <div className="perm-title">Claude has a question</div>
+        <div className="perm-title">{(perm.input?.questions || []).length > 1 ? `Claude has ${perm.input.questions.length} questions` : 'Claude has a question'}</div>
         <Questions input={perm.input} onAnswer={(answers) => answer('allow', { updatedInput: { ...perm.input, answers } })} />
         <button className="link-btn" onClick={() => answer('deny', { message: 'The user declined to answer.' })}>
           Skip

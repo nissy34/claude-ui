@@ -283,6 +283,31 @@
 .qopt:hover { border-color: var(--line-strong); }
 .qopt.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .qdesc { font-size: var(--fs-sm); color: var(--muted); }
+.qhint { font-size: var(--fs-sm); color: var(--muted); margin-top: calc(-1 * var(--sp-1)); }
+.qlabel { display: flex; align-items: baseline; gap: var(--sp-2); }
+.qnum { font-size: var(--fs-2xs); color: var(--muted); min-width: 1ch; font-variant-numeric: tabular-nums; }
+/* several questions: one at a time, tabs on top, a review step, answers sent together */
+.qstepper { display: flex; flex-direction: column; gap: var(--sp-2h); }
+.qstepper .question { margin-bottom: 0; }
+.qtabs { display: flex; gap: var(--sp-1); overflow-x: auto; scrollbar-width: none; margin: 0 calc(-1 * var(--sp-1)); padding: 0 var(--sp-1) var(--sp-0); }
+.qtabs::-webkit-scrollbar { display: none; }
+.qtab { flex: none; display: inline-flex; align-items: center; gap: var(--sp-1h); max-width: 160px; padding: var(--sp-1) var(--sp-2h); border: 1px solid var(--line); border-radius: var(--r-2xl); background: var(--panel); color: var(--muted); font-size: var(--fs-sm); cursor: pointer; }
+.qtab:hover { border-color: var(--line-strong); color: var(--text); }
+.qtab.on { border-color: var(--accent); color: var(--text); box-shadow: 0 0 0 1px var(--accent); }
+.qtab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qtick { width: 16px; height: 16px; flex: none; border-radius: 50%; display: grid; place-items: center; font-size: 10px; border: 1px solid var(--line-strong); font-variant-numeric: tabular-nums; }
+.qtab.done .qtick { background: var(--accent); border-color: var(--accent); color: var(--on-accent, #fff); }
+.qtab-submit:not(.done) .qtick { color: transparent; }
+.qcount { font-size: var(--fs-2xs); text-transform: uppercase; letter-spacing: .06em; color: var(--accent); font-weight: 600; }
+.qreview { display: flex; flex-direction: column; gap: var(--sp-1h); }
+.qreview-row { text-align: left; display: flex; flex-direction: column; gap: var(--sp-0); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--panel); cursor: pointer; color: var(--text); }
+.qreview-row:hover { border-color: var(--line-strong); }
+.qreview-q { font-size: var(--fs-sm); color: var(--muted); }
+.qreview-a { font-weight: 600; }
+.qreview-row.missing .qreview-a { color: var(--red); font-weight: 500; font-style: italic; }
+.qnav { justify-content: space-between; }
+.qtabs { position: relative; }
+@media (max-width: 600px) { .qtab:not(.on) .qtab-label { display: none; } .qtab:not(.on) { padding: var(--sp-1); } }
 .plan { max-height: 50vh; overflow: auto; background: var(--panel); border-radius: var(--r-lg); padding: var(--sp-3) var(--sp-4); border: 1px solid var(--line); }
 
 .turn-end { font-size: var(--fs-sm); display: flex; gap: var(--sp-2h); justify-content: flex-start; color: var(--muted); }

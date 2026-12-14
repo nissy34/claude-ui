@@ -73,6 +73,17 @@ const where = (x) => {
 };
 
 export const TAG = '<b>Claude</b> ›';
+
+/** One question of several, as its own request: what the k-th message (of n) shows. */
+export const stepItem = (item, k) => ({ ...item, questions: [(item.questions || [])[k]].filter(Boolean), stepOf: { k: k + 1, n: (item.questions || []).length } });
+
+/** A reply to one question: "2" or "Blue" (or "1, 3" when it takes several) as option labels; other words as they are. */
+export function questionAnswer(q, raw) {
+  const opts = q?.options || [];
+  const text = String(raw ?? '').trim();
+  const parts = q?.multiSelect ? text.split(',').map((x) => x.trim()).filter(Boolean) : [text];
+  return parts.map((x) => (/^\d+$/.test(x) && opts[Number(x) - 1] ? opts[Number(x) - 1].label : opts.find((o) => o.label.toLowerCase() === x.toLowerCase())?.label || x)).filter(Boolean).join(', ');
+}
 const how = (code, words) => `<br><i>Reply to this message with ${words}.</i>`;
 
 /** The message for something waiting on you. `code` is the short number you can reply with. */
@@ -81,6 +92,14 @@ export function askHtml(item, code, { allowPermissions = true } = {}) {
   switch (item.kind) {
     case 'question': {
       const qs = item.questions || [];
+      if (item.stepOf) {
+        // Several questions: asked one at a time, like Claude Code, and sent together at the end.
+        const { k, n } = item.stepOf;
+        const q = qs[0] || {};
+        const opts = (q.options || []).map((o, i) => `${i + 1}. ${esc(o.label)}${o.description ? ` · <i>${esc(clip(o.description, 120))}</i>` : ''}`).join('<br>');
+        const intro = k === 1 ? `<br><i>Claude has ${n} questions. I'll ask them one at a time and send your answers together.</i>` : '';
+        return `${head} · <b>Question ${k} of ${n}</b>${q.header ? ` · ${esc(q.header)}` : ''}${intro}<br>${esc(q.question)}${q.multiSelect ? ' <i>(pick one or more, comma separated)</i>' : ''}<br>${opts}${how(code, `a number or your own words${k > 1 ? ' (back for the previous question)' : ''}`)}`;
+      }
       const body = qs
         .map((q, qi) => {
           const opts = (q.options || []).map((o, i) => `${i + 1}. ${esc(o.label)}${o.description ? ` · <i>${esc(clip(o.description, 120))}</i>` : ''}`).join('<br>');

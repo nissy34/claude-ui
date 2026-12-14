@@ -62,6 +62,21 @@ export function askCard(item, n, { allowPermissions = true, uiUrl } = {}) {
       return card([...header(n, where, 'Has a plan and wants to start', 'Accent'), T(clip(item.detail, 1800), { spacing: 'Small' }), hint(allowPermissions ? 'Reply to this message with yes to start, or no plus what to change.' : 'Approve it in the web UI.')], url);
     case 'question': {
       const qs = item.questions || [];
+      if (item.stepOf) {
+        // Several questions: one card each, like Claude Code's "Question 2 of 4"; answers go together.
+        const { k, n: of } = item.stepOf;
+        const q = qs[0] || {};
+        const body = [
+          { type: 'TextBlock', text: where, size: 'Small', isSubtle: true, wrap: true, spacing: 'None' },
+          T(`Question ${k} of ${of}${q.header ? ` · ${q.header}` : ''}`, { size: 'Small', weight: 'Bolder', color: 'Accent', spacing: 'Small' }),
+          T(clip(q.question, 300), { weight: 'Bolder', size: 'Medium', spacing: 'None' }),
+          ...(k === 1 ? [T(`Claude has ${of} questions. I'll ask them one at a time and send your answers together.`, { size: 'Small', isSubtle: true, spacing: 'Small' })] : []),
+          { type: 'FactSet', spacing: 'Small', facts: (q.options || []).map((o, i) => ({ title: `${i + 1}`, value: o.description ? `**${o.label}** · ${clip(o.description, 140)}` : `**${o.label}**` })) },
+          ...(q.multiSelect ? [T('Pick one or more, comma separated.', { size: 'Small', isSubtle: true, spacing: 'None' })] : []),
+          hint(`Reply to this message with a number or your own words${k > 1 ? ' (back for the previous question)' : ''}.`),
+        ];
+        return card(body, url);
+      }
       const body = [...header(n, where, qs.length > 1 ? 'Has questions' : clip(qs[0]?.question, 300), 'Accent')];
       qs.forEach((q, qi) => {
         if (qs.length > 1) body.push(T(`${qi + 1}. ${q.question}`, { weight: 'Bolder', spacing: 'Medium' }));
@@ -160,7 +175,7 @@ export function flowCard(item, nonce, { allowPermissions = true, uiUrl } = {}, r
       // Several questions or several picks: answered by a reply in the thread when buttons send quote replies.
       if (reply) return null;
       // Otherwise inputs and Send.
-      const head = body.slice(0, 2);
+      const head = body.slice(0, item.stepOf ? 3 : 2);
       body.length = 0;
       body.push(...head);
       qs.forEach((q, i) => {

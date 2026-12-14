@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { CHANNEL_SCOPES, Graph } from './graph.mjs';
 import { answeredCard, askCard, flowAnswer, flowCard, postCard } from './cards.mjs';
-import { HELP, TAG, askHtml, esc, localSigninReply, md, parseCommand, permissionReply, plain, postHtml, replyParts, resolvedHtml, rootHtml, turnWord, withQuote } from './text.mjs';
+import { HELP, TAG, askHtml, esc, questionAnswer, stepItem, localSigninReply, md, parseCommand, permissionReply, plain, postHtml, replyParts, resolvedHtml, rootHtml, turnWord, withQuote } from './text.mjs';
 
 const env = process.env;
 const home = (p) => p.replace(/^~(?=$|\/)/, os.homedir());
@@ -353,14 +353,17 @@ async function sendAsk(item) {
   if (st.items[item.id]) return;
   const code = st.nextCode++;
   st.codes[code] = item.id;
-  st.items[item.id] = { code, kind: item.kind, open: true, msg: null, ...(item.kind === 'question' ? { item: { questions: item.questions } } : {}), ...(item.local ? { local: item.local } : {}) };
-  const id = await post(askHtml(item, code, cfg), { kind: 'ask', item: item.id, thread: targetOf(item) }, askCard(item, code, cfg));
+  // Several questions: asked one at a time (Question 1 of N), answers sent together at the end.
+  const steps = item.kind === 'question' && (item.questions || []).length > 1;
+  st.items[item.id] = { code, kind: item.kind, open: true, msg: null, ...(item.kind === 'question' ? { item: { ...item } } : {}), ...(steps ? { step: 0, answers: {} } : {}), ...(item.local ? { local: item.local } : {}) };
+  const shown = steps ? stepItem(item, 0) : item;
+  const id = await post(askHtml(shown, code, cfg), { kind: 'ask', item: item.id, thread: targetOf(item), ...(steps ? { step: 0 } : {}) }, askCard(shown, code, cfg));
   st.items[item.id].msg = id;
   if (chan) st.items[item.id].thread = st.sent[id].root || id;
   save();
   const t = targetOf(item);
   if (chan && t?.type === 'chat') await setRootStatus(t, { state: 'waiting', line: item.kind === 'question' ? item.questions?.[0]?.question : item.kind === 'signin' ? `Sign in to ${item.server}` : `Wants to use ${item.tool}${item.detail ? `: ${item.detail.split('\n')[0].slice(0, 120)}` : ''}`, running: 0 });
-  if (await sendFlow(item)) return; // the workflow's card rings the phone
+  if (await sendFlow(steps ? { ...shown, id: item.id } : item, steps ? 0 : null)) return; // the workflow's card rings the phone
   await ping(`${item.session?.name || item.project?.name || 'An agent'} needs you`, item.question || item.questions?.[0]?.question || item.detail || item.tool || item.server || '', st.sent[id]?.url);
 }
 
@@ -387,6 +390,16 @@ async function onResolved(ev) {
     edited = true;
   } catch {
     // Editing can be refused (policy, old message, no ChannelMessage.ReadWrite).
+  }
+  // Several questions: the earlier questions' messages are marked answered too (best effort).
+  for (const mid of (it.stepMsgs || []).filter((x) => x !== it.msg)) {
+    const m = st.sent[mid];
+    if (!m) continue;
+    try {
+      if (chan) await graph.channelEdit(chan, mid, m.root, m.card ? null : resolvedHtml(m.html, ev.answer, ev.by), m.card ? answeredCard(m.card, ev.answer, ev.by) : null);
+      else if (m.card) await graph.editCard(cfg.chatId, mid, answeredCard(m.card, ev.answer, ev.by));
+      else await graph.edit(cfg.chatId, mid, resolvedHtml(m.html, ev.answer, ev.by));
+    } catch {}
   }
   // A quote reply to the request with the answer: when you answered with a button or in the web UI
   // (in channel mode, always then), or when the request couldn't be marked. Not when you just replied
@@ -628,10 +641,11 @@ async function flushHeld() {
 }
 
 // ---------- what you write ----------
-async function answer(itemId, text, msgId) {
+async function answer(itemId, text, msgId, forStep = null) {
   const it = st.items[itemId];
   if (!it) return post(`${TAG} I don't know that request.`, { kind: 'note' });
   if (!it.open) return post(`${TAG} That one was already answered.`, { kind: 'note' });
+  if (it.kind === 'question' && it.answers && !/^(skip|\/skip|no answer)$/i.test(text.trim())) return answerStep(itemId, text, msgId, forStep);
   const body = { id: itemId, text };
   if (it.kind === 'permission' || it.kind === 'plan' || it.kind === 'signin') {
     if (!cfg.allowPermissions && it.kind !== 'signin') return post(`${TAG} Approving from Teams is turned off. Answer it in the web UI.`, { kind: 'note' });
@@ -653,6 +667,79 @@ async function answer(itemId, text, msgId) {
     }
     if (msgId) await react(msgId);
   } catch (e) {
+    await post(`${TAG} Couldn't answer that: ${esc(e.message)}`, { kind: 'note' });
+  }
+}
+
+/** Post question k of a several-question request (its own message, so a reply to it answers it). */
+async function postStep(itemId) {
+  const it = st.items[itemId];
+  const shown = stepItem(it.item, it.step);
+  const id = await post(askHtml(shown, it.code, cfg), { kind: 'ask', item: itemId, thread: targetOf(it.item), step: it.step }, askCard(shown, it.code, cfg), chan ? it.thread : undefined);
+  it.stepMsgs = [...(it.stepMsgs || [it.msg].filter(Boolean)), id];
+  it.msg = id; // the one marked answered at the end (earlier steps are marked too)
+  save();
+  await sendFlow({ ...shown, id: itemId }, it.step);
+}
+
+/**
+ * One answer to a several-question request, like Claude Code's "Question 2 of 4": keep it, ask the
+ * next one, and send them all together once the last is answered. "back" asks the previous one again;
+ * a reply to an earlier question's message changes that answer. Several lines answering every
+ * question at once (the old way) still work on the first one.
+ */
+async function answerStep(itemId, text, msgId, forStep) {
+  const it = st.items[itemId];
+  const qs = it.item?.questions || [];
+  const t = String(text || '').trim();
+  const where = chan ? it.thread : undefined;
+  // Sent already: Claude has the answers; the request closes when Claude UI says so.
+  if (it.submitted || it.step >= qs.length) return post(`${TAG} Your answers were sent; Claude has them.`, { kind: 'note' }, null, where);
+  if (/^(back|\/back|previous|prev)$/i.test(t)) {
+    if (it.step > 0) it.step--;
+    if (msgId) await react(msgId);
+    return postStep(itemId);
+  }
+  // A reply to another question's message (earlier, or later after "back") answers that question.
+  if (forStep != null && forStep !== it.step && qs[forStep]) {
+    const v = questionAnswer(qs[forStep], t);
+    if (!v) return post(`${TAG} Reply with a number or your own words.`, { kind: 'note' }, null, where);
+    it.answers[qs[forStep].question] = v;
+    save();
+    if (msgId) await react(msgId);
+    return post(`${TAG} Question ${forStep + 1}: <b>${esc(v)}</b>. Still on question ${it.step + 1} of ${qs.length}.`, { kind: 'note' }, null, where);
+  }
+  // The old way, every answer at once on its own line: only when each line is a number or an
+  // option's label, so a few lines of your own words stay one answer to this question.
+  const lines = t.split(/\n/).map((x) => x.trim()).filter(Boolean);
+  const picks = (q, l) => /^\d+(\s*,\s*\d+)*$/.test(l) || (q.options || []).some((o) => o.label.toLowerCase() === l.toLowerCase());
+  if (it.step === 0 && lines.length === qs.length && qs.every((q, i) => picks(q, lines[i]))) {
+    qs.forEach((q, i) => (it.answers[q.question] = questionAnswer(q, lines[i])));
+    it.step = qs.length;
+  } else {
+    const v = questionAnswer(qs[it.step], t);
+    if (!v) return post(`${TAG} Reply with a number or your own words.`, { kind: 'note' }, null, where);
+    it.answers[qs[it.step].question] = v;
+    it.step++;
+  }
+  save();
+  if (it.step < qs.length) {
+    if (msgId) await react(msgId);
+    return postStep(itemId);
+  }
+  try {
+    const r = await ui('POST', '/api/bridge/answer', { id: itemId, answers: Object.fromEntries(qs.map((q) => [q.question, it.answers[q.question] || ''])) });
+    if (r.already) {
+      it.open = false;
+      save();
+      return post(`${TAG} That one was already answered.`, { kind: 'note' });
+    }
+    it.submitted = true;
+    save();
+    if (msgId) await react(msgId);
+  } catch (e) {
+    it.step = qs.length - 1; // let the last answer be given again
+    save();
     await post(`${TAG} Couldn't answer that: ${esc(e.message)}`, { kind: 'note' });
   }
 }
@@ -732,9 +819,16 @@ async function handle(msg) {
   // A reply to one of our messages answers it, or continues that conversation.
   if (ref && st.sent[ref.id]) {
     const s = st.sent[ref.id];
-    if (s.kind === 'ask') return answer(s.item, text, msg.id);
+    if (s.kind === 'ask') return answer(s.item, text, msg.id, s.step ?? null);
     if (s.kind === 'target') return sendTo(s.target, full, msg.id);
     if (s.kind === 'assistant') return toAssistant(full, msg.id);
+  }
+  // Partway through several questions: a plain reply answers the next one (after the first, you know
+  // what is being asked). Chat mode; in channel mode the thread routing below does the same.
+  // Only when it is the one open request and the words are not a command (/… or #N …).
+  if (!chan && !/^[/#]/.test(text.trim())) {
+    const open = openAsks();
+    if (open.length === 1 && open[0][1].answers && open[0][1].step > 0 && !open[0][1].submitted) return answer(open[0][0], text, msg.id);
   }
   if (chan && msg.root && !text.startsWith('/')) {
     // A reply in a thread: it belongs to that thread's project or chat (or the Assistant).
@@ -798,6 +892,7 @@ async function handle(msg) {
       for (const item of a.items) {
         const it = st.items[item.id];
         if (!it) await sendAsk(item);
+        else if (it.answers) await postStep(item.id);
         else await post(askHtml(item, it.code, cfg), { kind: 'ask', item: item.id, thread: targetOf(item) }, askCard(item, it.code, cfg));
       }
       return;
@@ -907,7 +1002,7 @@ async function teamsLoop() {
 // Graph posts as you, so its cards can't have working buttons. A Teams workflow can: the bridge posts
 // the card to the workflow's webhook (outbound), the workflow shows it in your chat with the Workflows
 // bot and waits, and then posts what you tapped back into that chat as "cw:{…}", which the bridge reads.
-async function sendFlow(item) {
+async function sendFlow(item, step = null) {
   if (!cfg.flowUrl) return false;
   const nonce = crypto.randomBytes(12).toString('base64url');
   const it = st.items[item.id];
@@ -931,7 +1026,7 @@ async function sendFlow(item) {
         ...(chan ? { reply: { team: chan.team, channel: chan.channel, message: st.items[item.id]?.thread || null } } : {}),
       }) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    st.nonces[nonce] = { id: item.id, at: Date.now() };
+    st.nonces[nonce] = { id: item.id, at: Date.now(), ...(step != null ? { step } : {}) };
     save();
     return true;
   } catch (e) {
@@ -987,8 +1082,8 @@ async function flowReply(m) {
   save();
   const it = st.items[n.id];
   if (it) it.viaFlow = true;
-  const text = it ? flowAnswer(it.item || {}, d) : null;
-  if (text) await here.run({ root: it.thread || null, msgId: null, msgRoot: null }, () => answer(n.id, text, null));
+  const text = it ? flowAnswer(n.step != null ? stepItem(it.item || {}, n.step) : it.item || {}, d) : null;
+  if (text) await here.run({ root: it.thread || null, msgId: null, msgRoot: null }, () => answer(n.id, text, null, n.step ?? null));
   return true;
 }
 
